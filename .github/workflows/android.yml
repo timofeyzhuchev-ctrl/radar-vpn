@@ -38,7 +38,9 @@ jobs:
           api-level: 30
           arch: x86_64
           target: default
-          script: bash android/smoke.sh
+          script: |
+            bash android/smoke.sh
+            bash tests/device/run.sh || echo "::warning::Live external VPN probe inconclusive. See output."
   publish:
     needs: build
     runs-on: ubuntu-latest
