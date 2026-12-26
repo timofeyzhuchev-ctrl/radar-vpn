@@ -237,6 +237,7 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
       go.Seq.setContext(getApplicationContext());
       Libv2ray.initCoreEnv(getFilesDir().getAbsolutePath(), "");
       int mode = prefs.getInt("mode", 0);
+      long waitUntil = SystemClock.elapsedRealtime() + 100000;
       String last = prefs.getString("last", "");
       Set<String> failed = new HashSet<>();
       for (int cycle = 0; cycle < 3 && !stopped; cycle++) {
@@ -248,6 +249,13 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
           list = Net.fetch(this);
         } catch (Net.Failure e) {
           failure = e.getMessage();
+          if (failure.equals("Идёт проверка на сервере")
+              && SystemClock.elapsedRealtime() < waitUntil) {
+            state = failure;
+            Thread.sleep(5000);
+            cycle--;
+            continue;
+          }
           if (cycle < 2) {
             state = failure + " · повтор";
             Thread.sleep(7000);

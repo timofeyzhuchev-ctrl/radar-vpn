@@ -19,8 +19,7 @@ jobs:
           java-version: '21'
           distribution: temurin
       - run: pip install -r backend/requirements.txt && python backend/install.py && python -m unittest discover -s tests -v
-      - uses: android-actions/setup-android@v3
-      - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-35" "build-tools;35.0.0"
       - run: bash android/build.sh
         env:
           STORE_B64: ${{ secrets.STORE_B64 }}
