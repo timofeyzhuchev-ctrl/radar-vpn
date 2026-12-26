@@ -1,0 +1,14 @@
+*.session*
+*.env
+.env*
+*.p12
+*.jks
+*.key
+*.db*
+*.sqlite*
+__pycache__/
+build/
+*.apk
+*.aar
+*.idsig
+.venv/
