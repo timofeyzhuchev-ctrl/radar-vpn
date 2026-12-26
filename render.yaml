@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: radar-vpn-hub
+    runtime: python
+    region: frankfurt
+    plan: free
+    buildCommand: pip install -r backend/requirements.txt && python backend/install.py
+    startCommand: python -m uvicorn backend.app:app --host 0.0.0.0 --port $PORT --no-access-log
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.12
+      - key: ADMIN_TOKEN
+        generateValue: true
+      - key: DATA_SECRET
+        generateValue: true

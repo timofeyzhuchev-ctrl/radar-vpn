@@ -1,0 +1,23 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="net.radarvpn.tv" android:versionCode="5" android:versionName="5.0-beta">
+ <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35"/>
+ <uses-permission android:name="android.permission.INTERNET"/>
+ <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+ <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+ <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+ <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+ <uses-feature android:name="android.software.leanback" android:required="false"/>
+ <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+ <application android:theme="@android:style/Theme.Material.NoActionBar" android:icon="@drawable/radar" android:banner="@drawable/banner" android:label="Radar VPN" android:allowBackup="false" android:usesCleartextTraffic="false" android:extractNativeLibs="true">
+  <activity android:name=".Main" android:exported="true" android:windowSoftInputMode="adjustResize">
+   <intent-filter>
+    <action android:name="android.intent.action.MAIN"/>
+    <category android:name="android.intent.category.LAUNCHER"/>
+    <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
+   </intent-filter>
+  </activity>
+  <service android:name=".Tunnel" android:permission="android.permission.BIND_VPN_SERVICE" android:exported="false" android:foregroundServiceType="specialUse">
+   <intent-filter><action android:name="android.net.VpnService"/></intent-filter>
+   <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User requested VPN tunnel"/>
+  </service>
+ </application>
+</manifest>

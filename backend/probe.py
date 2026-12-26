@@ -1,0 +1,106 @@
+import os, asyncio, json, socket, time, statistics, ipaddress, ssl, httpx
+from .protocols import resolve, outbound, goodip
+
+XR = os.getenv("XRAY", "./xray")
+IP = "https://www.cloudflare.com/cdn-cgi/trace"
+YT = "https://www.youtube.com/generate_204"
+SPEED = "https://speed.cloudflare.com/__down?bytes=524288"
+DNS = "https://dns.google/resolve?name=www.youtube.com&type=A"
+
+
+async def trace(c):
+    r = await c.get(IP)
+    r.raise_for_status()
+    d = dict(s.split("=", 1) for s in r.text.splitlines() if "=" in s)
+    return ipaddress.ip_address(d["ip"]), d["loc"]
+
+
+async def measure(c, direct):
+    exitip, cc = await trace(c)
+    if exitip.version != direct.version or exitip == direct:
+        raise ValueError("ip")
+    dns = (await c.get(DNS)).json()
+    if dns.get("Status") != 0 or not any(
+        a.get("type") == 1 for a in dns.get("Answer", [])
+    ):
+        raise ValueError("dns")
+    times = []
+    for _ in range(3):
+        t = time.monotonic()
+        if (await c.get(YT)).status_code != 204:
+            raise ValueError("youtube")
+        times.append((time.monotonic() - t) * 1000)
+        await asyncio.sleep(0.25)
+    t = time.monotonic()
+    r = await c.get(SPEED)
+    r.raise_for_status()
+    elapsed = time.monotonic() - t
+    if len(r.content) != 524288:
+        raise ValueError("download")
+    mbps = len(r.content) * 8 / elapsed / 1e6
+    return dict(
+        country=cc,
+        latency=round(statistics.median(times)),
+        mbps=round(mbps, 2),
+        stability=round(min(times) / max(times), 3),
+        youtube=True,
+        checked=int(time.time()),
+    )
+
+
+async def probe(n, direct):
+    ip = await resolve(n["host"])
+    ob = outbound(n, ip)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    cfg = dict(
+        log=dict(loglevel="none"),
+        inbounds=[
+            dict(
+                listen="127.0.0.1",
+                port=port,
+                protocol="socks",
+                settings=dict(auth="noauth"),
+            )
+        ],
+        outbounds=[ob],
+    )
+    p = await asyncio.create_subprocess_exec(
+        XR,
+        "run",
+        "-c",
+        "stdin:",
+        stdin=-1,
+        stdout=-3,
+        stderr=-3,
+        env={"PATH": os.defpath, "GOMAXPROCS": "1"},
+    )
+    try:
+        p.stdin.write(json.dumps(cfg).encode())
+        await p.stdin.drain()
+        p.stdin.close()
+        for _ in range(40):
+            if p.returncode is not None:
+                raise ValueError("core")
+            try:
+                _, w = await asyncio.open_connection("127.0.0.1", port)
+                w.close()
+                await w.wait_closed()
+                break
+            except OSError:
+                await asyncio.sleep(0.05)
+        else:
+            raise ValueError("startup")
+        async with httpx.AsyncClient(
+            proxy=f"socks5://127.0.0.1:{port}", trust_env=False, timeout=6
+        ) as c:
+            result = await measure(c, direct)
+            return dict(result, node=dict(n, host=ip))
+    finally:
+        if p.returncode is None:
+            try:
+                p.kill()
+            except ProcessLookupError:
+                pass
+        await p.wait()

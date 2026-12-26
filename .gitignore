@@ -12,3 +12,4 @@ build/
 *.aar
 *.idsig
 .venv/
+xray

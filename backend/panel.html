@@ -1,0 +1,23 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Radar · Управление</title>
+<style>*{box-sizing:border-box}body{background:radial-gradient(ellipse at 80% 0,#162341,#080b12 60%);color:#f8fafc;max-width:1000px;margin:auto;font:16px/1.5 system-ui;padding:22px;min-height:100vh}h1{letter-spacing:-1px}small{color:#38bdf8}section,article{border:1px solid #233148;background:#111827da;padding:20px;border-radius:22px;margin:12px 0}div{display:flex;flex-wrap:wrap;gap:8px}article{flex:1;min-width:140px}b{display:block;font-size:26px;color:#22f5a0}input,button{border:1px solid #334361;background:#080b12;color:white;border-radius:12px;padding:12px;margin:4px;font-size:15px}button{cursor:pointer;background:#38bdf8;color:#052038;font-weight:bold}button:hover{background:#80ddfa}pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#bed3ff}input[type=text]{width:90%}input[type=number]{width:106px}label{display:block}#msg{color:#fdc987}</style>
+<small>RADAR VPN / 5.0</small><h1>Управление сетью</h1>
+<form id="login"><input id="token" type="password" placeholder="ADMIN_TOKEN" required autocomplete="off"><button>Войти</button></form><p id="msg"></p>
+<main hidden><div id="cards"></div><section><div><button data-a="discover">Найти и проверить</button><button data-a="check">Повторить проверку</button><button id="exit">Выйти</button></div><p id="tg"></p><label>Поиск, сек. <input type="number" id="discover"> Проверка, сек. <input type="number" id="recheck"><button data-a="settings">Сохранить</button></label></section>
+<section><h3>Публичные источники</h3><input type="text" id="source" placeholder="https://… или channel:имя или bot:имя"><label><input id="approved" type="checkbox">Разрешены бесплатное использование и передача клиентам Radar</label><label><input id="activate" type="checkbox">Запросить бесплатный пробник у указанного бота один раз</label><button data-a="add">Добавить</button><button data-a="remove">Удалить по адресу</button><pre id="feeds"></pre></section>
+<section><h3>Результаты и ошибки</h3><pre id="results"></pre></section><section><h3>Журнал проверок</h3><pre id="logs"></pre></section></main>
+<script>
+const $=id=>document.getElementById(id);let key='',timer;
+async function load(action){
+ try{const cfg={headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'}};
+ if(action){let r=await fetch('/admin/action',{...cfg,method:'POST',body:JSON.stringify({action,authorized:$('approved').checked,activate:$('activate').checked,source:$('source').value,discover:+$('discover').value,recheck:+$('recheck').value})});if(!r.ok)throw Error('Проверь источник, разрешения и интервалы. HTTP '+r.status)}
+ const r=await fetch('/admin/state',cfg);if(!r.ok)throw Error('Доступ отклонён. HTTP '+r.status);const d=await r.json();
+ document.querySelector('main').hidden=false;$('login').hidden=true;$('msg').textContent=action?'Запрос принят':'';
+ $('cards').replaceChildren();for(let [k,v] of Object.entries({'Найдено':d.api.found,'Проверено успешно':d.api.verified,'Ошибки цикла':Object.values(d.failed).reduce((a,b)=>a+b,0),'Средняя, Мбит/с':d.avgMbps??'—'})){let e=document.createElement('article');e.textContent=k;let b=document.createElement('b');b.textContent=v;e.append(b);$('cards').append(e)}
+ $('tg').textContent='API · '+d.api.stage+'   /   Telegram · '+d.telegram;
+ for(let k in d.intervals)if(!$(k).value)$(k).value=d.intervals[k];
+ $('feeds').textContent=JSON.stringify(d.sources,null,2);$('results').textContent=JSON.stringify([d.failed,...d.checks],null,2);$('logs').textContent=d.events.map(([t,s])=>new Date(t*1000).toLocaleString()+'  '+s).join('\n');
+ clearTimeout(timer);timer=setTimeout(()=>load(),15000)
+ }catch(e){$('msg').textContent=e.message}
+}
+$('login').onsubmit=e=>{e.preventDefault();key=$('token').value;$('token').value='';load()};$('exit').onclick=()=>location.reload();document.querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>load(b.dataset.a))
+</script></html>
