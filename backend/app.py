@@ -315,7 +315,46 @@ async def servers():
 
 @app.get("/")
 async def index():
-    return RedirectResponse("https://github.com/timofeyzhuchev-ctrl/radar-vpn")
+    return FileResponse(Path(__file__).with_name("home.html"))
+
+
+REPO = "timofeyzhuchev-ctrl/radar-vpn"
+release_url = ""
+release_until = 0
+release_lock = asyncio.Lock()
+
+
+@app.get("/download")
+async def download():
+    global release_url, release_until
+    async with release_lock:
+        if release_until < clock():
+            try:
+                async with httpx.AsyncClient(timeout=7) as c:
+                    r = await c.get(f"https://api.github.com/repos/{REPO}/releases")
+                    r.raise_for_status()
+                    urls = [
+                        a["browser_download_url"]
+                        for release in r.json()
+                        if not release["draft"]
+                        for a in release["assets"]
+                        if a["name"] == "RadarVPN.apk"
+                        and a["state"] == "uploaded"
+                        and re.fullmatch(
+                            r"https://github\.com/"
+                            + REPO
+                            + r"/releases/download/v5\.0\.[0-9]+/RadarVPN\.apk",
+                            a["browser_download_url"],
+                        )
+                    ]
+                    if urls:
+                        release_url = max(
+                            urls, key=lambda u: int(u.split("/")[-2].split(".")[-1])
+                        )
+            except Exception as e:
+                log("release " + reason(e))
+            release_until = clock() + 180
+    return RedirectResponse(release_url or f"https://github.com/{REPO}/releases")
 
 
 @app.get("/admin")

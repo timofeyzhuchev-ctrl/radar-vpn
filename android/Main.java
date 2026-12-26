@@ -309,12 +309,15 @@ public class Main extends Activity {
 
   void refresh() {
     if (servers) return;
-    status.setText(Tunnel.state);
+    if (!Tunnel.state.contentEquals(status.getText())) status.setText(Tunnel.state);
     status.setTextColor(Tunnel.active ? GREEN : ICE);
-    radar.setContentDescription(Tunnel.busy ? "Отключить" : "Найти и подключить");
+    String actionName =
+        Tunnel.busy ? (Tunnel.active ? "Отключить" : "Отменить") : "Найти и подключить";
+    if (!actionName.equals(radar.getContentDescription())) radar.setContentDescription(actionName);
+    String text;
     if (Tunnel.active) {
       long t = (SystemClock.elapsedRealtime() - Tunnel.since) / 1000;
-      stats.setText(
+      text =
           String.format(
               Locale.US,
               "%s  ·  %02d:%02d:%02d\n"
@@ -329,10 +332,10 @@ public class Main extends Activity {
               Tunnel.up < 0 ? "—" : String.format(Locale.US, "%.2f", Tunnel.up),
               Tunnel.latency,
               Tunnel.ip,
-              Tunnel.reserve));
+              Tunnel.reserve);
     } else
-      stats.setText(
-          Tunnel.details.isEmpty() ? "Без регистрации  ·  Telegram не нужен" : Tunnel.details);
+      text = Tunnel.details.isEmpty() ? "Без регистрации  ·  Telegram не нужен" : Tunnel.details;
+    if (!text.contentEquals(stats.getText())) stats.setText(text);
     radar.invalidate();
   }
 

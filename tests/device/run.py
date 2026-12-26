@@ -44,7 +44,7 @@ def click(node):
 probe(True)
 shell("am", "start", "-W", "-n", "net.radarvpn.tv/.Main")
 time.sleep(1)
-click(ui().find(".//*[@content-desc='Найти и подключить']"))
+shell("input", "keyevent", "KEYCODE_DPAD_CENTER")
 for _ in range(2):
     time.sleep(2)
     button = ui().find(".//*[@resource-id='android:id/button1']")
@@ -53,10 +53,19 @@ for _ in range(2):
         "com.android.vpndialogs",
         "android",
     ):
+        print("confirm", button.get("package"), flush=True)
         click(button)
 for _ in range(24):
     time.sleep(3)
-    doc = ui()
+    if "172.28.8.2" in shell("dumpsys", "connectivity"):
+        time.sleep(6)
+        if "172.28.8.2" in shell("dumpsys", "connectivity"):
+            probe(False)
+            break
+    try:
+        doc = ui()
+    except (subprocess.SubprocessError, ET.ParseError):
+        continue
     statuses = [
         n.get("text", "")
         for n in doc.iter()
