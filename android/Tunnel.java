@@ -207,12 +207,15 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
   }
 
   void verify(String direct, int mode) throws Exception {
+    state = "Проверка внешнего IP";
     ip = Net.ip(test(Net.TRACE, 200, 0));
     if (ip.equals(direct) || ip.contains(":") != direct.contains(":"))
       throw new Net.Failure("Внешний IP не подтверждён");
+    state = "Проверка DNS";
     if (new JSONObject(test("https://dns.google/resolve?name=www.youtube.com&type=A", 200, 0))
             .getInt("Status")
         != 0) throw new Net.Failure("Ошибка DNS");
+    state = "Проверка YouTube";
     long t = SystemClock.elapsedRealtime();
     for (int i = 0; i < 2; i++) test(Net.YT, 204, 0);
     latency = (int) ((SystemClock.elapsedRealtime() - t) / 2);
@@ -251,6 +254,7 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
           failure = e.getMessage();
           if (failure.equals("Идёт проверка на сервере")
               && SystemClock.elapsedRealtime() < waitUntil) {
+
             state = failure;
             Thread.sleep(5000);
             cycle--;
@@ -298,6 +302,7 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
             reserve = Math.max(0, list.size() - 1 - failed.size());
             active = true;
             state = "VPN активен";
+            android.util.Log.i("RadarTest", "active");
             requested = null;
             cycle = 0;
             int errors = 0;
@@ -316,10 +321,18 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
           } catch (InterruptedException e) {
             return;
           } catch (Exception ex) {
-            failure =
-                ex instanceof Net.Failure
-                    ? ex.getMessage()
-                    : "Туннель не прошёл проверку в этой сети";
+            failure = ex instanceof Net.Failure ? ex.getMessage() : "Ошибка туннеля · " + state;
+            String err = "rejected: " + state;
+            for (Throwable cause = ex; cause != null; cause = cause.getCause()) {
+              err += " " + cause.getClass().getSimpleName();
+              for (StackTraceElement frame : cause.getStackTrace()) {
+                if (frame.getClassName().startsWith("net.radarvpn.tv.")) {
+                  err += "@" + frame.getLineNumber();
+                  break;
+                }
+              }
+            }
+            android.util.Log.w("RadarTest", err);
             failed.add(key);
             state = "Переподключение";
           } finally {
@@ -331,9 +344,11 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
       }
     } catch (Net.Failure e) {
       failure = e.getMessage();
-    } catch (Throwable ignored) {
+    } catch (Throwable e) {
+      android.util.Log.w("RadarTest", "unavailable: " + e.getClass().getSimpleName());
     } finally {
       if (!stopped) {
+        android.util.Log.i("RadarTest", "stopped: " + failure);
         state = failure;
         details = "";
         stopSelf();

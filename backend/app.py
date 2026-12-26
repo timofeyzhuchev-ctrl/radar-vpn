@@ -319,7 +319,7 @@ async def index():
 
 
 REPO = "timofeyzhuchev-ctrl/radar-vpn"
-release_url = ""
+release_url = f"https://github.com/{REPO}/releases/download/v5.0.4/RadarVPN.apk"
 release_until = 0
 release_lock = asyncio.Lock()
 
@@ -354,7 +354,7 @@ async def download():
             except Exception as e:
                 log("release " + reason(e))
             release_until = clock() + 180
-    return RedirectResponse(release_url or f"https://github.com/{REPO}/releases")
+    return RedirectResponse(release_url)
 
 
 @app.get("/admin")

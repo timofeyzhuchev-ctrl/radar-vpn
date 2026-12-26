@@ -55,34 +55,16 @@ for _ in range(2):
     ):
         print("confirm", button.get("package"), flush=True)
         click(button)
-for _ in range(24):
+for _ in range(60):
     time.sleep(3)
-    if "172.28.8.2" in shell("dumpsys", "connectivity"):
-        time.sleep(6)
-        if "172.28.8.2" in shell("dumpsys", "connectivity"):
-            probe(False)
-            break
-    try:
-        doc = ui()
-    except (subprocess.SubprocessError, ET.ParseError):
-        continue
-    statuses = [
-        n.get("text", "")
-        for n in doc.iter()
-        if n.get("package") == "net.radarvpn.tv"
-        and n.get("class") == "android.widget.TextView"
-    ]
-    if len(statuses) > 1:
-        print(
-            (
-                statuses[1][:66]
-                if not re.search(r"IP |[0-9]+\.[0-9]+\.", statuses[1])
-                else "measuring"
-            ),
-            flush=True,
-        )
-    if "VPN активен" in statuses:
+    events = shell("logcat", "-d", "-s", "RadarTest:I")
+    if "active" in events:
+        print(events, flush=True)
         probe(False)
         break
+    if "stopped:" in events:
+        print(events, flush=True)
+        raise RuntimeError("Device rejected candidates")
 else:
+    print(events, flush=True)
     raise RuntimeError("No active VPN confirmed")
