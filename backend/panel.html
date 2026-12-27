@@ -23,11 +23,18 @@ input:not([type=checkbox]),select{width:100%;margin:5px 0 10px}input[type=checkb
 <div id="bot" hidden><label>Команда бесплатной выдачи<select id="command"><option>/start</option><option>/free</option><option>/trial</option><option>/get_free</option><option>/free_trial</option><option>/get_trial</option><option>/start_trial</option><option>/trial_vpn</option><option>/free_vpn</option><option>/test_vpn</option><option>/get_test</option></select></label><label>Разрешённый каталог подписок этого бота (необязательно)<input id="feedPrefix" placeholder="https://provider.example/sub/" maxlength="256"></label><label>Надпись на разрешённой кнопке<input id="button" placeholder="Например, Бесплатный тест" maxlength="90"></label><label><input id="activate" type="checkbox"> Разрешить боту однократный запрос и обработку бесплатной кнопки</label></div>
 <label><input id="approved" type="checkbox" required> Для бота подтверждаю разрешение на автоматическую личную выдачу. Для публичного источника подтверждаю разрешение на распространение всем пользователям Radar.</label><p>Не добавляй личные ссылки и токены. Для новых доменов укажи FEED_HOSTS на сервере. Без разрешения провайдера оставь источник в очереди.</p><button class="accent">Добавить</button></form></section>
 <section><h2>GitLab и Codeberg</h2><div class="list" id="catalogs"></div></section><section><h2>Подключённые источники</h2><div class="list" id="active"></div></section>
+<section><h2>Личная конфигурация</h2>
+<p id="ownStatus"></p>
+<p>Для привязанного устройства. Файл отправляется на сервер RADAR и хранится зашифрованным. Его проверенные узлы доступны только этому устройству. Импорт не заменяет активный пробник.</p>
+<form id="ownProfile"><label>Файл до 96 КиБ · URI, Base64, Clash, sing-box или OpenVPN<input type="file" id="ownFile" required></label>
+<button class="accent">Импортировать и проверить</button></form>
+<button id="ownRemove" hidden>Удалить личную конфигурацию</button>
+<p id="ownMessage" role="status"></p></section>
 <section><h2>Кандидаты на проверку</h2><button data-a="search">Искать ещё</button><div class="list" id="suggestions"></div></section></div>
 <div id="history" hidden><h1>Проверки</h1><section><h2>Отклонено за цикл</h2><div id="failed"></div></section><section><h2>История узлов</h2><div id="recent" class="list"></div></section><section><h2>Журнал событий</h2><div class="list" id="logs"></div></section></div>
 <div id="settings" hidden><h1>Автоматический поиск</h1><section><form id="edit"><label>Интервал сбора, с<input type="number" min="120" max="86400" id="discover" required></label><label>Интервал проверки, с<input type="number" min="120" max="86400" id="recheck" required></label><label><input id="autofind" type="checkbox"> Искать новые источники на GitHub, в каталогах и Telegram</label><button class="accent">Сохранить</button></form></section></div>
 <section id="telegram" hidden><em>TELEGRAM　/　АДМИНИСТРАТОР</em><h1>Подключение Telegram</h1><div id="tg" class="badge"></div><p id="store"></p><p id="tgmsg" role="status"></p>
-<article id="trialCard" hidden><h2>Пробные подписки</h2><p id="trialState"></p><button id="reread" hidden>Проверить ответ без новой активации</button><p id="scan"></p><label><input id="permission" type="checkbox"> Разрешить одну бесплатную активацию по запросу привязанного устройства</label><p>Следующий пробник можно запросить только на устройстве через «Обновить сервер». Личные конфигурации не публикуются.</p><button id="pair" type="button">Получить код привязки</button><button id="unpair" type="button" hidden>Отвязать устройство</button><p id="pin" role="status"></p></article>
+<article id="trialCard" hidden><h2>Личный доступ и привязка</h2><p id="trialState"></p><button id="reread" hidden>Проверить ответ без новой активации</button><p id="scan"></p><label><input id="permission" type="checkbox"> Разрешить одну бесплатную активацию по запросу привязанного устройства</label><p>Следующий пробник можно запросить только на устройстве через «Обновить сервер». Личные конфигурации не публикуются.</p><button id="pair" type="button">Получить код привязки</button><button id="unpair" type="button" hidden>Отвязать устройство</button><p id="pin" role="status"></p></article>
 <form id="tgform" autocomplete="off">
 <div id="preset" hidden><p>Данные аккаунта подготовлены на сервере. Нажми «Получить код», когда у тебя будет доступ к Telegram. После подтверждения Radar сможет использовать этот аккаунт для поиска.</p><button id="manual" type="button">Ввести другие данные</button></div>
 <div id="send"><p>Используй отдельный аккаунт. Получи свои реквизиты в <a href="https://my.telegram.org/apps" target="_blank" rel="noreferrer">my.telegram.org</a>. Вход даст серверу доступ к этому аккаунту. Проверь адрес страницы перед вводом.</p>
@@ -50,13 +57,13 @@ const visible=(id,v)=>$(id).hidden=!v
 const btn=(text,cb)=>{const b=document.createElement('button');b.type='button';b.textContent=text;b.onclick=cb;return b}
 function list(id){const el=$(id);el.replaceChildren();return (t,buttons=[],speed)=>{const a=document.createElement('div');a.className='line';a.textContent=t;el.append(a);if(speed){let m=document.createElement('meter');m.min=0;m.max=Math.max(speed,50);m.value=speed;a.append(m)}if(buttons.length)a.append(document.createElement('br'),...buttons)}}
 function tab(name){page=Object.hasOwn(menus,name)?name:'overview';$('menu').replaceChildren();for(const [k,v] of Object.entries(menus)){visible(k,k===page);let b=btn(v,()=>{tab(k);history.replaceState(null,'',k==='telegram'?'/admin/telegram':'/admin#'+k)});if(k===page)b.className='on';$('menu').append(b)}}
-function login(){clearTimeout(timer);label('pin','');visible('app',false);visible('exit',false);visible('login',true);$('tgform').reset();nonce='';prepared=false;manual=false;change('send');label('welcome',page==='telegram'?'Вход для Telegram':'Вход в Radar')}
+function login(){$('ownProfile').reset();clearTimeout(timer);label('pin','');visible('app',false);visible('exit',false);visible('login',true);$('tgform').reset();nonce='';prepared=false;manual=false;change('send');label('welcome',page==='telegram'?'Вход для Telegram':'Вход в Radar')}
 async function request(path,data,token){
  const cfg={headers:{'X-Radar':'admin'}};if(token)cfg.headers.Authorization='Bearer '+token
  if(data){cfg.method='POST';cfg.headers['Content-Type']='application/json';cfg.body=JSON.stringify(data)}
  const r=await fetch('/admin/'+path,cfg)
  if(r.status===401){login();throw Error(token?'Неверный токен администратора':'')}
- if(!r.ok)throw Error(({400:'Проверь адрес, разрешение и настройки.',409:'Сначала подключи Telegram.',429:'Слишком много запросов. Подожди минуту.',503:'Хранилище временно недоступно.'})[r.status]||'Ошибка API '+r.status)
+ if(!r.ok)throw Error(({400:'Проверь адрес, разрешение и настройки.',409:'Проверь привязку, Telegram и текущую подписку.',429:'Слишком много запросов. Подожди минуту.',503:'Хранилище временно недоступно.'})[r.status]||'Ошибка API '+r.status)
  return r.json()
 }
 function paint(d){
@@ -84,15 +91,32 @@ function paint(d){
  label('tg',({online:'Аккаунт подключён',saved:'Сессия сохранена',off:'Нет сессии',expired:'Вход истёк'})[tg.status]+'  ·  '+fmt(tg.checked))
  label('store',tg.storage==='shared'?'Сессия зашифрована. После сброса бесплатного хранилища потребуется повторный вход.':'Локальное хранение. После перезапуска может потребоваться новый вход.')
  const signed=['saved','online'].includes(tg.status)
- visible('trialCard',signed)
+ visible('trialCard',d.trial.phase!=='unavailable')
  const x=d.trial,q=d.telegramSearch
- label('trialState',({idle:'Ждём запроса устройства',expired:'Срок или трафик закончился',seeking:'Поиск первого рабочего пробника',checking:'Проверяем подписку · '+x.tested+' из '+x.total,held:'Рабочий пробник найден. Новые активации остановлены.',paused:'Выдачу не удалось подтвердить. Активации приостановлены.',unavailable:'Хранилище недоступно. Активации отключены.'})[x.phase]+(x.source?' · '+x.source:'')+(x.reason?' · '+({captcha:'Требуется CAPTCHA',membership:'Бот требует подписку на канал',consent:'Нужно личное подтверждение',payment:'Обнаружены платные условия',feed_denied:'Провайдер не дал доступ к подписке',ambiguous:'Несколько разных ссылок, автоматический выбор остановлен',link:'Нет разрешённой ссылки на подписку',attachment:'Не удалось прочитать вложение',handoff_unresolved:'Не удалось проверить получателя',handoff_unverified:'Другой бот не подтвердил бесплатные условия',handoff_same_trial:'Бесплатная команда этого бота',handoff_other_trial:'Предложение другого бота',handoff_same_home:'Ссылка возвращает к этому же боту',handoff_other_home:'Ссылка на другой профиль Telegram',handoff_same_opaque:'Неизвестная команда бота',handoff_other_opaque:'Переход в другой бот с неизвестной командой',handoff_other_referral:'Реферальный переход отключён',handoff_same_referral:'Реферальный переход отключён',handoff_post:'Кнопка ведёт на публикацию',handoff_app:'Требуется Telegram Mini App',handoff_restricted:'Ссылка отклонена',telegram_app:'Требуется Telegram Mini App',telegram_link:'Кнопка ведёт в Telegram. Повторный запуск отключён',embedded:'Вложенная ссылка не прошла проверку',provider_url:'Кнопка ведёт на сайт. Нужен разрешённый адрес подписки',menu_trial:'Меню с предложением. Выдача не подтверждена',menu_web:'Внешнее меню. Автовход отключён',menu_other:'В меню нет явного бесплатного предложения',menu:'Нет подходящей кнопки',text:'В сообщении нет совместимых настроек',no_response:'Нет ответа от бота'}[x.reason]||'Переход в Telegram требует проверки'):''))
+ $('ownProfile').dataset.gen=x.generation
+ visible('ownProfile',x.paired&&['idle','expired','paused'].includes(x.phase)&&(!x.source||x.phase==='expired'))
+ visible('ownRemove',x.source==='personal')
+ label('ownStatus',!x.paired?'Сначала привяжи устройство через вкладку Telegram':x.source==='personal'?({held:'Проверка пройдена',checking:'Проверяем',paused:'Нет проверенных узлов'}[x.phase]||'Недоступно')+' · проверено '+x.tested+' из '+x.total:x.source?'Личный доступ уже занят':'Можно добавить до 16 серверов')
+ label('trialState',({idle:'Ждём запроса устройства',expired:'Срок или трафик закончился',seeking:'Поиск первого рабочего пробника',checking:'Проверяем подписку · '+x.tested+' из '+x.total,held:'Личный доступ проверен. Новые активации остановлены.',paused:'Выдачу не удалось подтвердить. Активации приостановлены.',unavailable:'Хранилище недоступно. Активации отключены.'})[x.phase]+(x.source?' · '+x.source:'')+(x.reason?' · '+({captcha:'Требуется CAPTCHA',membership:'Бот требует подписку на канал',consent:'Нужно личное подтверждение',payment:'Обнаружены платные условия',feed_denied:'Провайдер не дал доступ к подписке',ambiguous:'Несколько разных ссылок, автоматический выбор остановлен',link:'Нет разрешённой ссылки на подписку',attachment:'Не удалось прочитать вложение',handoff_unresolved:'Не удалось проверить получателя',handoff_unverified:'Другой бот не подтвердил бесплатные условия',handoff_same_trial:'Бесплатная команда этого бота',handoff_other_trial:'Предложение другого бота',handoff_same_home:'Ссылка возвращает к этому же боту',handoff_other_home:'Ссылка на другой профиль Telegram',handoff_same_opaque:'Неизвестная команда бота',handoff_other_opaque:'Переход в другой бот с неизвестной командой',handoff_other_referral:'Реферальный переход отключён',handoff_same_referral:'Реферальный переход отключён',handoff_post:'Кнопка ведёт на публикацию',handoff_app:'Требуется Telegram Mini App',handoff_restricted:'Ссылка отклонена',telegram_app:'Требуется Telegram Mini App',telegram_link:'Кнопка ведёт в Telegram. Повторный запуск отключён',embedded:'Вложенная ссылка не прошла проверку',provider_url:'Кнопка ведёт на сайт. Нужен разрешённый адрес подписки',menu_trial:'Меню с предложением. Выдача не подтверждена',menu_web:'Внешнее меню. Автовход отключён',menu_other:'В меню нет явного бесплатного предложения',menu:'Нет подходящей кнопки',text:'В сообщении нет совместимых настроек',no_response:'Нет ответа от бота'}[x.reason]||'Переход в Telegram требует проверки'):''))
  label('scan',q.at?fmt(q.at)+' · «'+q.term+'» · Ботов '+q.bots+' · Каналов '+q.channels+' · Автоматически добавлено '+q.added:'Ожидаем поиск Telegram')
  visible('reread',x.enabled&&x.phase==='paused'&&!!x.source&&!x.total)
  $('permission').checked=x.enabled
  visible('unpair',x.paired)
  visible('tgform',!signed);visible('verify',signed);visible('danger',signed)
 }
+async function ownProfile(remove){
+ const f=$('ownFile').files[0],generation=Number($('ownProfile').dataset.gen)
+ try{
+ if(!remove&&(!f||f.size>98304))throw Error('Нужен файл до 96 КиБ')
+ if(remove&&!confirm('Удалить личную конфигурацию с сервера?'))return
+ const data=await request('profile',remove?{generation,remove:true}:{generation,text:await f.text()})
+ label('ownMessage',remove?'Конфигурация удалена':'Отправлено на проверку · '+data.count)
+ await refresh()
+ }catch(e){label('ownMessage','Проверь формат файла, привязку и состояние подписки. Не отправляй секреты в чат.')}
+ finally{$('ownProfile').reset()}
+}
+$('ownProfile').onsubmit=e=>{e.preventDefault();ownProfile(false)}
+$('ownRemove').onclick=()=>ownProfile(true)
 async function refresh(){clearTimeout(timer);try{paint(await request('state'));timer=setTimeout(refresh,20000)}catch(e){label('msg',e.message)}}
 async function action(action,args={}){try{await request('action',{action,...args});label('msg','Запрос принят');await refresh()}catch(e){label('msg',e.message)}}
 function remove(source){if(confirm('Исключить источник из Radar?'))action('remove',{source})}

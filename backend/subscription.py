@@ -223,7 +223,7 @@ async def cycle(sources, allowed, log, persist):
             and old.get("enabled")
             and not trials.expired(old)
             and old.get("retries", 0) < 2
-            and old.get("source") in sources
+            and (old.get("source") in sources or old.get("source") == "personal")
         ):
             await trials.commit(
                 dict(old, phase="checking", retries=old.get("retries", 0) + 1)
@@ -297,6 +297,10 @@ async def cycle(sources, allowed, log, persist):
             return
     s = trials.state
     if s.get("generation") != gen:
+        return
+    if s.get("source") == "personal":
+        # Personal files have no bot or feed to query. Never use Telegram for them.
+        await validate(gen, log)
         return
     if s.get("source") not in sources or not rules.get(s.get("source"), {}).get("auto"):
         await trials.finish(gen, phase="paused", nodes=[], reports=[])

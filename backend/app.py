@@ -491,7 +491,8 @@ async def headers(req, call_next):
         return Response(status_code=404)
     if req.method == "POST":
         size = req.headers.get("content-length", "")
-        if not size.isdigit() or int(size) > 8192:
+        limit = 112640 if req.url.path == "/admin/profile" else 8192
+        if not size.isdigit() or int(size) > limit:
             return Response(status_code=413)
         if req.headers.get("content-type", "").split(";")[0] != "application/json":
             return Response(status_code=415)
@@ -761,6 +762,47 @@ async def status():
         progress=dict(progress, remaining=len(full)),
         protocols=dict(collections.Counter(n["proto"] for n, _ in pool.values())),
     )
+
+
+@app.post("/admin/profile", dependencies=[Depends(admin)])
+async def private_import(body: dict):
+    delete = body.get("remove") is True
+    if not delete:
+        raw = body.get("text")
+        if not isinstance(raw, str) or len(raw.encode()) > 98304:
+            raise HTTPException(400)
+        nodes = await asyncio.to_thread(subscription.private_records, raw.strip(), 16)
+        if not nodes:
+            raise HTTPException(400)
+    async with trials.guard:
+        state = trials.state
+        if state["phase"] == "unavailable" or not secure.remote:
+            raise HTTPException(503)
+        if body.get("generation") != state.get("generation") or not state.get("owner"):
+            raise HTTPException(409)
+        if delete:
+            if state.get("source") != "personal":
+                raise HTTPException(409)
+        elif state["phase"] not in ("idle", "paused", "expired") or (
+            state["phase"] == "paused" and (state.get("nodes") or state.get("source"))
+        ):
+            raise HTTPException(409)
+        new = dict(
+            phase="paused" if delete else "checking",
+            owner=state["owner"],
+            used=state["used"],
+            enabled=state.get("enabled", False),
+            generation=state["generation"] + 1,
+            since=clock(),
+        )
+        if not delete:
+            new.update(nodes=list(nodes.values()), source="personal")
+        try:
+            await trials.commit(new)
+        except ValueError:
+            raise HTTPException(503) from None
+        trials.wake.set()
+        return {"count": len(new.get("nodes", []))}
 
 
 @app.post("/admin/action", dependencies=[Depends(admin)])

@@ -73,6 +73,57 @@ class Trials(unittest.IsolatedAsyncioTestCase):
             self.key, dict(action=action, generation=generation, country="DE"), True
         )
 
+    async def test_private_file_is_not_public_or_a_telegram_offer(self):
+        from backend import app, subscription
+        from fastapi import HTTPException
+        from unittest.mock import AsyncMock
+        import httpx
+
+        token = secrets.token_hex(24)
+        doc = "trojan://" + token + "@edge.invalid:443"
+        with self.assertRaises(HTTPException):
+            await app.private_import(
+                dict(generation=0, text="https://private.invalid/path")
+            )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app.app), base_url="https://localhost"
+        ) as c:
+            self.assertEqual(
+                (
+                    await c.post("/admin/profile", json=dict(generation=0, text=doc))
+                ).status_code,
+                401,
+            )
+            self.assertEqual(
+                await app.private_import(dict(generation=0, text=doc)), dict(count=1)
+            )
+            await trials.load()
+            self.assertNotIn(token.encode(), await secure.remote.get(trials.KEY))
+            with patch.object(
+                subscription, "messages", AsyncMock()
+            ) as tg, patch.object(
+                subscription, "trace", AsyncMock(return_value=("ip", "DE"))
+            ), patch.object(
+                subscription,
+                "probe",
+                AsyncMock(
+                    return_value=dict(
+                        checked=time.time(), node=trials.state["nodes"][0]
+                    )
+                ),
+            ):
+                await subscription.cycle(
+                    [], lambda doc: [], lambda msg: None, AsyncMock()
+                )
+                tg.assert_not_awaited()
+            self.assertNotIn(token, (await c.get("/v1/servers")).text)
+            self.assertIn(token, str((await self.request())["servers"]))
+            with self.assertRaises(HTTPException):
+                await app.private_import(dict(generation=1, text=doc))
+            await app.private_import(dict(generation=1, remove=True))
+            self.assertNotIn(token, str(trials.state))
+            self.assertEqual((await self.request())["phase"], "paused")
+
     async def test_delayed_delivery_never_reissues(self):
         from backend import subscription as sub
         from unittest.mock import AsyncMock
