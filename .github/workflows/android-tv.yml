@@ -26,6 +26,10 @@ jobs:
             size: '3840x2160'
             api: 30
             arch: x86
+          - target: default
+            size: '3840x2160'
+            api: 30
+            arch: x86_64
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,6 +49,7 @@ jobs:
       - uses: reactivecircus/android-emulator-runner@v2
         env:
           SIZE: ${{ matrix.size }}
+          TARGET: ${{ matrix.target }}
         with:
           api-level: ${{ matrix.api }}
           target: ${{ matrix.target }}
