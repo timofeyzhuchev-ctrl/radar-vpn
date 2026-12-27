@@ -17,10 +17,10 @@ jobs:
       - name: Prepare signed release
         run: |
           for f in RadarVPN.apk RadarCheck.apk; do
-            curl --retry 3 -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/v6.1.10/$f" -o "$f"
+            curl --retry 3 -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/v6.1.13/$f" -o "$f"
           done
-          echo '9ba2d22645a2ec80bc1d9f43dbef42edfc0b7bfb8a57743468cc21ac258f1141  RadarVPN.apk' | sha256sum -c -
-          echo 'c030c1e632beae7faf06537e7db7761561f6ebbb7b6701324cd788d187036bdc  RadarCheck.apk' | sha256sum -c -
+          echo 'cbc03cfdaa25de6e845c33828f7c733c7b7b442b9ea16cb632625ea07685d29a  RadarVPN.apk' | sha256sum -c -
+          echo 'a926b1c6b0cb0cd5726b5ba8da0dc1f35678f57ddb1245f80ebb833bc223b4ef  RadarCheck.apk' | sha256sum -c -
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
