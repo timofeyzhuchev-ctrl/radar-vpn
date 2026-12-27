@@ -45,4 +45,61 @@ PY
 adb shell pm clear net.radarvpn.tv
 adb shell pm grant net.radarvpn.tv android.permission.POST_NOTIFICATIONS
 adb logcat -c
-python tests/device/run.py
+# The first key event on a touch AVD may enter focus mode without clicking.
+python - <<'PYTEST'
+import subprocess, time, re
+from xml.etree import ElementTree as ET
+def shell(*args):
+    return subprocess.check_output(["adb","shell",*args],text=True,timeout=30)
+def ui():
+    shell("uiautomator","dump","/sdcard/view.xml")
+    return ET.fromstring(shell("cat","/sdcard/view.xml"))
+def click(n):
+    a,b,c,d=map(int,re.findall(r"\d+",n.get("bounds")))
+    shell("input","tap",str((a+c)//2),str((b+d)//2))
+def probe(before):
+    shell("am","start","-W","-n","net.radarvpn.probe/.Probe","--ez","before",str(before).lower())
+    for _ in range(45):
+        time.sleep(1)
+        result=shell("logcat","-d","-s","RadarProbe:I")
+        if "failed_" in result:raise RuntimeError("network probe failed")
+        if ("baseline_ok" if before else "tun_dns_ip_youtube_ok") in result:
+            print("network_probe_ok",before,flush=True)
+            return
+    raise RuntimeError("No network result")
+probe(True)
+shell("am","start","-W","-n","net.radarvpn.tv/.Main")
+time.sleep(4)
+screen=ui()
+radar=screen.find(".//*[@content-desc='Найти и подключить']")
+if radar is None: raise RuntimeError("Missing radar control")
+click(radar)
+for expected in ("net.radarvpn.tv","com.android.vpndialogs"):
+    for _ in range(5):
+        time.sleep(2)
+        screen=ui()
+        button=next((el for el in screen.iter("node") if el.get("package")==expected and el.get("resource-id")=="android:id/button1" and el.get("enabled")=="true"),None)
+        if button is not None:
+            print("confirm",expected,flush=True)
+            click(button)
+            break
+    else:
+        print("dialog not found",expected,sorted({el.get("package","") for el in screen.iter("node")}),flush=True)
+        if expected=="net.radarvpn.tv":raise RuntimeError("Missing public VPN disclosure")
+for _ in range(48):
+    time.sleep(3)
+    events=shell("logcat","-d","-s","RadarTest:I")
+    if "active" in events:break
+    if "stopped:" in events:raise RuntimeError("VPN stopped")
+else:raise RuntimeError("VPN timeout")
+probe(False)
+shell("am","start","-W","-n","net.radarvpn.probe/.Playback")
+for _ in range(64):
+    time.sleep(2)
+    result=shell("logcat","-d","-s","RadarPlayback:I")
+    if "result_" in result:
+        print(result,flush=True)
+        if "result_done_" not in result:raise RuntimeError("No sustained video")
+        break
+else:raise RuntimeError("Video timeout")
+PYTEST
