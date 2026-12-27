@@ -517,7 +517,8 @@ async def headers(req, call_next):
             "X-Content-Type-Options": "nosniff",
             "X-Frame-Options": "DENY",
             "Referrer-Policy": "no-referrer",
-            "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+            "Content-Security-Policy": r.headers.get("Content-Security-Policy")
+            or "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
         }
     )
     return r
@@ -549,7 +550,7 @@ def admin(req: Request):
 @app.get("/health")
 async def health():
     return dict(
-        version="6.1.12",
+        version="6.1.13",
         openvpn=bool(shutil.which(os.getenv("RADAR_OPENVPN", "./radar-openvpn"))),
         stage=stage,
         last=last,
@@ -565,6 +566,16 @@ async def servers():
     entries = live()
     state = await health()
     return dict(servers=entries, ttl=settings["recheck"] + 60, **state)
+
+
+@app.get("/iphone")
+async def iphone():
+    return FileResponse(
+        Path(__file__).with_name("iphone.html"),
+        headers={
+            "Content-Security-Policy": "default-src 'none'; img-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
+        },
+    )
 
 
 @app.get("/")

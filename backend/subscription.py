@@ -185,6 +185,9 @@ async def validate(gen, log=None):
                 )
                 log("trial_probe_" + reason)
             continue
+        if trials.expired(snapshot):
+            await trials.finish(gen, phase="expired", nodes=[], reports=[], link=None)
+            return
         if log:
             log("trial_verified_" + str(len(reports) + 1))
         report.update(
@@ -353,6 +356,16 @@ async def cycle(sources, allowed, log, persist):
         await trials.finish(
             gen,
             nodes=list(nodes.values()),
+            reason="",
+            reports=[
+                dict(
+                    r,
+                    expires=exp or s.get("expires", 0),
+                    remaining=left if left >= 0 else s.get("remaining", -1),
+                )
+                for r in s.get("reports", [])
+                if r.get("id") in nodes and time.time() - r.get("checked", 0) < 360
+            ],
             expires=exp or s.get("expires", 0),
             remaining=left if left >= 0 else s.get("remaining", -1),
         )
@@ -361,6 +374,12 @@ async def cycle(sources, allowed, log, persist):
     log("trial_" + trials.state["phase"])
     if trials.state.get("reason"):
         log("trial_reason_" + trials.state["reason"])
+
+
+def lost_reports(s, now):
+    return s.get("phase") == "held" and not any(
+        0 <= now - x.get("checked", 0) < 360 for x in s.get("reports", [])
+    )
 
 
 async def worker(*args):
@@ -372,9 +391,13 @@ async def worker(*args):
                 await cycle(*args)
         except Exception as exc:
             args[2]("trial_check_" + type(exc).__name__)
-            if trials.state["phase"] in ("seeking", "checking"):
+            if trials.state["phase"] in ("seeking", "checking") or lost_reports(
+                trials.state, time.time()
+            ):
                 try:
-                    await trials.finish(trials.state["generation"], phase="paused")
+                    await trials.finish(
+                        trials.state["generation"], phase="paused", reports=[]
+                    )
                 except Exception:
                     pass
         try:

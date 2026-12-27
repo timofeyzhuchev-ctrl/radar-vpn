@@ -325,7 +325,7 @@ class Trials(unittest.IsolatedAsyncioTestCase):
             buttons=[[captcha]],
             entities=[],
         )
-        testbot.get_messages.side_effect = [[], [msg], []]
+        testbot.get_messages.side_effect = [[], [msg], [], []]
         self.assertFalse(tg.safe_inbox([blocked, msg]))
         with patch.object(tg, "client", return_value=testbot), patch.object(
             secure, "db", app.DB

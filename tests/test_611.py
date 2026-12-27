@@ -261,3 +261,93 @@ class Sources(unittest.TestCase):
                 discovery.weighted_sample([1, 2], {1: "a", 2: "b"}, 10), [1, 2]
             )
             self.assertEqual(discovery.weighted_sample([], {}, 8), [])
+
+
+class IPhone(unittest.IsolatedAsyncioTestCase):
+    async def test_offline_generator(self):
+        import httpx
+        from backend import app
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app.app), base_url="https://localhost"
+        ) as client:
+            page = await client.get("/iphone")
+            self.assertEqual(page.status_code, 200)
+            self.assertIn("connect-src 'none'", page.headers["content-security-policy"])
+            self.assertIn("application/x-apple-aspen-config", page.text)
+            self.assertNotIn("AuthPassword", page.text)
+            self.assertEqual((await client.post("/iphone", json={})).status_code, 405)
+
+
+class SecondStep(unittest.IsolatedAsyncioTestCase):
+    async def test_second_step_is_private_and_once(self):
+        client = AsyncMock()
+        source = "bot:unit"
+        state = dict(phase="checking", source=source, used={source: 72}, enabled=True)
+
+        async def save(new):
+            state.update(new)
+
+        config = dict(auto=True)
+        btn = button("Моя подписка", b"show_subscription")
+        btn.click.return_value = Item(message="happ://add/https://unit.invalid/abc")
+        m = message("Подписка активирована", [btn])
+        client.get_messages.return_value = [m]
+        result = []
+        with patch.object(trials, "state", state), patch.object(
+            trials, "commit", save
+        ), patch.dict(tg.rules, {source: config}), patch.object(
+            asyncio, "sleep", AsyncMock()
+        ):
+            for uid, expected in [(73, False), (72, True), (72, False)]:
+                self.assertEqual(
+                    await tg.open_access(client, Item(id=uid), source, config, result),
+                    expected,
+                )
+            btn.click.assert_awaited_once()
+            self.assertEqual(result, ["https://unit.invalid/abc"])
+
+    async def test_no_gate_or_new_activation(self):
+        for text, data in (
+            ("Оплата", b"my_key"),
+            ("Trial is active", b"pay"),
+            ("Trial is active", b"free_trial"),
+            ("Подписка активна https://unit.invalid", b"my_key"),
+        ):
+            client = AsyncMock()
+            b = button("Мой ключ", data)
+            client.get_messages.return_value = [message(text, [b])]
+            self.assertFalse(
+                await tg.open_access(client, Item(id=22), "bot:unit", {}, [])
+            )
+            b.click.assert_not_awaited()
+
+
+class Revalidation(unittest.IsolatedAsyncioTestCase):
+    def test_stale_reports(self):
+        self.assertTrue(
+            sub.lost_reports(dict(phase="held", reports=[dict(checked=640)]), 1000)
+        )
+        self.assertFalse(
+            sub.lost_reports(dict(phase="held", reports=[dict(checked=641)]), 1000)
+        )
+        self.assertFalse(sub.lost_reports(dict(phase="paused"), 1000))
+
+    async def test_expiry_during_test(self):
+        state = dict(phase="checking", generation=4, nodes=[{"proto": "trojan"}])
+
+        async def probe(*args):
+            state["remaining"] = 0
+            return dict(country="DE", checked=time.time())
+
+        async def save(new):
+            state.update(new)
+
+        with patch.object(trials, "state", state), patch.object(
+            trials, "commit", save
+        ), patch.object(sub, "probe", probe), patch.object(
+            sub, "trace", AsyncMock(return_value=("ip", "DE"))
+        ):
+            await sub.validate(4)
+            self.assertEqual(state["phase"], "expired")
+            self.assertFalse(state["reports"])

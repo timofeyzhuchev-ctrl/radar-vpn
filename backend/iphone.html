@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RADAR для iPhone · IKEv2</title>
+<link rel="icon" href="/favicon.png">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#080b12 radial-gradient(ellipse at top left,#12314b,transparent 58%) no-repeat;color:#f8fafc;font:16px/1.5 system-ui,sans-serif}
+main{margin:auto;padding:28px 18px 50px;max-width:560px}
+header{display:flex;gap:10px;align-items:center}img{border-radius:14px}b{letter-spacing:4px}a,small{color:#54e3ec;text-decoration:none}a{margin-left:auto}
+h1{font-size:34px;line-height:1.1;margin:16px 0}p,li{color:#b4c5d7}section{margin-top:24px;border-radius:28px;padding:22px;background:#121e2aca;border:1px solid #284057}
+label{font-size:14px}input,button{width:100%;font:inherit;border-radius:16px;padding:14px;border:1px solid #38516a;color:white;background:#080f19;margin:6px 0 16px}
+button{cursor:pointer;background:linear-gradient(120deg,#38bdf8,#52e6cf);font-weight:bold;color:#061720;border:0;margin-bottom:6px}input:focus,button:focus{outline:2px solid #38bdf8}ol{padding-left:22px}li{margin-bottom:10px}output{display:block;color:#77e4db;font-size:14px}
+</style>
+<main><header><img src="/radar.png" width="42" height="42" alt=""><b>RADAR</b><a href="/">На главную</a></header>
+<section><small>iPHONE　/　IKEv2</small><h1>Профиль для своей сети</h1>
+<p>Проверенных бесплатных серверов IKEv2 в RADAR пока нет. Если у тебя уже есть доступ IKEv2 с логином и паролем, создай профиль для встроенного VPN iPhone.</p>
+<form id="setup" autocomplete="off">
+<label>Домен сервера<input id="host" autocapitalize="off" spellcheck="false" required maxlength="253" placeholder="vpn.example.org"></label>
+<label>Удалённый идентификатор из сертификата<input id="remote" autocapitalize="off" required spellcheck="false" maxlength="253" placeholder="vpn.example.org"></label>
+<label>Локальный идентификатор от провайдера<input id="local" autocapitalize="off" spellcheck="false" required maxlength="180"></label>
+<label>Имя пользователя IKEv2<input id="user" required autocapitalize="off" spellcheck="false" maxlength="180"></label>
+<button>Скачать .mobileconfig</button><output id="status" role="status"></output></form>
+<p>Профиль создаётся на устройстве. Пароль на сайте не нужен. Файл содержит логин и адрес сервера, не пересылай его другим.</p></section>
+<h2>Как установить</h2><ol><li>Открой профиль на iPhone. Он не подписан. Сверь указанные данные со своим провайдером.</li><li>В настройках iPhone открой загруженный профиль и подтверди установку.</li><li>Выбери RADAR в настройках VPN, введи пароль при запросе и проверь внешний IP после подключения.</li></ol>
+<p>Страница не проверяет сервер и не устанавливает соединение. Ссылки VLESS и других протоколов сюда не подходят.</p></main>
+<script>
+"use strict";
+const el=id=>document.getElementById(id);
+const domain=s=>s.length<=253&&/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(s);
+function xml(item){
+  if(typeof item==="number")return "<integer>"+item+"</integer>";
+  if(typeof item==="string")return "<string>"+item.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;")+"</string>";
+  if(Array.isArray(item))return "<array>"+item.map(xml).join("")+"</array>";
+  return "<dict>"+Object.entries(item).map(([k,v])=>"<key>"+k+"</key>"+xml(v)).join("")+"</dict>";
+}
+el("setup").onsubmit=e=>{
+ e.preventDefault();
+ const RemoteAddress=el("host").value.trim().toLowerCase(),RemoteIdentifier=el("remote").value.trim().toLowerCase(),LocalIdentifier=el("local").value.trim(),AuthName=el("user").value.trim();
+ if(!domain(RemoteAddress)||!domain(RemoteIdentifier)||[LocalIdentifier,AuthName].some(s=>!s||/[\x00-\x1f\x7f]|:\/\//.test(s))){
+  el("status").textContent="Проверь домены без https:// и идентификаторы.";return;
+ }
+ const name="RADAR · "+RemoteAddress;
+ function payload(type,id){return {PayloadDisplayName:name,PayloadIdentifier:"net.radarvpn.ikev2."+id,PayloadUUID:crypto.randomUUID().toUpperCase(),PayloadType:type,PayloadVersion:1}}
+ const vpn={...payload("com.apple.vpn.managed","tunnel"),UserDefinedName:name,VPNType:"IKEv2",IPv4:{OverridePrimary:1},
+   IKEv2:{RemoteAddress,RemoteIdentifier,LocalIdentifier,AuthName,AuthenticationMethod:"None",ExtendedAuthEnabled:1}};
+ const profile={...payload("Configuration","profile"),PayloadContent:[vpn]};
+ const data='<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">'+xml(profile)+'</plist>';
+ const a=document.createElement("a");
+ a.href=URL.createObjectURL(new Blob([data],{type:"application/x-apple-aspen-config"}));
+ a.download="RADAR-IKEv2.mobileconfig";document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+ el("status").textContent="Файл создан. Установку нужно подтвердить на iPhone.";
+}
+</script></html>

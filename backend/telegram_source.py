@@ -94,6 +94,8 @@ async def messages(src, activate=False, diagnosis=None):
                                     await accept_menu(
                                         choices[0], src, config, received=received
                                     )
+                    if not received:
+                        await open_access(tg, target, src, config, received)
                 elif (
                     activate
                     and pinned == target.id
@@ -541,3 +543,89 @@ def button_payload(button, diagnosis):
         return [url] if not result else []
     except ValueError:
         return []
+
+
+async def open_access(tg, target, src, config, received):
+    """Read a single explicitly issued access card. Never retry this after a restart."""
+    inbox = await tg.get_messages(target, limit=4)
+    answers = [m for m in inbox if not m.out]
+    if not answers:
+        return False
+    for m in answers:
+        body = m.raw_text or ""
+        if (
+            getattr(m, "via_bot_id", None)
+            or getattr(m, "fwd_from", None)
+            or getattr(m, "file", None)
+            or bot_formats.RISK.search(body)
+            or "://" in body
+            or getattr(m, "entities", None)
+            and any(isinstance(e, types.MessageEntityTextUrl) for e in m.entities)
+            or any(
+                isinstance(b.button.type, types.InlineButtonTypeCopy)
+                for row in m.buttons or []
+                for b in row
+            )
+        ):
+            return False
+    latest = answers[0]
+    if not re.search(
+        r"(?i)(?:доступ|тест|подписка|период)\s+(?:выдан[а]?|активирован[а]?|актив(?:ен|на))\b|(?:trial|subscription|access) (?:is )?(?:issued|active|activated)\b",
+        latest.raw_text or "",
+    ):
+        return False
+    choices = []
+    for row in latest.buttons or []:
+        for b in row:
+            kind = b.button.type
+            if (
+                not isinstance(kind, types.InlineButtonTypeCallback)
+                or kind.requires_password
+            ):
+                continue
+            if bot_formats.RISK.search(b.text):
+                continue
+            label = re.sub(r"^[^\w]+|[^\w]+$", "", b.text.casefold())
+            if label in {
+                "моя подписка",
+                "мой ключ",
+                "показать ключ",
+                "мои ключи",
+                "мои конфигурации",
+                "моя конфигурация",
+                "show key",
+                "my subscription",
+                "my keys",
+                "show config",
+            } and re.fullmatch(
+                rb"(?i)(?:my|show|view|get)?[_:-]?(?:subscription|access|keys?|configs?|profile|sub)",
+                kind.data or b"",
+            ):
+                choices.append(b)
+    if len(choices) != 1:
+        return False
+    async with trials.guard:
+        state = trials.state
+        if (
+            not state.get("enabled")
+            or state.get("source") != src
+            or state["phase"] != "checking"
+            or state.get("opened")
+            or state.get("link")
+            or state.get("nodes")
+            or trials.expired(state)
+            or state.get("used", {}).get(src.casefold()) != target.id
+            or rules.get(src) != config
+        ):
+            return False
+        await trials.commit(dict(state, opened=True))
+    reply = await choices[0].click()
+    note = getattr(reply, "message", None)
+    if (
+        isinstance(note, str)
+        and len(note) <= 8192
+        and not bot_formats.RISK.search(note)
+    ):
+        received.append(bot_formats.unwrap(note) or note)
+    await asyncio.sleep(2)
+    return True

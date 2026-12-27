@@ -1,0 +1,133 @@
+import plistlib, os, subprocess, tempfile, time, secrets, sys, httpx, uuid
+from playwright.sync_api import sync_playwright
+
+token = secrets.token_hex(24)
+env = dict(
+    {
+        k: v
+        for k, v in os.environ.items()
+        if k in ("PATH", "PYTHONPATH", "HOME", "LANG")
+    },
+    DB_PATH=":memory:",
+    DATA_SECRET=secrets.token_hex(24),
+    ADMIN_TOKEN=token,
+    XRAY=os.environ.get("XRAY", "./xray"),
+    RADAR_REDIS="redis://127.0.0.1:19146",
+    RADAR_EDGE="0",
+)
+with tempfile.TemporaryDirectory() as folder:
+    r = subprocess.Popen(
+        [
+            "redis-server",
+            "--port",
+            "19146",
+            "--bind",
+            "127.0.0.1",
+            "--save",
+            "",
+            "--dir",
+            folder,
+        ],
+        stdout=subprocess.DEVNULL,
+    )
+    try:
+        pr = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "uvicorn",
+                "backend.app:app",
+                "--port",
+                "18672",
+                "--no-access-log",
+            ],
+            env=env,
+        )
+        try:
+            with sync_playwright() as p:
+                b = p.chromium.launch(
+                    executable_path=os.environ.get("CHROMIUM"),
+                    args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
+                )
+                page = b.new_page(viewport={"width": 390, "height": 844})
+                page.set_default_timeout(6000)
+                page.on("pageerror", lambda e: print("browser error", e.name))
+                time.sleep(3)
+                page.goto("http://127.0.0.1:18672/admin/telegram")
+                page.locator("#token").fill(token)
+                page.locator("#login button").click()
+                page.wait_for_selector("#pair")
+                page.locator("#pair").click()
+                page.locator("#pin").filter(has_text="Код на").wait_for()
+                pin = page.locator("#pin").text_content().split()[-1]
+                key = str(uuid.uuid4()) + str(uuid.uuid4())
+                for expected in [200, 401]:
+                    response = httpx.post(
+                        "http://127.0.0.1:18672/v1/trial",
+                        json=dict(action="pair", code=pin),
+                        headers={"Authorization": "Bearer " + key},
+                    )
+                    assert response.status_code == expected, response.status_code
+                page.reload()
+                page.wait_for_selector("#unpair")
+                page.get_by_role("button", name="Источники", exact=True).click()
+                page.locator("#ownProfile").wait_for()
+                page.locator("#source").fill("bot:unitbot")
+                page.locator("#feedPrefix").wait_for()
+                assert page.locator("#command option").count() == 11
+                page.locator("#ownFile").set_input_files(
+                    {
+                        "name": "invalid.txt",
+                        "mimeType": "text/plain",
+                        "buffer": b"no config",
+                    }
+                )
+                page.locator("#ownProfile button").click()
+                page.locator("#ownMessage").filter(has_text="Проверь формат").wait_for()
+                page.get_by_role("button", name="Telegram", exact=True).click()
+                page.on("dialog", lambda d: d.accept())
+                page.locator("#unpair").click()
+                page.wait_for_selector("#unpair", state="hidden")
+                response = httpx.post(
+                    "http://127.0.0.1:18672/v1/trial",
+                    json=dict(action="status"),
+                    headers={"Authorization": "Bearer " + key},
+                )
+                assert response.status_code == 401
+                print(
+                    "admin UI (offline Telegram, invalid import, provider menu) / pairing / reject PIN replay / revoke: passed"
+                )
+                page.goto("http://127.0.0.1:18672/iphone")
+                calls = []
+                page.on("request", lambda req: calls.append(req.url))
+                for key, val in dict(
+                    user="unit<&>",
+                    host="http://vpn.invalid",
+                    remote="vpn.invalid",
+                    local="client.invalid",
+                ).items():
+                    page.locator("#" + key).fill(val)
+                page.locator("button").click()
+                assert "Проверь" in page.locator("#status").inner_text()
+                page.locator("#host").fill("vpn.invalid")
+                with page.expect_download(timeout=5000) as event:
+                    page.locator("button").click()
+                with open(event.value.path(), "rb") as f:
+                    doc = plistlib.load(f)
+                vpn = doc["PayloadContent"][0]
+                assert (
+                    vpn["VPNType"] == "IKEv2"
+                    and vpn["IKEv2"]["AuthName"] == "unit<&>"
+                    and "AuthPassword" not in vpn["IKEv2"]
+                )
+                assert not calls and page.evaluate(
+                    "document.documentElement.scrollWidth<=390"
+                )
+                print("profile download, no password, no requests, small screen OK")
+                b.close()
+        finally:
+            pr.terminate()
+            pr.wait(timeout=15)
+    finally:
+        r.terminate()
+        r.wait(timeout=10)

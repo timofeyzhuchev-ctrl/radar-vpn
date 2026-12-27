@@ -166,7 +166,7 @@ async def device(key, body, connected):
             await commit(new)
         elif not hmac.compare_digest(state.get("owner", ""), owner):
             raise HTTPException(401)
-        elif action == "renew" and state.get("source")=="personal":
+        elif action == "renew" and state.get("source") == "personal":
             raise HTTPException(409)
         elif action == "renew" and state["phase"] == "held" and not expired(state):
             # Preserve a working subscription, even when an old client retries renew.
