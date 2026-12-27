@@ -757,7 +757,7 @@ async def action(body: dict):
     global autofind
     mode = body.get("action")
     s = str(body.get("source", "")).strip()
-    if mode in ("pair", "unpair", "enable"):
+    if mode in ("pair", "unpair", "enable", "reread"):
         try:
             return await trials.setting(mode, body.get("enabled"))
         except ValueError:

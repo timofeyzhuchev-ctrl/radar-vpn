@@ -88,3 +88,95 @@ class MenuTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(
             app.trial_links(parse("https://unit.invalid/sub/opaque")[0][0])
         )
+
+    async def test_read_without_activation(self):
+        from fastapi import HTTPException
+        from backend import subscription as sub
+        import asyncio
+
+        s = dict(
+            phase="paused",
+            enabled=True,
+            source="bot:unit",
+            used={"bot:unit": 123},
+            generation=1,
+        )
+
+        async def save(new):
+            s.update(new)
+
+        with patch.object(trials, "state", s), patch.object(
+            trials, "commit", save
+        ), patch.object(trials, "wake", asyncio.Event()), patch.dict(
+            tg.rules, {"bot:unit": dict(auto=True)}
+        ), patch.object(
+            sub, "messages", AsyncMock(return_value="")
+        ):
+            await trials.setting("reread")
+            await sub.cycle(
+                ["bot:unit"], lambda text: [], lambda msg: None, AsyncMock()
+            )
+            self.assertEqual(sub.messages.await_args.args[:2], ("bot:unit", False))
+            with self.assertRaises(HTTPException) as error:
+                await trials.setting("reread")
+            self.assertEqual(error.exception.status_code, 429)
+
+    async def test_handoff_types(self):
+        from backend.handoff import classify
+
+        for path, expected in [
+            ("unitbot?start=trial", "same_trial"),
+            ("elsebot?start=trial", "other_trial"),
+            ("unitbot?start=ref_123", "same_referral"),
+            ("unitbot?start=buy", "restricted"),
+            ("unitbot?start=free&start=buy", "special"),
+            ("unitbot?startapp=trial", "app"),
+            ("feed/123", "post"),
+        ]:
+            self.assertEqual(classify("https://t.me/" + path, "UnitBot"), expected)
+        self.assertEqual(
+            classify("https://t.me.invalid/unitbot?start=free", "UnitBot"), "restricted"
+        )
+
+    async def test_one_same_provider_trial(self):
+        import asyncio
+        from backend.handoff import follow_trial
+
+        client = AsyncMock()
+        user = Item(username="unitbot", bot=True, id=123)
+        client.get_entity.return_value = user
+        cfg = dict(auto=True, provider=123, command="/start")
+        b = Item(
+            text="Free trial",
+            button=Item(
+                type=tg.types.InlineButtonTypeUrl(
+                    url="https://t.me/unitbot?start=trial"
+                )
+            ),
+        )
+        m = Item(out=False, media=None, raw_text="VPN", buttons=[[b]])
+        s = dict(
+            phase="checking",
+            enabled=True,
+            source="bot:unitbot",
+            used={"bot:unitbot": 123},
+        )
+
+        async def save(new):
+            s.update(new)
+
+        with patch.object(trials, "state", s), patch.object(
+            trials, "commit", save
+        ), patch.dict(tg.rules, {"bot:unitbot": cfg}), patch.object(
+            tg, "permission", AsyncMock(return_value="/start")
+        ):
+            args = (client, user, "bot:unitbot", cfg, [m])
+            client.get_entity.return_value = Item(id=999, bot=True)
+            self.assertFalse(await follow_trial(*args))
+            client.get_entity.return_value = user
+            self.assertEqual(
+                sum(await asyncio.gather(*(follow_trial(*args) for _ in range(10)))), 1
+            )
+            client.send_message.assert_awaited_once_with(
+                user, "/start trial", parse_mode=None
+            )

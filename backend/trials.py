@@ -100,6 +100,24 @@ async def setting(mode, enabled=None):
         if state["phase"] == "unavailable":
             raise HTTPException(503)
         new = dict(state)
+        if mode == "reread":
+            if (
+                not state.get("enabled")
+                or state["phase"] != "paused"
+                or expired(state)
+                or state.get("nodes")
+                or state.get("link")
+                or not state.get("used", {}).get(state.get("source", "").casefold())
+            ):
+                raise HTTPException(409)
+            if (
+                time.time() - state.get("read_at", 0) < 60
+                or time.time() < secure.cooldown
+            ):
+                raise HTTPException(429)
+            await commit(dict(state, phase="checking", read_at=int(time.time())))
+            wake.set()
+            return {"ok": True}
         if mode == "pair":
             code = f"{secrets.randbelow(10**12):012d}"
             new.update(pin=digest(code), until=int(time.time()) + 600, tries=0)
@@ -327,10 +345,11 @@ async def inspect_pending():
     async with guard:
         if (
             state["phase"] != "paused"
-            or state.get("reason") not in ("menu", "menu_web", "telegram_link")
+            or state.get("reason")
+            not in ("menu", "menu_web", "telegram_link", "handoff_other_opaque")
             or not state.get("enabled")
             or not state.get("menu_recovery")
-            or state.get("inspected_handoff")
+            or state.get("checked_recipient")
             or state.get("nodes")
             or state.get("link")
             or expired(state)
@@ -345,6 +364,7 @@ async def inspect_pending():
                 inspected=True,
                 inspected_links=True,
                 inspected_handoff=True,
+                checked_recipient=True,
             )
         )
         return True

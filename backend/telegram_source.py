@@ -85,6 +85,11 @@ async def messages(src, activate=False, diagnosis=None):
                         if not any(not m.out for m in inbox):
                             await asyncio.sleep(4)
                             inbox = await tg.get_messages(target, limit=3)
+                        from .handoff import follow_trial
+
+                        if await follow_trial(tg, target, src, config, inbox):
+                            await asyncio.sleep(3)
+                            inbox = []
                         for m in inbox:
                             if await accept_menu(m, src, config, received=received):
                                 break
@@ -140,6 +145,7 @@ def extract(raw, mime):
 async def collect(tg, target, diagnosis=None):
     parts = []
     files = 0
+    resolved = False
     for m in await tg.get_messages(target, limit=20):
         if not m.out and diagnosis is not None:
             diagnosis.add(delivery_type(m))
@@ -177,12 +183,13 @@ async def collect(tg, target, diagnosis=None):
                             "https://telegram.dog/",
                         )
                     ):
-                        from .handoff import classify
+                        from .handoff import recipient
 
-                        diagnosis.add(
-                            "handoff_"
-                            + classify(kind.url, getattr(target, "username", None))
-                        )
+                        if not resolved and getattr(target, "username", None):
+                            resolved = True
+                            diagnosis.add(
+                                "handoff_" + await recipient(tg, kind.url, target)
+                            )
                     parts.extend(button_payload(b, diagnosis))
         parts.extend(
             e.url
