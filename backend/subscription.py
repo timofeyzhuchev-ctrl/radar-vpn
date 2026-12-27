@@ -7,6 +7,7 @@ from .telegram_source import rules, messages
 from .probe import trace, probe
 from .protocols import identity
 from .openvpn import profiles
+from . import seven
 
 
 def private_records(doc, limit=64):
@@ -34,7 +35,7 @@ async def acquire(src, activate, allowed):
         return {}
     records = await asyncio.to_thread(private_records, doc, 64)
     exp, left = quota(doc.lower())
-    link = next(iter(allowed(doc)), None)
+    link = next(iter(seven.links(doc) if src == seven.SOURCE else allowed(doc)), None)
     if link:
         extra, exp2, left2 = await download(link)
         records.update(extra)
@@ -161,11 +162,15 @@ async def cycle(sources, allowed, log, persist):
             return [
                 src
                 for src in sources
-                if src.startswith("bot:")
+                if (not s.get("only") or s["only"] == src)
+                and src.startswith("bot:")
                 and rules.get(src, {}).get("auto")
                 and trials.eligible(src)
             ]
 
+        if s.get("only") and not options():
+            await trials.finish(gen, phase="paused")
+            return
         if not options():
             async with discovery.lock:
                 pass
@@ -177,7 +182,24 @@ async def cycle(sources, allowed, log, persist):
             try:
                 data = await acquire(src, True, allowed)
             except Exception as exc:
-                log("trial_delivery " + type(exc).__name__)
+                log(
+                    "trial_delivery_"
+                    + (
+                        str(exc)
+                        if str(exc)
+                        in (
+                            "identity",
+                            "conditions",
+                            "prior_contact",
+                            "already_reserved",
+                            "not_requested",
+                        )
+                        else type(exc).__name__
+                    )
+                )
+                if s.get("only") and trials.state["phase"] == "seeking":
+                    await trials.finish(gen, phase="paused")
+                    return
                 if trials.state["phase"] != "seeking":
                     break
                 continue
@@ -209,8 +231,12 @@ async def cycle(sources, allowed, log, persist):
                 else "trial_menu_skipped"
             )
         await trials.finish(gen, **data)
-    elif s.get("link"):
-        if not allowed(s["link"]):
+    elif s.get("link") and s["phase"] == "held":
+        if not (
+            seven.links(s["link"])
+            if s.get("source") == seven.SOURCE
+            else allowed(s["link"])
+        ):
             await trials.finish(gen, phase="paused", reports=[])
             return
         nodes, exp, left = await download(s["link"])
@@ -220,6 +246,7 @@ async def cycle(sources, allowed, log, persist):
             expires=exp or s.get("expires", 0),
             remaining=left if left >= 0 else s.get("remaining", -1),
         )
+    log("trial_nodes_" + str(len(trials.state.get("nodes", []))))
     await validate(gen)
     log("trial_" + trials.state["phase"])
     if trials.state.get("reason"):

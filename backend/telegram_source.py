@@ -45,6 +45,10 @@ async def messages(src, activate=False, diagnosis=None):
                 config = rules.get(src, {})
                 if not config.get("auto"):
                     return ""
+                if config.get("adapter") == "seven" and src == "bot:sevenvpn_bot":
+                    from .seven import receive
+
+                    return await receive(tg, target, activate, diagnosis)
                 if config.get("provider"):
                     if (
                         target.id != config["provider"]

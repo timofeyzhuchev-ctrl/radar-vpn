@@ -86,6 +86,7 @@ def eligible(src):
         state["phase"] == "seeking"
         and (state.get("owner") or state.get("operator"))
         and state.get("enabled")
+        and (not state.get("only") or state["only"] == src)
         and src.casefold() not in state.get("used", {})
         and time.time() - state["since"] < 240
     )

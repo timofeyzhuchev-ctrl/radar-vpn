@@ -448,6 +448,15 @@ async def life(_):
                     ),
                 )
     if not edge:
+        direct = os.environ.pop("RADAR_DIRECT_REQUEST", "")
+        if direct:
+            from . import seven
+
+            try:
+                started = await seven.schedule(direct, sources, rules, persist)
+                log("trial_direct_requested" if started else "trial_direct_skipped")
+            except Exception:
+                log("trial_direct_error")
         ticket = os.environ.pop("RADAR_TRIAL_ONCE", "")
         if ticket:
             try:
