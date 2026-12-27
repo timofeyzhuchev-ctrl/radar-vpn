@@ -33,7 +33,10 @@ func noResolver(context.Context, string, string) ([]netip.Addr, error) {
 }
 
 func main() {
-	if serve() != nil {
+	if err := serve(); err != nil {
+		if os.Getenv("RADAR_LAB") == "1" {
+			fmt.Fprintln(os.Stderr, "lab:", err)
+		}
 		os.Exit(1)
 	}
 }
