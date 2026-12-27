@@ -19,11 +19,13 @@ jobs:
       matrix:
         include:
           - target: android-tv
+            size: '1920x1080'
             api: 30
             arch: x86
           - target: google-tv
-            api: 36
-            arch: x86_64
+            size: '3840x2160'
+            api: 30
+            arch: x86
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,10 +43,14 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - uses: reactivecircus/android-emulator-runner@v2
+        env:
+          SIZE: ${{ matrix.size }}
         with:
           api-level: ${{ matrix.api }}
           target: ${{ matrix.target }}
           arch: ${{ matrix.arch }}
+          avd-name: radar_tv
+          pre-emulator-launch-script: bash tests/tv.sh configure
           script: bash tests/tv.sh
       - if: always()
         uses: actions/upload-artifact@v4
