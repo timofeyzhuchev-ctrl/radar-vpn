@@ -8,6 +8,7 @@ import httpx
 from .protocols import parse, rows, identity, resolve
 from .probe import probe, trace, XR
 from .telegram_source import box, messages, rules
+from . import bot_formats
 from . import (
     forge,
     secure,
@@ -197,7 +198,7 @@ async def source(s, nested=False):
 
 
 def live():
-    cutoff = clock() - settings["recheck"] - 60
+    cutoff = clock() - min(360, settings["recheck"] + 60)
     answer = []
     for k, t, b in DB.execute("select * from cache where checked>?", (cutoff,)):
         try:
@@ -370,8 +371,9 @@ async def run():
                             progress["done"] = progress["total"]
                     else:
                         remaining = list(pool.keys() - set(order))
-                        random.shuffle(remaining)
-                        order.extend(remaining[:attempts])
+                        order.extend(
+                            discover.weighted_sample(remaining, owners, attempts)
+                        )
                     for i in range(0, len(order), 2):
                         await asyncio.gather(
                             *(check(k, direct) for k in order[i : i + 2])
@@ -546,7 +548,7 @@ def admin(req: Request):
 @app.get("/health")
 async def health():
     return dict(
-        version="6.1.10",
+        version="6.1.12",
         openvpn=bool(shutil.which(os.getenv("RADAR_OPENVPN", "./radar-openvpn"))),
         stage=stage,
         last=last,
@@ -796,17 +798,23 @@ async def action(body: dict):
                 raise HTTPException(400)
             if s.startswith("bot:"):
                 command = body.get("command", "/start")
-                if command not in (
-                    "/start",
-                    "/free",
-                    "/trial",
-                    "/get_free",
-                    "/free_trial",
+                prefix = str(body.get("feedPrefix", "")).strip()
+                if command not in bot_formats.COMMANDS or (
+                    prefix and not bot_formats.feed_scope(prefix)
                 ):
                     raise HTTPException(400)
                 if body.get("activate") and not secure.session:
                     raise HTTPException(409)
+                if any(
+                    existing != s and existing.casefold() == s.casefold()
+                    for existing in sources
+                ):
+                    raise HTTPException(409)
+                prior = rules.get(s, {})
+                if prior.get("adapter") or s == trials.state.get("source"):
+                    raise HTTPException(409)
                 rules[s] = dict(
+                    feedPrefix=prefix,
                     auto=body.get("activate") is True,
                     command=command,
                     button=str(body.get("button", ""))[:90],

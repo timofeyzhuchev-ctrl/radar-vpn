@@ -7,11 +7,32 @@ from .telegram_source import rules, messages
 from .probe import trace, probe
 from .protocols import identity
 from .openvpn import profiles
-from . import seven
+from . import seven, bot_formats
 
 
 def private_records(doc, limit=64):
-    return profiles(doc) or adapters.records(doc, limit)
+    result = {}
+    # Treat each attachment as a separate document, even when its caption has a URL.
+    for part in getattr(doc, "parts", (doc,))[:128]:
+        result.update(profiles(part) or adapters.records(part, limit - len(result)))
+        if len(result) >= limit:
+            break
+    return dict(list(result.items())[:limit])
+
+
+def feeds(src, doc, allowed):
+    if src == seven.SOURCE:
+        if isinstance(doc, seven.Delivery) and doc.feed:
+            return [doc.feed]
+        return seven.links(doc)
+    scoped = bot_formats.scoped(doc, rules.get(src, {}).get("feedPrefix", ""))
+    return list(dict.fromkeys(scoped or allowed(doc)))
+
+
+def pinned_feed(src, url):
+    return src == seven.SOURCE or bool(
+        bot_formats.scoped(url, rules.get(src, {}).get("feedPrefix", ""))
+    )
 
 
 def quota(text):
@@ -35,11 +56,12 @@ async def acquire(src, activate, allowed):
         return {}
     records = await asyncio.to_thread(private_records, doc, 64)
     exp, left = quota(doc.lower())
-    link = next(iter(seven.links(doc) if src == seven.SOURCE else allowed(doc)), None)
-    if src == seven.SOURCE and isinstance(doc, seven.Delivery) and doc.feed:
-        link = doc.feed
+    links = feeds(src, doc, allowed)
+    link = links[0] if len(links) == 1 else None
+    if len(links) > 1:
+        diagnosis.add("ambiguous")
     if link:
-        extra, exp2, left2 = await download(link, src == seven.SOURCE)
+        extra, exp2, left2 = await download(link, pinned_feed(src, link))
         records.update(extra)
         if exp2:
             exp = min(exp or exp2, exp2)
@@ -61,6 +83,7 @@ async def acquire(src, activate, allowed):
                         "membership",
                         "consent",
                         "payment",
+                        "ambiguous",
                         "attachment",
                         "link",
                         *sorted(k for k in diagnosis if k.startswith("handoff_")),
@@ -125,7 +148,8 @@ async def validate(gen, log=None):
     if trials.expired(snapshot):
         await trials.finish(gen, phase="expired", reports=[], nodes=[])
         return
-    nodes = snapshot.get("nodes", [])
+    known = {x.get("id") for x in snapshot.get("reports", []) if x.get("id")}
+    nodes = sorted(snapshot.get("nodes", []), key=lambda n: identity(n) not in known)
     if not nodes:
         await trials.finish(gen, phase="paused", reports=[])
         return
@@ -181,6 +205,10 @@ async def validate(gen, log=None):
 
 
 async def cycle(sources, allowed, log, persist):
+    if trials.state.get("phase") == "unavailable" and secure.remote is not None:
+        async with trials.guard:
+            if trials.state.get("phase") == "unavailable":
+                await trials.load()
     follow = bool(secure.session and await seven.continue_once())
     menu = bool(secure.session and await trials.resume_menu())
     if secure.session and not menu and await trials.inspect_pending():
@@ -273,7 +301,7 @@ async def cycle(sources, allowed, log, persist):
     if s.get("source") not in sources or not rules.get(s.get("source"), {}).get("auto"):
         await trials.finish(gen, phase="paused", nodes=[], reports=[])
         return
-    if s["phase"] == "checking" and not s.get("nodes"):
+    if s["phase"] == "checking" and not s.get("nodes") and not s.get("link"):
         # Resume only by reading the known bot. Never send another command after an uncertain result.
         if not s.get("enabled"):
             await trials.finish(gen, phase="paused")
@@ -290,15 +318,34 @@ async def cycle(sources, allowed, log, persist):
                 else "trial_menu_skipped"
             )
         await trials.finish(gen, **data)
-    elif s.get("link") and s["phase"] == "held":
+    elif s.get("link") and s["phase"] in ("held", "checking"):
+        src = s["source"]
         if not (
             seven.valid_feed(s["link"])
-            if s.get("source") == seven.SOURCE
-            else allowed(s["link"])
+            if src == seven.SOURCE
+            else s["link"] in feeds(src, s["link"], allowed)
         ):
             await trials.finish(gen, phase="paused", reports=[])
             return
-        nodes, exp, left = await download(s["link"], s.get("source") == seven.SOURCE)
+        try:
+            nodes, exp, left = await download(s["link"], pinned_feed(src, s["link"]))
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 410:
+                await trials.finish(
+                    gen, phase="expired", nodes=[], reports=[], link=None
+                )
+                return
+            if exc.response.status_code in (401, 403, 404):
+                await trials.finish(
+                    gen, phase="paused", reports=[], reason="feed_denied"
+                )
+                return
+            raise
+        if not nodes and left != 0 and not (exp and exp <= time.time()):
+            # Malformed/maintenance pages must not erase a prior subscription.
+            log("trial_feed_empty")
+            await validate(gen, log)
+            return
         await trials.finish(
             gen,
             nodes=list(nodes.values()),
@@ -314,6 +361,7 @@ async def cycle(sources, allowed, log, persist):
 
 async def worker(*args):
     while True:
+        started = time.monotonic()
         trials.wake.clear()
         try:
             async with asyncio.timeout(220):
@@ -338,7 +386,7 @@ async def worker(*args):
                         and not trials.state.get("nodes")
                         and time.time() - trials.state.get("since", 0) < 300
                     )
-                    else 240
+                    else max(60, 240 - int(time.monotonic() - started))
                 ),
             )
         except TimeoutError:

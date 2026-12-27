@@ -4,7 +4,7 @@ from telethon import TelegramClient, errors, types, functions
 from telethon.sessions import StringSession
 
 
-from . import secure, trials
+from . import secure, trials, bot_formats
 from .secure import box, client, lock
 
 rules = {}
@@ -65,13 +65,7 @@ async def messages(src, activate=False, diagnosis=None):
                     and not await tg.get_messages(target, limit=1)
                 ):
                     command = config.get("command", "/start")
-                    if command not in (
-                        "/start",
-                        "/free",
-                        "/trial",
-                        "/get_free",
-                        "/free_trial",
-                    ):
+                    if command not in bot_formats.COMMANDS:
                         raise ValueError("command")
                     if not await trials.reserve(src, target.id):
                         return ""
@@ -91,12 +85,15 @@ async def messages(src, activate=False, diagnosis=None):
                             inbox = await tg.get_messages(target, limit=3)
                         from .handoff import follow_trial
 
-                        if await follow_trial(tg, target, src, config, inbox):
-                            await asyncio.sleep(3)
-                            inbox = []
-                        for m in inbox:
-                            if await accept_menu(m, src, config, received=received):
-                                break
+                        if safe_inbox(inbox):
+                            if await follow_trial(tg, target, src, config, inbox):
+                                await asyncio.sleep(3)
+                            else:
+                                choices = [m for m in inbox if menu_actions(m, config)]
+                                if len(choices) == 1:
+                                    await accept_menu(
+                                        choices[0], src, config, received=received
+                                    )
                 elif (
                     activate
                     and pinned == target.id
@@ -121,7 +118,11 @@ async def messages(src, activate=False, diagnosis=None):
             elif not isinstance(target, types.Channel) or not target.broadcast:
                 raise ValueError("channel")
             doc = await collect(tg, target, diagnosis)
-            return "\n".join([doc, *received]) if received else doc
+            return (
+                bot_formats.Delivery([*getattr(doc, "parts", (doc,)), *received])
+                if received
+                else doc
+            )
         except errors.FloodWaitError as e:
             await secure.backoff(e.seconds)
             raise ValueError("telegram_rate")
@@ -146,13 +147,58 @@ def extract(raw, mime):
     return raw.decode("utf-8-sig")
 
 
+def safe_inbox(inbox):
+    # Never consume another offer when the same reply batch contains a delivery or a gate.
+    for m in inbox:
+        if m.out:
+            continue
+        if getattr(m, "via_bot_id", None) or getattr(m, "fwd_from", None):
+            return False
+        body = m.raw_text or ""
+        if (
+            bot_formats.RISK.search(body)
+            or "://" in body
+            or (
+                getattr(m, "file", None)
+                and (
+                    len([item for item in inbox if not item.out]) != 1
+                    or not isinstance(m.media, types.MessageMediaPhoto)
+                )
+            )
+            or re.search(
+                "issued|already|выдан|активирован|действует|осталось|получен",
+                body,
+                re.I,
+            )
+            or any(
+                isinstance(e, types.MessageEntityTextUrl)
+                for e in getattr(m, "entities", None) or []
+            )
+        ):
+            return False
+        for row in m.buttons or []:
+            for b in row:
+                k = b.button.type
+                if isinstance(k, types.InlineButtonTypeCopy):
+                    return False
+                if isinstance(k, types.InlineButtonTypeUrl) and button_payload(
+                    b, set()
+                ):
+                    return False
+    return True
+
+
 async def collect(tg, target, diagnosis=None):
     parts = []
     files = 0
     resolved = False
     for m in await tg.get_messages(target, limit=20):
-        if not m.out and diagnosis is not None:
+        if diagnosis is not None:
+            if m.out or getattr(m, "via_bot_id", None) or getattr(m, "fwd_from", None):
+                continue
             diagnosis.add(delivery_type(m))
+            if bot_formats.RISK.search(m.raw_text or ""):
+                continue
         if m.out or re.search(
             r"оплат|купить|(?<!бес)платная|тариф|руб|прайс|price|payment|\bличн|персональн|private|personal|captcha|капч|[₽$€]",
             m.raw_text or "",
@@ -161,23 +207,15 @@ async def collect(tg, target, diagnosis=None):
             continue
         parts.append(m.raw_text or "")
         if diagnosis is not None:
+            for token in (m.raw_text or "").split()[:128]:
+                if "://" in token and not token.startswith(bot_formats.SCHEMES):
+                    parts.append(bot_formats.unwrap(token))
             for row in getattr(m, "buttons", None) or []:
                 for b in row:
                     kind = getattr(getattr(b, "button", None), "type", None)
                     if isinstance(kind, types.InlineButtonTypeCopy):
-                        value = kind.copy_text.strip()
-                        if len(value) <= 98304 and value.startswith(
-                            (
-                                "vless://",
-                                "trojan://",
-                                "vmess://",
-                                "ss://",
-                                "hy2://",
-                                "hysteria2://",
-                                "https://",
-                            )
-                        ):
-                            parts.append(value)
+                        if not bot_formats.RISK.search(b.text):
+                            parts.append(bot_formats.unwrap(kind.copy_text))
                     if isinstance(
                         kind, types.InlineButtonTypeUrl
                     ) and kind.url.startswith(
@@ -196,7 +234,7 @@ async def collect(tg, target, diagnosis=None):
                             )
                     parts.extend(button_payload(b, diagnosis))
         parts.extend(
-            e.url
+            bot_formats.unwrap(e.url) if diagnosis is not None else e.url
             for e in (m.entities or [])
             if isinstance(e, types.MessageEntityTextUrl)
         )
@@ -219,12 +257,19 @@ async def collect(tg, target, diagnosis=None):
         files += 1
         try:
             raw = await m.download_media(file=bytes)
-            parts.append(await asyncio.to_thread(extract, raw, mime))
+            decoded = await asyncio.to_thread(extract, raw, mime)
+            parts.append(decoded)
+            if diagnosis is not None and not decoded.startswith(bot_formats.SCHEMES):
+                parts.append(bot_formats.unwrap(decoded))
         except errors.FloodWaitError:
             raise
         except Exception:
             continue
-    return "\n".join(filter(None, parts))
+    return (
+        bot_formats.Delivery(parts)
+        if diagnosis is not None
+        else "\n".join(filter(None, parts))
+    )
 
 
 if __name__ == "__main__":
@@ -315,6 +360,8 @@ def menu_actions(m, config, recover=False):
     if m.media and not isinstance(m.media, types.MessageMediaPhoto):
         return []
     body = m.raw_text or ""
+    if bot_formats.RISK.search(body):
+        return []
     if re.search(
         r"подпиш|приглас|покуп|renew|subscribe|join|оплат|купить|captcha|капч|авториз|подтверд|согласи|checkout|payment|invoice|карт[ауы]|card|тариф|[₽$€]|://|уже|выдан|активирован|подключён|подключен|получен|действует|already|issued|activated|active until|осталось|баланс|продли|личн|только|запрещ",
         body,
@@ -329,6 +376,8 @@ def menu_actions(m, config, recover=False):
     actions = []
     for row in m.buttons or []:
         for b in row:
+            if bot_formats.RISK.search(b.text):
+                continue
             label = re.sub(r"^[^\w]+|[^\w]+$", "", b.text.lower())
             kind = b.button.type
             if not (
@@ -345,9 +394,16 @@ def menu_actions(m, config, recover=False):
             if re.fullmatch(LEGACY_LABEL, label):
                 if recover and not m.media:
                     return []
-            elif not TRIAL_LABEL.fullmatch(" ".join(label.split())):
+            elif not (
+                TRIAL_LABEL.fullmatch(" ".join(label.split()))
+                or bot_formats.LABEL.fullmatch(" ".join(label.split()))
+            ):
                 continue
             payload = getattr(kind, "data", b"") or b""
+            if bot_formats.RISK.search(
+                payload.decode("utf-8", "ignore").replace("_", " ")
+            ):
+                continue
             if re.search(
                 rb"paid|payment|checkout|invoice|purchase|buy|renew|deposit|confirm|subscribe|join|captcha",
                 payload,
@@ -430,6 +486,12 @@ def button_payload(button, diagnosis):
         re.I,
     ):
         return []
+    if not url.startswith("https://"):
+        value = bot_formats.unwrap(url)
+        if value:
+            diagnosis.add("embedded")
+            return [value]
+        return []
     try:
         u = urlsplit(url)
         if (
@@ -458,7 +520,7 @@ def button_payload(button, diagnosis):
             candidates.append(unquote(u.fragment))
         result = [
             s
-            for s in candidates
+            for s in map(bot_formats.unwrap, candidates)
             if s.startswith(
                 (
                     "https://",

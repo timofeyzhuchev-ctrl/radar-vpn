@@ -164,6 +164,14 @@ class Trials(unittest.IsolatedAsyncioTestCase):
         await trials.load()
         self.assertEqual(len((await self.request())["servers"]), 1)
         self.assertFalse(await trials.reserve("bot:another", 12))
+        from fastapi import HTTPException
+
+        with self.assertRaises(HTTPException) as result:
+            await self.request("renew", 1)
+        self.assertEqual(result.exception.status_code, 409)
+        await trials.load()
+        self.assertEqual(len((await self.request())["servers"]), 1)
+        await trials.finish(1, remaining=0)
         await self.request("renew", 1)
         self.assertFalse(await trials.reserve("bot:renamed", 1))
         self.assertTrue(await trials.reserve("bot:another", 12))
@@ -266,7 +274,8 @@ class Trials(unittest.IsolatedAsyncioTestCase):
             buttons=[[captcha]],
             entities=[],
         )
-        testbot.get_messages.side_effect = [[], [blocked, msg], []]
+        testbot.get_messages.side_effect = [[], [msg], []]
+        self.assertFalse(tg.safe_inbox([blocked, msg]))
         with patch.object(tg, "client", return_value=testbot), patch.object(
             secure, "db", app.DB
         ), patch.object(secure, "current", "online"), patch.object(

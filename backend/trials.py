@@ -2,7 +2,7 @@
 
 import os, asyncio, json, time, re, secrets, hashlib, hmac
 from fastapi import HTTPException
-from . import secure
+from . import secure, bot_formats
 
 KEY = "radar:v6:trial"
 state = {"phase": "unavailable"}
@@ -166,6 +166,21 @@ async def device(key, body, connected):
             await commit(new)
         elif not hmac.compare_digest(state.get("owner", ""), owner):
             raise HTTPException(401)
+        elif action == "renew" and state["phase"] == "held" and not expired(state):
+            # Preserve a working subscription, even when an old client retries renew.
+            raise HTTPException(409)
+        elif (
+            action == "connect"
+            and state["phase"] == "paused"
+            and state.get("enabled")
+            and state.get("nodes")
+            and not expired(state)
+        ):
+            if time.time() - state.get("retry_at", 0) >= 60:
+                await commit(
+                    dict(state, phase="checking", retry_at=int(time.time()), reports=[])
+                )
+                wake.set()
         elif action == "renew" or (action == "connect" and state["phase"] == "idle"):
             if (
                 not state.get("enabled")
@@ -247,11 +262,12 @@ def private_offer(text, name, commands):
     ):
         return
     if not re.search(
-        r"\b(?:free (?:vpn )?(?:trial|test)|(?:пробн\w*|тестов\w*) (?:период|доступ|подписк\w*|тариф)\b.{0,36}бесплат\w*|бесплатн\w*.{0,24}(?:пробн\w*|тест\w*)|\d+ (?:дня|дней|часов|суток|день) бесплатно)\b",
+        r"\b(?:free (?:vpn )?(?:trial|test)|try vpn for free|пробник бесплатно|(?:пробн\w*|тестов\w*) (?:период|доступ|подписк\w*|тариф)\b.{0,36}бесплат\w*|бесплатн\w*.{0,24}(?:пробн\w*|тест\w*)|\d+ (?:дня|дней|часов|суток|день) бесплатно)\b",
         text,
     ):
         return
-    for command in ("free_trial", "trial", "get_free", "free"):
+    for path in bot_formats.COMMANDS[:-1]:
+        command = path[1:]
         if command in commands or re.search(
             r"(?<!\S)/" + command + r"(?=\s|$|[.,!])", text
         ):

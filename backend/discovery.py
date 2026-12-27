@@ -150,7 +150,14 @@ async def search(sources, log, force=False):
                         c,
                         "https://api.github.com/search/repositories",
                         params={
-                            "q": "free vless subscription in:name,description,readme archived:false",
+                            "q": (
+                                "free vless subscription",
+                                "free sing-box subscription",
+                                "free xray configs",
+                                "free clash subscription",
+                                "public hysteria2 subscription",
+                            )[(cursor - 1) % 5]
+                            + " in:name,description,readme archived:false",
                             "sort": "updated",
                             "per_page": 12,
                         },
@@ -220,7 +227,17 @@ async def search(sources, log, force=False):
                             "впн бесплатно",
                             "vpn trial",
                             "vpn пробный",
-                        ][trials.state.get("round", 0) % 4]
+                            "free vpn trial",
+                            "впн пробный период",
+                            "vpn тестовый доступ",
+                            "бесплатный пробник vpn",
+                        ][
+                            (
+                                trials.state.get("round", 0)
+                                + 4 * (trials.state.get("generation", 1) - 1)
+                            )
+                            % 8
+                        ]
                         if trials.state.get("phase") == "seeking"
                         else searches[(cursor - 1) % len(searches)]
                     )
@@ -292,3 +309,27 @@ def summary(s, info):
         **h,
         quality=round(100 * h["passed"] / h["tested"]) if h.get("tested") else None,
     )
+
+
+def weighted_sample(keys, owners, count):
+    """Prefer recently productive sources but keep exploration for new operators."""
+    import random
+
+    groups = {}
+    for key in keys:
+        groups.setdefault(owners.get(key, ""), []).append(key)
+    result = []
+    for group in groups.values():
+        random.shuffle(group)
+    while groups and len(result) < count:
+        names = list(groups)
+        weights = []
+        for name in names:
+            h = history.get(name, {})
+            score = (h.get("passed", 0) + 1) / (h.get("tested", 0) + 2)
+            weights.append((0.2 + score) / (1 + h.get("strikes", 0)))
+        chosen = random.choices(names, weights=weights, k=1)[0]
+        result.append(groups[chosen].pop())
+        if not groups[chosen]:
+            del groups[chosen]
+    return result

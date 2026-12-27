@@ -81,6 +81,37 @@ def records(text, limit=3500):
         except Exception:
             pass
 
+    if text.lstrip().startswith("{") and len(text) > 1500000 and '"servers"' in text:
+        return {}
+    if text.lstrip().startswith("{") and len(text) <= 1500000:
+        try:
+            manifest = json.loads(text)
+            if "servers" in manifest:
+                if (
+                    manifest.get("free_public") is not True
+                    or manifest.get("redistribution") is not True
+                ):
+                    return {}
+                if not isinstance(manifest["servers"], list):
+                    return {}
+                for entry in manifest["servers"][:3500]:
+                    if (
+                        not isinstance(entry, dict)
+                        or entry.get("free") is not True
+                        or entry.get("paid")
+                        or entry.get("private")
+                    ):
+                        continue
+                    try:
+                        add(convert(entry))
+                    except Exception:
+                        continue
+                    if len(result) >= limit:
+                        break
+                return result
+        except Exception:
+            if '"servers"' in text:
+                return {}
     for row in rows(text):
         add(row)
         if len(result) >= limit:
