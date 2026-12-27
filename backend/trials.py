@@ -83,7 +83,7 @@ def status():
 def eligible(src):
     return (
         state["phase"] == "seeking"
-        and state.get("owner")
+        and (state.get("owner") or state.get("operator"))
         and state.get("enabled")
         and src.casefold() not in state.get("used", {})
         and time.time() - state["since"] < 240
@@ -212,3 +212,63 @@ async def finish(generation, **fields):
         ):
             return
         await commit(dict(state, **fields))
+
+
+def private_offer(text, name, commands):
+    """Opt-in only for operator-negotiated, individual delivery. Never a publication grant."""
+    if not re.fullmatch(r"[a-z0-9_]{2,29}bot", name, re.I):
+        return
+    text = text.casefold()
+    if not re.search(r"vpn|впн", name.casefold() + " " + text):
+        return
+    if re.search(
+        r"captcha|капч|оплат|покуп|купить|цен[аыу]|рубл|тариф|продлен|продлён|карт[ау]|платн|подписок за|автопрод|платёж|платеж|стоимост|персональн|запрещ|нельзя|только|не разреш|авториз|подтвер|подпиш|приглас|премиум|ограничен.*автомат|\b(?:no|not|only|forbidden|prohibited|price|personal|payment|billing|purchase|charges|usd|rub|paid|pay|payment|subscribe|buy|card|join|checkout|invoice|renew|premium|login|verification|stars)\b|[₽$€]",
+        text.replace("бесплатн", ""),
+    ):
+        return
+    if not re.search(
+        r"\b(?:free (?:vpn )?(?:trial|test)|(?:пробн\w*|тестов\w*) (?:период|доступ|подписк\w*|тариф)\b.{0,36}бесплат\w*|бесплатн\w*.{0,24}(?:пробн\w*|тест\w*)|\d+ (?:дня|дней|часов|суток|день) бесплатно)\b",
+        text,
+    ):
+        return
+    for command in ("free_trial", "trial", "get_free", "free"):
+        if command in commands or re.search(
+            r"(?<!\S)/" + command + r"(?=\s|$|[.,!])", text
+        ):
+            return "/" + command
+    # A /start may itself issue a trial. Reserve the single activation before sending it.
+    return "/start"
+
+
+async def operator_request(ticket):
+    """Consume one short-lived deployment request, even if no matching offer is found."""
+    if not re.fullmatch(r"\d{10}-[a-f0-9]{24}", ticket) or not secure.remote:
+        return False
+    if not 0 < int(ticket[:10]) - time.time() <= 1800:
+        return False
+    async with guard:
+        if not await secure.remote.set(
+            "radar:v6:once:" + digest(ticket), 1, nx=True, ex=3600
+        ):
+            return False
+        if not secure.session or not secure.shared or not state.get("enabled"):
+            return False
+        if (
+            state["phase"] not in ("idle", "paused")
+            or state.get("nodes")
+            or state.get("source")
+            or state.get("used")
+        ):
+            return False
+        await commit(
+            dict(
+                state,
+                phase="seeking",
+                operator=True,
+                since=int(time.time()),
+                generation=state["generation"] + 1,
+                round=0,
+            )
+        )
+        wake.set()
+        return True

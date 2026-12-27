@@ -3,7 +3,7 @@
 import asyncio, re, time, os, ssl, html, json
 from urllib.parse import urlsplit, urljoin
 import httpx
-from . import secure, trials
+from . import secure, trials, forge
 from .telegram_source import rules
 
 RAW = "https://raw.githubusercontent.com/"
@@ -30,7 +30,7 @@ history = {}
 last = 0
 cursor = 0
 telegram_stats = {}
-retry_at = {}
+
 lock = asyncio.Lock()
 
 
@@ -202,98 +202,9 @@ async def search(sources, log, force=False):
 
                 await asyncio.gather(*(review(pair) for pair in repos[:5]))
 
-            async def forge(kind):
-                if retry_at.get(kind, 0) > time.time():
-                    return
-                gitlab = kind == "gitlab.com"
-                try:
-                    term = ("free vpn", "free vless", "free clash", "free xray")[
-                        (cursor - 1) % 4
-                    ]
-                    if gitlab:
-                        doc = json.loads(
-                            await load(
-                                c,
-                                "https://gitlab.com/api/v4/projects",
-                                params={
-                                    "search": term,
-                                    "visibility": "public",
-                                    "per_page": 6,
-                                    "simple": "true",
-                                },
-                            )
-                        )
-                    else:
-                        doc = json.loads(
-                            await load(
-                                c,
-                                "https://codeberg.org/api/v1/repos/search",
-                                params={"q": term, "limit": 6},
-                            )
-                        )["data"]
-                    reviewed = 0
-                    for entry in doc:
-                        repo = entry.get(
-                            "path_with_namespace" if gitlab else "full_name", ""
-                        )
-                        branch = entry.get("default_branch") or "main"
-                        if (
-                            entry.get("private")
-                            or entry.get("archived")
-                            or not re.fullmatch(
-                                r"[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+){1,4}", repo
-                            )
-                            or not re.fullmatch(r"[a-zA-Z0-9_.-]+", branch)
-                            or ".." in branch + repo
-                        ):
-                            continue
-                        if PAID.search(entry.get("description") or ""):
-                            continue
-                        root = (
-                            "https://"
-                            + kind
-                            + "/"
-                            + repo
-                            + ("/-/raw/" if gitlab else "/raw/branch/")
-                            + branch
-                            + "/"
-                        )
-                        reviewed += 1
-                        try:
-                            text = await load(c, root + "README.md")
-                            if FREE.search(text[:3000]) and not PAID.search(
-                                text[:1000]
-                            ):
-                                for link in urls(text, root)[:5]:
-                                    if link.startswith(root):
-                                        suggest(link, kind + " · " + repo)
-                        except Exception:
-                            pass
-                        if reviewed >= 3:
-                            break
-                    log(
-                        ("gitlab" if gitlab else "codeberg")
-                        + " reviewed "
-                        + str(reviewed)
-                    )
-                except Exception as exc:
-                    if (
-                        isinstance(exc, httpx.HTTPStatusError)
-                        and exc.response.status_code == 429
-                    ):
-                        wait = exc.response.headers.get("retry-after", "")
-                        retry_at[kind] = time.time() + max(
-                            3600, int(wait) if wait.isdecimal() and len(wait) < 9 else 0
-                        )
-                        log(("gitlab" if gitlab else "codeberg") + " rate_limit")
-                    else:
-                        log(
-                            ("gitlab" if gitlab else "codeberg")
-                            + " "
-                            + type(exc).__name__
-                        )
-
             async def telegram():
+                if trials.state.get("phase") == "seeking" and not force:
+                    return
                 if not secure.session or trials.state.get("phase") in (
                     "checking",
                     "held",
@@ -305,11 +216,11 @@ async def search(sources, log, force=False):
                     skip = {x.casefold() for x in [*sources, *blocked]}
                     term = (
                         [
+                            "vpn",
+                            "впн",
                             "vpn trial",
-                            "бесплатный vpn бот",
-                            "free vpn trial",
                             "vpn пробный",
-                        ][(cursor - 1) % 4]
+                        ][trials.state.get("round", 0) % 4]
                         if trials.state.get("phase") == "seeking"
                         else searches[(cursor - 1) % len(searches)]
                     )
@@ -320,7 +231,12 @@ async def search(sources, log, force=False):
                             x.casefold() for x in [*sources, *blocked]
                         }:
                             continue
-                        if grant and trials.eligible(name) and len(sources) < 20:
+                        if (
+                            grant
+                            and trials.eligible(name)
+                            and len(sources) < 20
+                            and added == 0
+                        ):
                             rules[name] = grant
                             sources.append(name)
                             added += 1
@@ -340,10 +256,12 @@ async def search(sources, log, force=False):
                 except Exception as e:
                     log("telegram_search " + type(e).__name__)
 
+            if trials.state.get("phase") == "seeking" and force:
+                await telegram()
+                return
             await asyncio.gather(
                 github(),
-                forge("gitlab.com"),
-                forge("codeberg.org"),
+                *(forge.search(c, host, log) for host in forge.HOSTS),
                 telegram(),
                 *(index(u) for u in [INDEX, PUBLIC, *sorted(roots)[:5]]),
             )

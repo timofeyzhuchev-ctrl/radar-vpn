@@ -3,13 +3,21 @@
 import asyncio, os, socket, struct
 
 
-async def dns_loss(port):
+async def dns_loss(port, password=None):
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
     try:
-        writer.write(b"\x05\x01\x00")
+        method = 2 if password else 0
+        writer.write(bytes([5, 1, method]))
         await writer.drain()
-        if await reader.readexactly(2) != b"\x05\x00":
+        if await reader.readexactly(2) != bytes([5, method]):
             return None
+        if password:
+            writer.write(
+                b"\x01\x05radar" + bytes([len(password)]) + password.encode("ascii")
+            )
+            await writer.drain()
+            if await reader.readexactly(2) != bytes([1, 0]):
+                return None
         writer.write(b"\x05\x03\x00\x01" + bytes(6))
         await writer.drain()
         reply = await reader.readexactly(10)

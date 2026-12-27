@@ -73,6 +73,27 @@ class Trials(unittest.IsolatedAsyncioTestCase):
             self.key, dict(action=action, generation=generation, country="DE"), True
         )
 
+    async def test_operator_ticket_once(self):
+        ticket = str(int(time.time()) + 600) + "-" + secrets.token_hex(12)
+        with patch.multiple(secure, shared=True, session=[1]):
+            self.assertEqual(
+                sum(
+                    await asyncio.gather(
+                        *(trials.operator_request(ticket) for _ in range(10))
+                    )
+                ),
+                1,
+            )
+            await trials.load()
+            self.assertFalse(await trials.operator_request(ticket))
+            self.assertTrue(await trials.reserve("bot:unit", 123))
+            await trials.load()
+            self.assertFalse(await trials.reserve("bot:another", 124))
+            await trials.finish(1, phase="paused")
+            self.assertFalse(
+                await trials.operator_request(ticket[:11] + secrets.token_hex(12))
+            )
+
     async def test_concurrent_and_restart(self):
         result = await asyncio.gather(*(self.request() for _ in range(10)))
         self.assertEqual({r["generation"] for r in result}, {1})

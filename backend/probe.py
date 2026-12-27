@@ -51,6 +51,10 @@ async def measure(c, direct):
 
 async def probe(n, direct):
     ip = await resolve(n["host"])
+    if n["proto"] == "openvpn":
+        from .openvpn import probe as ovpn_probe
+
+        return await ovpn_probe(n, ip, direct)
     if n["proto"] == "wireguard":
         from .wireguard import outbound as wg
 

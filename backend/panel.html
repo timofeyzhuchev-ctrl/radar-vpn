@@ -22,7 +22,7 @@ input:not([type=checkbox]),select{width:100%;margin:5px 0 10px}input[type=checkb
 <label><input type="checkbox" id="index"> Это каталог. Разрешить импорт подписок из его папки</label>
 <div id="bot" hidden><label>Команда бесплатной выдачи<select id="command"><option>/start</option><option>/free</option><option>/trial</option><option>/get_free</option><option>/free_trial</option></select></label><label>Надпись на разрешённой кнопке<input id="button" placeholder="Например, Бесплатный тест" maxlength="90"></label><label><input id="activate" type="checkbox"> Разрешить боту однократный запрос и обработку бесплатной кнопки</label></div>
 <label><input id="approved" type="checkbox" required> Подтверждаю разрешение на автоматическое получение бесплатных конфигураций и раздачу всем пользователям Radar.</label><p>Не добавляй личные ссылки и токены. Для новых доменов укажи FEED_HOSTS на сервере. Без разрешения провайдера оставь источник в очереди.</p><button class="accent">Добавить</button></form></section>
-<section><h2>Подключённые источники</h2><div class="list" id="active"></div></section>
+<section><h2>GitLab и Codeberg</h2><div class="list" id="catalogs"></div></section><section><h2>Подключённые источники</h2><div class="list" id="active"></div></section>
 <section><h2>Кандидаты на проверку</h2><button data-a="search">Искать ещё</button><div class="list" id="suggestions"></div></section></div>
 <div id="history" hidden><h1>Проверки</h1><section><h2>Отклонено за цикл</h2><div id="failed"></div></section><section><h2>История узлов</h2><div id="recent" class="list"></div></section><section><h2>Журнал событий</h2><div class="list" id="logs"></div></section></div>
 <div id="settings" hidden><h1>Автоматический поиск</h1><section><form id="edit"><label>Интервал сбора, с<input type="number" min="120" max="86400" id="discover" required></label><label>Интервал проверки, с<input type="number" min="120" max="86400" id="recheck" required></label><label><input id="autofind" type="checkbox"> Искать новые источники на GitHub, в каталогах и Telegram</label><button class="accent">Сохранить</button></form></section></div>
@@ -72,6 +72,8 @@ function paint(d){
  for(const s of d.indexes)add('Каталог  ·  '+s,[btn('Удалить',()=>remove(s))])
  add=list('suggestions');for(const n of d.suggestions)add(n.from+'\n'+n.source,[btn('Рассмотреть',()=>{$('add').reset();$('source').value=n.source;bot();$('source').focus()}),btn('Скрыть',()=>remove(n.source))])
  if(!d.suggestions.length)add('Нет новых кандидатов')
+ add=list('catalogs')
+ for(const [host,x] of Object.entries(d.catalogs||{}))add([host,({ok:'Доступен',rate_limit:'Лимит запросов'})[x.status]||x.status||'Ожидание','Кандидатов '+(x.count||0),'Ошибок подряд '+(x.failures||0),'Успех '+fmt(x.success),'Следующий запрос не раньше '+fmt(x.next)].join('  ·  '))
  label('failed',Object.entries(d.failed).map(([k,n])=>k+' × '+n).join('  ·  ')||'Ошибок нет')
  add=list('recent');for(const n of d.recent)add([fmt(n.checked),n.id,n.protocol,n.status,n.mbps==null?'':n.mbps+' Мбит/с'].join('  ·  '))
  add=list('logs');for(const [t,msg] of d.events)add(fmt(t)+'   '+msg)

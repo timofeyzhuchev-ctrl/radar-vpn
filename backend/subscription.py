@@ -6,6 +6,11 @@ from . import trials, secure, adapters, discovery
 from .telegram_source import rules, messages
 from .probe import trace, probe
 from .protocols import identity
+from .openvpn import profiles
+
+
+def private_records(doc, limit=64):
+    return profiles(doc) or adapters.records(doc, limit)
 
 
 def quota(text):
@@ -26,7 +31,7 @@ async def acquire(src, activate, allowed):
     doc = await asyncio.wait_for(messages(src, activate), 45)
     if trials.state.get("source") != src:
         return {}
-    records = await asyncio.to_thread(adapters.records, doc, 64)
+    records = await asyncio.to_thread(private_records, doc, 64)
     exp, left = quota(doc.lower())
     link = next(iter(allowed(doc)), None)
     if link:
@@ -54,7 +59,7 @@ async def download(url):
                     raise ValueError("size")
                 buf.extend(chunk)
     return (
-        await asyncio.to_thread(adapters.records, buf.decode("utf-8-sig"), 64),
+        await asyncio.to_thread(private_records, buf.decode("utf-8-sig"), 64),
         exp,
         left,
     )
@@ -79,7 +84,9 @@ async def validate(gen):
             break
         tested += 1
         try:
-            report = await asyncio.wait_for(probe(node, direct), 24)
+            report = await asyncio.wait_for(
+                probe(node, direct), 42 if node.get("proto") == "openvpn" else 24
+            )
         except Exception:
             continue
         report.update(
@@ -122,7 +129,11 @@ async def cycle(sources, allowed, log, persist):
             ]
 
         if not options():
-            await discovery.search(sources, log, True)
+            async with discovery.lock:
+                pass
+            if not options():
+                await discovery.search(sources, log, True)
+                await trials.finish(gen, round=s.get("round", 0) + 1)
             await persist()
         for src in options():
             try:
@@ -133,10 +144,12 @@ async def cycle(sources, allowed, log, persist):
                     break
                 continue
             if trials.state["phase"] != "seeking":
+                log("trial_reserved")
                 await trials.finish(gen, **data)
                 break
         if trials.state["phase"] == "seeking":
-            if time.time() - s["since"] > 180:
+            if time.time() - s["since"] > 180 or trials.state.get("round", 0) >= 4:
+                log("trial_no_match")
                 await trials.finish(gen, phase="paused")
             return
     s = trials.state
@@ -182,7 +195,7 @@ async def worker(*args):
                     pass
         try:
             await asyncio.wait_for(
-                trials.wake.wait(), 60 if trials.state["phase"] == "seeking" else 240
+                trials.wake.wait(), 35 if trials.state["phase"] == "seeking" else 240
             )
         except TimeoutError:
             pass

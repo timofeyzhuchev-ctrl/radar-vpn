@@ -13,3 +13,4 @@ build/
 *.idsig
 .venv/
 xray
+/radar-openvpn

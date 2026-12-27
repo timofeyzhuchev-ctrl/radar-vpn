@@ -8,7 +8,15 @@ import httpx
 from .protocols import parse, rows, identity, resolve
 from .probe import probe, trace, XR
 from .telegram_source import box, messages, rules
-from . import secure, discovery as discover, wireguard, trials, adapters, subscription
+from . import (
+    forge,
+    secure,
+    discovery as discover,
+    wireguard,
+    trials,
+    adapters,
+    subscription,
+)
 from fastapi.exceptions import RequestValidationError
 from starlette.responses import Response
 import secrets
@@ -22,7 +30,7 @@ gate = asyncio.Semaphore(3)
 autofind = True
 
 logging.basicConfig(level=logging.WARNING)
-logging.getLogger("telethon").setLevel(logging.ERROR)
+logging.getLogger("telethon").setLevel(logging.CRITICAL)
 clock = lambda: int(time.time())
 DB = sqlite3.connect(os.getenv("DB_PATH", "radar.db"))
 DB.executescript(
@@ -405,6 +413,7 @@ async def life(_):
     global autofind
     await secure.init(DB)
     await trials.load()
+    await forge.restore()
     saved = await secure.read("operator")
     if saved:
         sources[:] = saved["sources"]
@@ -435,6 +444,14 @@ async def life(_):
                         box().encrypt(json.dumps(report).encode()),
                     ),
                 )
+    if not edge:
+        ticket = os.environ.pop("RADAR_TRIAL_ONCE", "")
+        if ticket:
+            try:
+                started = await trials.operator_request(ticket)
+                log("trial_requested" if started else "trial_skipped")
+            except Exception:
+                log("trial_storage_error")
     t = asyncio.create_task(run())
     private = asyncio.create_task(
         subscription.worker(sources, trial_links, log, persist)
@@ -517,7 +534,8 @@ def admin(req: Request):
 @app.get("/health")
 async def health():
     return dict(
-        version="6.1",
+        version="6.1.10",
+        openvpn=bool(shutil.which(os.getenv("RADAR_OPENVPN", "./radar-openvpn"))),
         stage=stage,
         last=last,
         found=len(pool),
@@ -541,7 +559,7 @@ async def index():
 
 REPO = "timofeyzhuchev-ctrl/radar-vpn"
 release_base = f"https://github.com/{REPO}/releases/download/"
-release_url = release_base + "v6.1.9/RadarVPN.apk"
+release_url = release_base + "v6.1.10/RadarVPN.apk"
 release_lock = asyncio.Lock()
 release_until = 0
 
@@ -713,6 +731,7 @@ async def status():
         telegram=secure.status(),
         trial=trials.status(),
         telegramSearch=discover.telegram_stats,
+        catalogs=forge.stats(),
         sources={s: source_summary(s, a) for s in sources},
         suggestions=list(discover.queue.values())[:100],
         indexes=sorted(discover.roots),

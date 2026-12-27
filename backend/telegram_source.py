@@ -12,8 +12,14 @@ rules = {}
 
 async def permission(tg, target):
     data = (await tg(functions.users.GetFullUserRequest(target))).full_user
-    return trials.policy(
-        (data.about or "") + "\n" + (getattr(data.bot_info, "description", None) or "")
+    info = getattr(data, "bot_info", None)
+    text = (data.about or "") + "\n" + (getattr(info, "description", None) or "")
+    direct = trials.policy(text)
+    if direct or os.getenv("RADAR_PRIVATE_OFFERS") != "1":
+        return direct
+    commands = {x.command: x.description for x in getattr(info, "commands", None) or []}
+    return trials.private_offer(
+        text + "\n" + "\n".join(commands.values()), target.username or "", commands
     )
 
 
@@ -75,7 +81,7 @@ async def messages(src, activate=False):
                     await asyncio.sleep(3)
                     for m in await tg.get_messages(target, limit=2):
                         if m.out or re.search(
-                            r"оплат|купить|captcha|капч|авториз|подтверд|checkout|payment|invoice|карта|card|тариф|[₽$€]",
+                            r"подпиш|приглас|покуп|renew|subscribe|join|оплат|купить|captcha|капч|авториз|подтверд|checkout|payment|invoice|карта|card|тариф|[₽$€]",
                             m.raw_text or "",
                             re.I,
                         ):
@@ -91,8 +97,8 @@ async def messages(src, activate=False):
                             for b in row:
                                 if (
                                     re.fullmatch(
-                                        r"(?:получить бесплатный доступ|бесплатный пробный период|free trial|получить пробный период|взять пробную подписку|пробный период|бесплатный тест|get free trial)",
-                                        b.text.strip().lower(),
+                                        r"(?:бесплатная пробная подписка|попробовать бесплатно|пробный доступ|получить бесплатный доступ|бесплатный пробный период|free trial|получить пробный период|взять пробную подписку|пробный период|бесплатный тест|get free trial)",
+                                        re.sub(r"^[^\w]+|[^\w]+$", "", b.text.lower()),
                                     )
                                     and (
                                         not config.get("button")
@@ -176,6 +182,8 @@ async def collect(tg, target):
             "application/yaml",
             "text/yaml",
             "application/octet-stream",
+            "application/x-openvpn-profile",
+            "application/x-openvpn",
         ):
             continue
         files += 1
