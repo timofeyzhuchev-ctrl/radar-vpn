@@ -39,11 +39,15 @@ final class Device implements CoreCallbackHandler {
   }
 
   static double speed(int port, String password) throws Exception {
+    return speed(port, password, 524288);
+  }
+
+  static double speed(int port, String password, int size) throws Exception {
     long start = SystemClock.elapsedRealtime();
     int bytes =
-        Tunnel.request(port, password, "https://speed.cloudflare.com/__down?bytes=524288", 200, 0)
+        Tunnel.request(port, password, "https://speed.cloudflare.com/__down?bytes=" + size, 200, 0)
             .length();
-    if (bytes != 524288) throw new IOException();
+    if (bytes != size) throw new IOException();
     double rate = bytes * .008 / Math.max(1, SystemClock.elapsedRealtime() - start);
     record(rate);
     return rate;
@@ -135,9 +139,10 @@ final class Device implements CoreCallbackHandler {
         max = Math.max(elapsed, max);
         total += elapsed;
       }
-      double mbps = speed(port, password);
+      double mbps = speed(port, password, mode == 7 ? 65536 : 524288);
       if (mode == 3) mbps = ultra(port, password, mbps);
       x.put("tested", Net.now())
+          .put("probeExit", ip)
           .put("mbps", mbps)
           .put("latency", total / 2)
           .put("stability", (double) min / max);

@@ -44,6 +44,11 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
     state = "Поиск источников";
     details = "";
     prefs = getSharedPreferences("radar", 0);
+    if (!prefs.getBoolean("consent5", false)) {
+      busy = false;
+      stopSelf();
+      return START_NOT_STICKY;
+    }
     Notification.Builder b;
     if (Build.VERSION.SDK_INT >= 26) {
       NotificationManager nm = getSystemService(NotificationManager.class);
@@ -75,8 +80,18 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
             .addAddress("fd52:ab01:23::2", 126)
             .addRoute("0.0.0.0", 0)
             .addRoute("::", 0)
-            .addDnsServer("1.1.1.1")
-            .addDisallowedApplication(getPackageName());
+            .addDnsServer("1.1.1.1");
+    Set<String> apps = prefs.getStringSet("allowedApps", Collections.emptySet());
+    if (apps.isEmpty()) builder.addDisallowedApplication(getPackageName());
+    else
+      for (String pkg : apps) {
+        if (pkg.equals(getPackageName())) throw new Net.Failure("Проверь выбор приложений");
+        try {
+          builder.addAllowedApplication(pkg);
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+          throw new Net.Failure("Приложение удалено · обнови список в настройках");
+        }
+      }
     if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false);
 
     return builder;
@@ -224,6 +239,16 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
   }
 
   void verify(String direct, int mode, JSONObject x) throws Exception {
+    if (x.has("tested")
+        && Net.now() >= x.optLong("tested")
+        && Net.now() - x.optLong("tested") < 25
+        && x.has("probeExit")) {
+      ip = x.getString("probeExit");
+      latency = x.getInt("latency");
+      down = x.getDouble("mbps");
+      up = -1;
+      return;
+    }
     state = "Проверка внешнего IP";
     String trace = test(Net.TRACE, 200, 0);
     Net.confirmCountry(trace, x);
@@ -240,17 +265,52 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
     latency = (int) ((SystemClock.elapsedRealtime() - t) / 2);
     state = "Тестирование скорости";
     t = SystemClock.elapsedRealtime();
-    int bytes = test("https://speed.cloudflare.com/__down?bytes=524288", 200, 0).length();
-    if (bytes != 524288) throw new Net.Failure("Загрузка прервана");
+    int size = mode == 7 ? 65536 : 524288;
+    int bytes = test("https://speed.cloudflare.com/__down?bytes=" + size, 200, 0).length();
+    if (bytes != size) throw new Net.Failure("Загрузка прервана");
     down = bytes * .008 / Math.max(1, SystemClock.elapsedRealtime() - t);
     Device.record(down);
     if (mode == 3) down = Device.ultra(port, password, down);
     up = -1;
-    t = SystemClock.elapsedRealtime();
+  }
+
+  void upload() {
+    long t = SystemClock.elapsedRealtime();
     try {
       test("https://speed.cloudflare.com/__up", 200, 65536);
       up = 65536 * .008 / Math.max(1, SystemClock.elapsedRealtime() - t);
     } catch (Exception ignored) {
+    }
+  }
+
+  void remember(String key, JSONObject x) throws Exception {
+    JSONArray recent = new JSONArray();
+    recent.put(
+        new JSONObject()
+            .put("at", Net.now())
+            .put("country", x.getString("country"))
+            .put("proto", Net.name(x))
+            .put("ping", latency)
+            .put("down", down));
+    JSONArray old = prefs.contains("enc.history") ? history(prefs) : new JSONArray();
+    for (int i = 0; i < Math.min(19, old.length()); i++) recent.put(old.get(i));
+    SharedPreferences.Editor edit =
+        prefs
+            .edit()
+            .putString("last", key)
+            .putLong("activeGeneration", prefs.getLong("generation", -1));
+    try {
+      edit.putString("enc.history", Vault.seal("history", recent.toString()));
+    } catch (Exception ignored) {
+    }
+    edit.apply();
+  }
+
+  static JSONArray history(SharedPreferences p) {
+    try {
+      return new JSONArray(Vault.open(p, "history"));
+    } catch (Exception e) {
+      return new JSONArray();
     }
   }
 
@@ -314,14 +374,17 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
           throw new Net.Failure("Недоступна проверка внешнего IP");
         }
         state = "Обнаружено серверов · " + list.size();
+        final String preferred = last;
         list.sort(
             (a, b) ->
                 Double.compare(
-                    Net.score(b, mode) + (mode == 0 && last.equals(b.optString("id")) ? 3 : 0),
-                    Net.score(a, mode) + (mode == 0 && last.equals(a.optString("id")) ? 3 : 0)));
-        if (requested == null) {
+                    Net.score(b, mode) + (mode == 0 && preferred.equals(b.optString("id")) ? 3 : 0),
+                    Net.score(a, mode)
+                        + (mode == 0 && preferred.equals(a.optString("id")) ? 3 : 0)));
+        if (requested == null && !recovering) {
           state = "Проверка из этой сети";
-          List<JSONObject> ranked = Device.rank(this, list, direct, mode, failed, 2, true);
+          List<JSONObject> ranked =
+              Device.rank(this, list, direct, mode, failed, mode == 7 ? 1 : 2, true);
           if (stopped) return;
           if (!ranked.isEmpty()) {
             list.removeAll(ranked);
@@ -350,7 +413,9 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
             Net.confirmCountry(exit, x);
             if (!Net.ip(exit).equals(ip)) throw new Net.Failure("IP изменился при запуске");
             if (!Net.valid(x)) throw new Net.Failure("Срок проверки истёк");
-            prefs.edit().putString("last", key).apply();
+            if (stopped) return;
+            remember(key, x);
+            last = key;
             since = SystemClock.elapsedRealtime();
             reserve = 0;
             for (JSONObject v : list)
@@ -360,11 +425,12 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
             recovering = true;
             state = "VPN активен";
             android.util.Log.i("RadarTest", "active");
+            if (mode != 7) upload();
             requested = null;
             cycle = 0;
             int errors = 0, beats = 0;
             while (!stopped) {
-              Thread.sleep(20000);
+              Thread.sleep(mode == 7 ? 45000 : 15000);
               if (stopped) return;
               if (x.optLong("expires") > 0 && x.optLong("expires") <= Net.now())
                 throw new Net.Failure("Срок подписки истёк");
@@ -372,15 +438,24 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
                 long start = SystemClock.elapsedRealtime();
                 test(Net.YT, 204, 0);
                 latency = (int) (SystemClock.elapsedRealtime() - start);
-                if (++beats % 3 == 0) {
+                if (++beats % (mode == 7 ? 2 : 4) == 0) {
                   String check = test(Net.TRACE, 200, 0);
                   Net.confirmCountry(check, x);
                   if (Net.ip(check).equals(direct))
                     throw new Net.Failure("Потеряно соединение VPN");
                   ip = Net.ip(check);
                   if (x.optBoolean("trial")) {
-                    JSONObject current = Access.call(prefs, "status", "");
-                    if (!"held".equals(current.optString("phase"))
+                    JSONObject current;
+                    try {
+                      current = Access.call(prefs, "status", "");
+                    } catch (Net.Failure unavailable) {
+                      if (unavailable.getMessage().startsWith("Проверь код")) throw unavailable;
+                      else continue;
+                    } catch (IOException outage) {
+                      continue;
+                    }
+                    if (current.optLong("generation") != prefs.getLong("activeGeneration", -1)
+                        || !"held".equals(current.optString("phase"))
                         || current.optLong("remaining", -1) == 0)
                       throw new Net.Failure("Подписка недоступна · обнови сервер");
                   }
@@ -392,6 +467,8 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
                       && v.has("tested")
                       && Net.valid(v)
                       && !failed.contains(v.getString("id"))) reserve++;
+              } catch (Net.Failure fatal) {
+                throw fatal;
               } catch (Exception ex) {
                 if (++errors >= 2) throw new Net.Failure("Соединение потеряно");
               }
@@ -417,6 +494,10 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
               failed.clear();
               android.util.Log.i("RadarTest", "lost_connection");
             }
+            if (x.optBoolean("trial")
+                && (failure.startsWith("Подписка")
+                    || failure.startsWith("Проверь код")
+                    || failure.startsWith("Срок подписки"))) throw new Net.Failure(failure);
             failed.add(key);
             state = "Переподключение";
           } finally {

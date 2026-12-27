@@ -8,14 +8,16 @@ import javax.net.ssl.HttpsURLConnection;
 import org.json.*;
 
 final class Access {
-  static String token(SharedPreferences p) {
-    return p.getString("device", "");
+  static boolean paired(SharedPreferences p) {
+    return p.contains("enc.device") || p.contains("device");
   }
 
   static JSONObject call(SharedPreferences p, String action, String code) throws Exception {
-    String key = token(p);
+    String key = "";
     if ("pair".equals(action)) key = UUID.randomUUID().toString() + UUID.randomUUID().toString();
-    if (key.isEmpty()) throw new Net.Failure("Сначала свяжи устройство с панелью");
+    else if (paired(p)) key = Vault.open(p, "device");
+    if (key == null || key.isEmpty()) throw new Net.Failure("Сначала свяжи устройство с панелью");
+    String encrypted = action.equals("pair") ? Vault.seal("device", key) : null;
     HttpsURLConnection c = (HttpsURLConnection) new URL(Net.PRIMARY + "/v1/trial").openConnection();
     c.setInstanceFollowRedirects(false);
     c.setUseCaches(false);
@@ -40,7 +42,7 @@ final class Access {
       }
       int rc = c.getResponseCode();
       if (rc == 401) throw new Net.Failure("Проверь код привязки или доступ устройства");
-      if (rc == 409) throw new Net.Failure("Запрос уже обработан или автопоиск отключён");
+      if (rc == 409) throw new Net.Failure("Подписка уже есть, идёт проверка или поиск отключён");
       if (rc != 200) throw new Net.Failure("Сервис подписок временно недоступен");
       try (InputStream in = c.getInputStream()) {
         ByteArrayOutputStream buf = new ByteArrayOutputStream();
@@ -57,8 +59,10 @@ final class Access {
                 .putString("phase", result.getString("phase"))
                 .putLong("expires", result.optLong("expires"))
                 .putLong("remaining", result.optLong("remaining", -1));
-        if (action.equals("pair")) edit.putString("device", key);
-        edit.apply();
+        if (action.equals("pair")) {
+          if (!edit.putString("enc.device", encrypted).remove("device").commit())
+            throw new Net.Failure("Ошибка сохранения привязки");
+        } else edit.apply();
         return result;
       }
     } finally {
@@ -67,13 +71,13 @@ final class Access {
   }
 
   static String summary(SharedPreferences p) {
-    if (token(p).isEmpty()) return "";
+    if (!paired(p)) return "";
     long ttl = p.getLong("expires", 0), left = p.getLong("remaining", -1);
     String phase = p.getString("phase", "");
     if ((ttl > 0 && ttl <= Net.now())
         || left == 0
         || phase.equals("paused")
-        || phase.equals("expired")) return "Подписка недоступна · Обновить сервер";
+        || phase.equals("expired")) return "Подписка недоступна · Обновить поиск";
     if (phase.equals("seeking")) return "Поиск бесплатного предложения";
     if (phase.equals("checking")) return "Проверка подписки";
     if (!phase.equals("held")) return "Устройство связано";
@@ -84,7 +88,7 @@ final class Access {
 
   static List<JSONObject> privateList(SharedPreferences p, boolean request) throws Exception {
     List<JSONObject> list = new ArrayList<>();
-    if (token(p).isEmpty()) return list;
+    if (!paired(p)) return list;
     JSONObject r = call(p, request ? "connect" : "status", "");
     for (int i = 0;
         i < 6

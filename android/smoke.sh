@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
+javac -d /tmp/score android/Ranking.java tests/RankingTest.java
+java -cp /tmp/score net.radarvpn.tv.RankingTest
 old=build/previous.apk
-curl --retry 3 -fsSL https://github.com/timofeyzhuchev-ctrl/radar-vpn/releases/download/v6.1.9/RadarVPN.apk -o "$old"
-echo "4dad58a2533e32b6a1a184c5aa93d3a10bf02be6b7a07c8baea03cb578a2718e  $old" | sha256sum -c -
+curl --retry 3 -fsSL https://github.com/timofeyzhuchev-ctrl/radar-vpn/releases/download/v6.1.10/RadarVPN.apk -o "$old"
+echo "9ba2d22645a2ec80bc1d9f43dbef42edfc0b7bfb8a57743468cc21ac258f1141  $old" | sha256sum -c -
 adb install "$old"
 if adb install -r build/RadarVPN.apk >build/upgrade.log 2>&1 && grep -q Success build/upgrade.log; then
   echo "upgrade_success"

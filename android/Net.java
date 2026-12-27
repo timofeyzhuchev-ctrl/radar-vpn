@@ -13,7 +13,16 @@ final class Net {
       ALT = "https://radar-vpn-reserve.onrender.com";
   static final String TRACE = "https://www.cloudflare.com/cdn-cgi/trace",
       YT = "https://www.youtube.com/generate_204";
-  static final String[] modes = {"Авто", "Скорость", "Мин. пинг", "YouTube 4K", "Стабильность"};
+  static final String[] modes = {
+    "Авто",
+    "Скорость",
+    "Мин. пинг",
+    "Видео 4K",
+    "Макс. стабильность",
+    "Игры",
+    "Браузинг",
+    "Экономия трафика"
+  };
 
   static long now() {
     return System.currentTimeMillis() / 1000;
@@ -119,7 +128,15 @@ final class Net {
             continue;
           }
         }
-        p.edit().putString("cache", data).putString("origin", url).apply();
+        try {
+          p.edit()
+              .remove("cache")
+              .putString("enc.cache", Vault.seal("cache", data))
+              .putString("origin", url)
+              .apply();
+        } catch (Exception ignored) {
+          p.edit().remove("cache").remove("enc.cache").apply();
+        }
         return list;
       } catch (Failure e) {
         answered = true;
@@ -129,7 +146,11 @@ final class Net {
     }
     if (other != null) return other;
     if (!answered) {
-      String data = p.getString("cache", null);
+      String data = null;
+      try {
+        data = Vault.open(p, "cache");
+      } catch (Exception ignored) {
+      }
       if (data != null) return decode(data, p.getString("origin", PRIMARY));
       throw new Failure("Недоступны оба API · проверь сеть");
     }
@@ -158,19 +179,9 @@ final class Net {
         lat = x.optDouble("latency", 5000),
         st = x.optDouble("stability", 0),
         h = x.optDouble("history", 0);
-    if (mode == 1) return speed;
-    if (mode == 2) return -lat;
-    double loss = x.optDouble("dnsLoss", 0.5);
-    if (mode == 4) return h + st - loss;
     double lifetime =
         x.optLong("expires") == 0 ? .5 : Math.min(1, (x.optLong("expires") - now()) / 3600.);
-    return Math.log1p(speed) * 12
-        + 1500 / (lat + 40)
-        + 17 * st
-        - 25 * loss
-        + 14 * h
-        + 3 * lifetime
-        + (mode == 3 && speed >= 25 ? 100 : 0);
+    return Ranking.value(mode, speed, lat, st, h, x.optDouble("dnsLoss", .5), lifetime);
   }
 
   static JSONObject route(JSONObject x) throws Exception {
@@ -286,6 +297,10 @@ final class Net {
   static String country(JSONObject x) {
     String code = x.optString("country", "");
     if (!code.matches("[A-Z]{2}")) return "—";
+    return flag(code);
+  }
+
+  static String flag(String code) {
     String f = "";
     for (char c : code.toCharArray()) f += new String(Character.toChars(127397 + c));
     return f + " " + new Locale("", code).getDisplayCountry(new Locale("ru"));

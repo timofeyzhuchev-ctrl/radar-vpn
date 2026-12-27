@@ -7,7 +7,19 @@
  <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
  <uses-feature android:name="android.software.leanback" android:required="false"/>
  <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+ <queries>
+  <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
+  <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LEANBACK_LAUNCHER"/></intent>
+ </queries>
  <application android:theme="@android:style/Theme.Material.NoActionBar" android:icon="@mipmap/launcher" android:banner="@drawable/tv_banner" android:label="Radar VPN" android:allowBackup="false" android:usesCleartextTraffic="false" android:extractNativeLibs="true">
+  <activity android:name=".Quick" android:exported="false" android:excludeFromRecents="true" />
+  <receiver android:name=".Shortcut$Widget" android:exported="false">
+    <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+    <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget"/>
+  </receiver>
+  <service android:name=".Shortcut" android:exported="true" android:icon="@android:drawable/ic_lock_lock" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+    <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
+  </service>
   <activity android:name=".Main" android:exported="true" android:windowSoftInputMode="adjustResize">
    <intent-filter>
     <action android:name="android.intent.action.MAIN"/>
