@@ -14,7 +14,7 @@ for peer in client server;do
   openssl x509 -req -in "$peer.csr" -CA ca.crt -CAkey ca.key -CAcreateserial -out "$peer.crt" -days 1 -extfile ext
 done
 /usr/sbin/openvpn --genkey secret tlscrypt.key
-sed 's|/etc/openvpn/pki/||g;s/^proto udp$/proto udp4/' ../server.conf > test.conf
+sed "s|/etc/openvpn/pki/|$PWD/|g;s/^proto udp$/proto udp4/" ../server.conf > test.conf
 echo 'local 127.0.0.1' >>test.conf
 echo 'disable-dco' >>test.conf
 sudo /usr/sbin/openvpn --config test.conf --writepid "$PWD/pid" --log "$PWD/daemon.log" --daemon
