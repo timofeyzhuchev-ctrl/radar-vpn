@@ -1,13 +1,20 @@
 import os, asyncio, re, time, json, base64, hashlib
 from cryptography.fernet import Fernet
-from telethon import TelegramClient, errors, types
+from telethon import TelegramClient, errors, types, functions
 from telethon.sessions import StringSession
 
 
-from . import secure
+from . import secure, trials
 from .secure import box, client, lock
 
 rules = {}
+
+
+async def permission(tg, target):
+    data = (await tg(functions.users.GetFullUserRequest(target))).full_user
+    return trials.policy(
+        (data.about or "") + "\n" + (getattr(data.bot_info, "description", None) or "")
+    )
 
 
 async def messages(src, activate=False):
@@ -28,13 +35,22 @@ async def messages(src, activate=False):
             if kind == "bot":
                 if not getattr(target, "bot", False):
                     raise ValueError("telegram_bot")
-                claim = "claimed:" + str(target.id)
+                config = rules.get(src, {})
+                if config.get("provider"):
+                    if (
+                        target.id != config["provider"]
+                        or await permission(tg, target) != config["command"]
+                    ):
+                        raise ValueError("permission")
+                pinned = trials.state.get("used", {}).get(src.casefold())
+                if pinned and target.id != pinned:
+                    raise ValueError("telegram_entity")
                 if (
                     activate
-                    and not await secure.read(claim)
+                    and config.get("auto")
+                    and trials.eligible(src)
                     and not await tg.get_messages(target, limit=1)
                 ):
-                    config = rules.get(src, {})
                     command = config.get("command", "/start")
                     if command not in (
                         "/start",
@@ -44,14 +60,23 @@ async def messages(src, activate=False):
                         "/free_trial",
                     ):
                         raise ValueError("command")
-                    await secure.save(claim, int(time.time()))
+                    if not await trials.reserve(src, target.id):
+                        return ""
+                    await secure.save("claimed:" + str(target.id), int(time.time()))
                     await tg.send_message(target, command)
                     await asyncio.sleep(3)
                     for m in await tg.get_messages(target, limit=2):
                         if m.out or re.search(
-                            r"оплат|купить|checkout|payment|[₽$]",
+                            r"оплат|купить|captcha|капч|авториз|подтверд|checkout|payment|invoice|карта|card|тариф|[₽$€]",
                             m.raw_text or "",
                             re.I,
+                        ):
+                            continue
+                        # A direct trial command or a delivered config already completes the request.
+                        if (
+                            command != "/start"
+                            or "://" in (m.raw_text or "")
+                            or m.media
                         ):
                             continue
                         for row in m.buttons or []:
@@ -90,17 +115,62 @@ async def messages(src, activate=False):
             await tg.disconnect()
 
 
+def extract(raw, mime):
+    if len(raw) > 1048576:
+        return ""
+    if mime in ("image/jpeg", "image/png", "image/webp"):
+        from PIL import Image
+        import io, zxingcpp
+
+        with Image.open(io.BytesIO(raw), formats=["JPEG", "PNG", "WEBP"]) as img:
+            if img.width * img.height > 4000000:
+                return ""
+            result = zxingcpp.read_barcode(
+                img.convert("L"), formats=zxingcpp.BarcodeFormat.QRCode
+            )
+            return result.text if result else ""
+    return raw.decode("utf-8-sig")
+
+
 async def collect(tg, target):
-    return "\n".join(
-        m.raw_text or ""
-        for m in await tg.get_messages(target, limit=20)
-        if not m.out
-        and not re.search(
-            r"оплат|купить|платная|тариф|руб|прайс|price|payment|[₽$]",
+    parts = []
+    files = 0
+    for m in await tg.get_messages(target, limit=20):
+        if m.out or re.search(
+            r"оплат|купить|(?<!бес)платная|тариф|руб|прайс|price|payment|\bличн|персональн|private|personal|captcha|капч|[₽$€]",
             m.raw_text or "",
             re.I,
+        ):
+            continue
+        parts.append(m.raw_text or "")
+        parts.extend(
+            e.url
+            for e in (m.entities or [])
+            if isinstance(e, types.MessageEntityTextUrl)
         )
-    )
+        if not m.file or not m.file.size or m.file.size > 1048576 or files >= 2:
+            continue
+        mime = m.file.mime_type or ""
+        if mime not in (
+            "image/jpeg",
+            "image/png",
+            "image/webp",
+            "text/plain",
+            "application/json",
+            "application/yaml",
+            "text/yaml",
+            "application/octet-stream",
+        ):
+            continue
+        files += 1
+        try:
+            raw = await m.download_media(file=bytes)
+            parts.append(await asyncio.to_thread(extract, raw, mime))
+        except errors.FloodWaitError:
+            raise
+        except Exception:
+            continue
+    return "\n".join(filter(None, parts))
 
 
 if __name__ == "__main__":

@@ -3,7 +3,8 @@
 import asyncio, re, time, os, ssl, html, json
 from urllib.parse import urlsplit, urljoin
 import httpx
-from . import secure
+from . import secure, trials
+from .telegram_source import rules
 
 RAW = "https://raw.githubusercontent.com/"
 MIRROR = RAW + "nikita29a/FreeProxyList/main/mirror/"
@@ -12,11 +13,14 @@ PUBLIC = RAW + "MatinGhanbari/v2ray-configs/main/README.md"
 FREE = re.compile("free|бесплат|пробн|public", re.I)
 PAID = re.compile("premium|paid[ -]|buy |оплат|купить|платный тариф|продажа|[₽$]", re.I)
 searches = [
+    "vpn пробный",
     "free vpn configs",
     "бесплатные конфиги vpn",
     "free vless",
     "бесплатный vpn бот",
     "free vpn trial",
+    "vpn trial",
+    "впн бесплатно",
 ]
 queue = {}
 blocked = set()
@@ -25,6 +29,7 @@ roots = set()
 history = {}
 last = 0
 cursor = 0
+telegram_stats = {}
 lock = asyncio.Lock()
 
 
@@ -60,7 +65,12 @@ def urls(text, base):
         )
         if (
             clean(x)
-            and (x.endswith((".txt", ".list", ".sub", ".base64")) or "/sub/" in x)
+            and (
+                x.endswith(
+                    (".txt", ".list", ".sub", ".base64", ".yaml", ".yml", ".json")
+                )
+                or "/sub/" in x
+            )
             and x not in links
         ):
             links.append(x)
@@ -81,6 +91,12 @@ async def load(c, url, **kwargs):
 
 
 def suggest(link, origin):
+    if (
+        link.startswith(("bot:", "channel:"))
+        and link not in queue
+        and len(queue) >= 180
+    ):
+        queue.pop(next(iter(queue)))
     if link not in blocked and (len(queue) < 180 or link in queue):
         queue[link] = {"source": link, "from": origin, "seen": int(time.time())}
 
@@ -100,7 +116,14 @@ async def search(sources, log, force=False):
                 try:
                     doc = await load(c, u)
                     for link in urls(doc, u):
-                        if link in blocked or link in sources:
+                        if (
+                            link in blocked
+                            or link in sources
+                            or (
+                                u in roots
+                                and not link.startswith(u.rsplit("/", 1)[0] + "/")
+                            )
+                        ):
                             continue
                         if (
                             link.startswith(MIRROR)
@@ -178,21 +201,132 @@ async def search(sources, log, force=False):
 
                 await asyncio.gather(*(review(pair) for pair in repos[:5]))
 
+            async def forge(kind):
+                gitlab = kind == "gitlab.com"
+                try:
+                    term = ("free vpn", "free vless", "free clash", "free xray")[
+                        (cursor - 1) % 4
+                    ]
+                    if gitlab:
+                        doc = json.loads(
+                            await load(
+                                c,
+                                "https://gitlab.com/api/v4/projects",
+                                params={
+                                    "search": term,
+                                    "visibility": "public",
+                                    "per_page": 6,
+                                    "simple": "true",
+                                },
+                            )
+                        )
+                    else:
+                        doc = json.loads(
+                            await load(
+                                c,
+                                "https://codeberg.org/api/v1/repos/search",
+                                params={"q": term, "limit": 6},
+                            )
+                        )["data"]
+                    reviewed = 0
+                    for entry in doc:
+                        repo = entry.get(
+                            "path_with_namespace" if gitlab else "full_name", ""
+                        )
+                        branch = entry.get("default_branch") or "main"
+                        if (
+                            entry.get("private")
+                            or entry.get("archived")
+                            or not re.fullmatch(
+                                r"[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+){1,4}", repo
+                            )
+                            or not re.fullmatch(r"[a-zA-Z0-9_.-]+", branch)
+                            or ".." in branch + repo
+                        ):
+                            continue
+                        if PAID.search(entry.get("description") or ""):
+                            continue
+                        root = (
+                            "https://"
+                            + kind
+                            + "/"
+                            + repo
+                            + ("/-/raw/" if gitlab else "/raw/branch/")
+                            + branch
+                            + "/"
+                        )
+                        reviewed += 1
+                        try:
+                            text = await load(c, root + "README.md")
+                            if FREE.search(text[:3000]) and not PAID.search(
+                                text[:1000]
+                            ):
+                                for link in urls(text, root)[:5]:
+                                    if link.startswith(root):
+                                        suggest(link, kind + " · " + repo)
+                        except Exception:
+                            pass
+                        if reviewed >= 3:
+                            break
+                    log(
+                        ("gitlab" if gitlab else "codeberg")
+                        + " reviewed "
+                        + str(reviewed)
+                    )
+                except Exception as exc:
+                    log(("gitlab" if gitlab else "codeberg") + " " + type(exc).__name__)
+
             async def telegram():
-                if not secure.session:
+                if not secure.session or trials.state.get("phase") in (
+                    "checking",
+                    "held",
+                ):
                     return
                 try:
-                    for name in await asyncio.wait_for(
-                        secure.discover(searches[(cursor - 1) % len(searches)]), 24
-                    ):
-                        suggest(name, "Telegram")
+                    skip = {x.casefold() for x in [*sources, *blocked]}
+                    term = (
+                        [
+                            "vpn trial",
+                            "бесплатный vpn бот",
+                            "free vpn trial",
+                            "vpn пробный",
+                        ][(cursor - 1) % 4]
+                        if trials.state.get("phase") == "seeking"
+                        else searches[(cursor - 1) % len(searches)]
+                    )
+                    found = await asyncio.wait_for(secure.discover(term, skip), 30)
+                    added = 0
+                    for name, grant in found:
+                        if name.casefold() in {
+                            x.casefold() for x in [*sources, *blocked]
+                        }:
+                            continue
+                        if grant and trials.eligible(name) and len(sources) < 20:
+                            rules[name] = grant
+                            sources.append(name)
+                            added += 1
+                        else:
+                            suggest(name, "Telegram · требуется разрешение на раздачу")
+                    bots = sum(n.startswith("bot:") for n, _ in found)
+                    telegram_stats.update(
+                        at=int(time.time()),
+                        term=term,
+                        bots=bots,
+                        channels=len(found) - bots,
+                        added=added,
+                    )
+                    log(
+                        f"telegram_search session={secure.current} bots={bots} channels={len(found)-bots} added={added} trial={trials.state['phase']}"
+                    )
                 except Exception as e:
                     log("telegram_search " + type(e).__name__)
 
             await asyncio.gather(
                 github(),
+                forge("gitlab.com"),
+                forge("codeberg.org"),
                 telegram(),
-                *(index(u) for u in [INDEX, PUBLIC, *sorted(roots)[:5]])
+                *(index(u) for u in [INDEX, PUBLIC, *sorted(roots)[:5]]),
             )
             for src in sources:
                 queue.pop(src, None)
@@ -219,5 +353,5 @@ def summary(s, info):
     return dict(
         info.get(s, {}),
         **h,
-        quality=round(100 * h["passed"] / h["tested"]) if h.get("tested") else None
+        quality=round(100 * h["passed"] / h["tested"]) if h.get("tested") else None,
     )

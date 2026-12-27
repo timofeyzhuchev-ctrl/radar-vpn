@@ -1,0 +1,238 @@
+import socket
+import os, asyncio, secrets, unittest, time, shutil, tempfile
+from unittest.mock import patch
+
+from backend import trials, secure
+import redis.asyncio as redis
+
+
+class Permission(unittest.TestCase):
+    def test_grants(self):
+        text = (
+            "VPN free trial /trial\nAutomated access and public redistribution allowed"
+        )
+        self.assertEqual(trials.policy(text), "/trial")
+        self.assertEqual(
+            trials.policy(
+                "VPN бесплатный тест /free\nАвтоматическое получение и публичная раздача разрешены."
+            ),
+            "/free",
+        )
+        for invalid in (
+            text + "\nPersonal use only",
+            text + "\nPayment required",
+            text.replace("allowed", "not allowed"),
+            text.replace("/trial", "/buy"),
+            "VPN free trial /start",
+        ):
+            self.assertIsNone(trials.policy(invalid))
+
+
+@unittest.skipUnless(shutil.which("redis-server"), "requires redis-server")
+class Trials(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        proc = await asyncio.create_subprocess_exec(
+            "redis-server",
+            "--port",
+            str(port),
+            "--bind",
+            "127.0.0.1",
+            "--save",
+            "",
+            "--dir",
+            folder,
+            stdout=asyncio.subprocess.DEVNULL,
+        )
+        self.addAsyncCleanup(proc.wait)
+        self.addCleanup(lambda: proc.terminate() if proc.returncode is None else None)
+        client = redis.Redis(host="127.0.0.1", port=port)
+        for _ in range(100):
+            try:
+                await client.ping()
+                break
+            except redis.ConnectionError:
+                await asyncio.sleep(0.02)
+        self.addAsyncCleanup(client.aclose)
+        self.enterContext(patch.dict(os.environ, DATA_SECRET=secrets.token_hex(32)))
+        self.enterContext(patch.object(secure, "remote", client))
+        self.enterContext(
+            patch.multiple(trials, guard=asyncio.Lock(), state={}, wake=asyncio.Event())
+        )
+        await trials.load()
+        self.assertEqual(trials.status()["phase"], "idle")
+        self.key = secrets.token_hex(36)
+        pin = await trials.setting("pair")
+        await trials.device(self.key, dict(action="pair", **pin), True)
+
+    async def request(self, action="connect", generation=0):
+        return await trials.device(
+            self.key, dict(action=action, generation=generation, country="DE"), True
+        )
+
+    async def test_concurrent_and_restart(self):
+        result = await asyncio.gather(*(self.request() for _ in range(10)))
+        self.assertEqual({r["generation"] for r in result}, {1})
+        result = await asyncio.gather(
+            *(trials.reserve("bot:" + str(i), i) for i in range(1, 11))
+        )
+        self.assertEqual(sum(result), 1)
+        await trials.load()
+        self.assertFalse(await trials.reserve("bot:another", 12))
+        await trials.finish(
+            1,
+            phase="held",
+            reports=[{"checked": time.time(), "node": secrets.token_hex()}],
+        )
+        await trials.load()
+        self.assertEqual(len((await self.request())["servers"]), 1)
+        self.assertFalse(await trials.reserve("bot:another", 12))
+        await self.request("renew", 1)
+        self.assertFalse(await trials.reserve("bot:renamed", 1))
+        self.assertTrue(await trials.reserve("bot:another", 12))
+
+    async def test_stale_worker(self):
+        await self.request()
+        previous = trials.state
+        await trials.reserve("bot:first", 11)
+        trials.state = previous
+        with self.assertRaises(ValueError):
+            await trials.reserve("bot:second", 22)
+        self.assertFalse(await trials.reserve("bot:third", 33))
+        await trials.load()
+        self.assertEqual(trials.status()["source"], "bot:first")
+
+    async def test_expired_and_exhausted(self):
+        await self.request()
+        await trials.reserve("bot:first", 1)
+        for expiry, left in [(int(time.time()) - 1, 10), (0, 0)]:
+            await trials.finish(
+                1,
+                phase="held",
+                expires=expiry,
+                remaining=left,
+                reports=[dict(checked=time.time())],
+            )
+            data = await self.request()
+            self.assertEqual(data["phase"], "expired")
+            self.assertFalse(data["servers"])
+            self.assertFalse(await trials.reserve("bot:other", 2))
+
+    async def test_private_and_revoked(self):
+        import httpx
+        from backend import app
+        from fastapi import HTTPException
+
+        await self.request()
+        marker = secrets.token_hex(24)
+        await trials.finish(
+            1, phase="held", reports=[dict(checked=time.time(), node=marker)]
+        )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app.app), base_url="https://localhost"
+        ) as client:
+            for url in ("/health", "/v1/servers"):
+                self.assertNotIn(marker, (await client.get(url)).text)
+            resp = await client.post("/v1/trial", json={"action": "status"})
+            self.assertEqual(resp.status_code, 401)
+            resp = await client.post(
+                "/v1/trial",
+                json={"action": "status"},
+                headers={"Authorization": "Bearer " + self.key},
+            )
+            self.assertIn(marker, resp.text)
+        self.assertNotIn(marker.encode(), await secure.remote.get(trials.KEY))
+        await trials.setting("unpair")
+        with self.assertRaises(HTTPException):
+            await self.request()
+
+    async def test_missing_telegram_and_manual_refresh(self):
+        from fastapi import HTTPException
+
+        with self.assertRaises(HTTPException):
+            await trials.device(self.key, dict(action="connect", generation=0), False)
+        await self.request()
+        await trials.finish(1, phase="paused")
+        self.assertEqual((await self.request())["phase"], "paused")
+        with self.assertRaises(HTTPException):
+            await self.request("renew", 0)
+        self.assertEqual((await self.request("renew", 1))["generation"], 2)
+
+    async def test_bot_simulation(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from backend import telegram_source as tg, subscription as sub, app
+
+        testbot = AsyncMock()
+        testbot.get_entity.return_value = SimpleNamespace(id=1234, bot=True)
+        body = (
+            "trojan://unit-test@edge.invalid:443\ntrojan://unit-test@backup.invalid:443"
+        )
+        msg = SimpleNamespace(
+            out=False, raw_text=body, file=None, entities=[], buttons=[]
+        )
+        testbot.get_messages.side_effect = [[], [msg], [msg]]
+        names = ["bot:alpha", "bot:beta"]
+        reports = [
+            OSError(),
+            dict(checked=int(time.time()), country="DE", node={"proto": "trojan"}),
+        ]
+        with patch.object(tg, "client", return_value=testbot), patch.object(
+            secure, "session", [1]
+        ), patch.object(secure, "db", app.DB), patch.object(
+            secure, "current", "online"
+        ), patch.object(
+            secure, "checked", 0
+        ), patch.dict(
+            tg.rules, {name: dict(auto=True, command="/trial") for name in names}
+        ), patch.object(
+            sub, "trace", AsyncMock(return_value=("ip", "DE"))
+        ), patch.object(
+            sub, "probe", AsyncMock(side_effect=reports)
+        ), patch.object(
+            tg.asyncio, "sleep", AsyncMock()
+        ):
+            await self.request()
+            await sub.cycle(names, lambda doc: [], lambda label: None, AsyncMock())
+            self.assertEqual((await self.request())["phase"], "held")
+            self.assertEqual(trials.status()["total"], 2)
+            testbot.send_message.assert_awaited_once()
+            self.assertEqual(testbot.send_message.await_args.args[1], "/trial")
+
+
+class Formats(unittest.TestCase):
+    def test_feeds(self):
+        from backend.adapters import records
+
+        for text in (
+            '{"outbounds":[{"type":"trojan","server":"unit.invalid","server_port":443,"password":"unit"}]}',
+            "proxies:\n  - {type: trojan, server: unit.invalid, port: 443, password: unit}",
+        ):
+            self.assertEqual(len(records(text)), 1)
+
+    def test_quota(self):
+        from backend.subscription import quota
+
+        self.assertEqual(
+            quota("total=100; upload=30; download=20; expire=123"), (123, 50)
+        )
+
+
+class Attachments(unittest.TestCase):
+    def test_qr(self):
+        import io, zxingcpp
+        from PIL import Image
+        from backend.telegram_source import extract
+
+        payload = "https://unit.invalid/list.txt"
+        code = zxingcpp.create_barcode(payload, zxingcpp.BarcodeFormat.QRCode)
+        raw = zxingcpp.write_barcode_to_image(code, scale=4)
+        img = Image.frombytes("L", (raw.shape[1], raw.shape[0]), bytes(raw))
+        f = io.BytesIO()
+        img.save(f, format="PNG")
+        self.assertEqual(extract(f.getvalue(), "image/png"), payload)
+        self.assertEqual(extract(b"test", "text/plain"), "test")
+        self.assertEqual(extract(b"x" * 1048577, "text/plain"), "")

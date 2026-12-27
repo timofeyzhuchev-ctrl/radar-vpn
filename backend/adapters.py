@@ -1,0 +1,108 @@
+"""Bounded parsers for supported Clash and sing-box transports. Never execute imported rules."""
+
+import json, base64, re
+from urllib.parse import quote, urlencode
+import yaml
+from .protocols import rows, parse, identity
+
+
+def convert(item):
+    proto = {"shadowsocks": "ss", "hy2": "hysteria2"}.get(
+        item.get("type"), item.get("type")
+    )
+    host = item["server"]
+    port = int(item.get("server_port", item.get("port")))
+    if not 0 < port < 65536 or not re.fullmatch("[a-zA-Z0-9.-]+", host):
+        raise ValueError()
+    url = f"{host}:{port}"
+    if proto == "ss":
+        if item.get("plugin"):
+            raise ValueError()
+        pair = (item.get("cipher") or item["method"]) + ":" + item["password"]
+        return (
+            "ss://"
+            + base64.urlsafe_b64encode(pair.encode()).decode().rstrip("=")
+            + "@"
+            + url
+        )
+    if proto not in ("vless", "trojan", "hysteria2", "vmess"):
+        raise ValueError()
+    tls = item.get("tls", {})
+    if not isinstance(tls, dict):
+        tls = dict(enabled=tls)
+    if item.get("skip-cert-verify") or tls.get("insecure") or item.get("obfs"):
+        raise ValueError()
+    reality = item.get("reality-opts") or tls.get("reality") or {}
+    transport = item.get("transport") or {}
+    network = transport.get("type", item.get("network", "tcp"))
+    ws = item.get("ws-opts", {}) or transport
+    config = dict(
+        type=network,
+        security="tls",
+        sni=tls.get("server_name") or item.get("servername") or item.get("sni") or host,
+        host=(ws.get("headers") or {}).get("Host", host),
+        path=ws.get("path", "/"),
+        flow=item.get("flow", ""),
+        serviceName=(item.get("grpc-opts") or {}).get(
+            "grpc-service-name", transport.get("service_name", "")
+        ),
+    )
+    if reality and reality.get("enabled", True):
+        config.update(
+            security="reality",
+            pbk=reality.get("public_key") or reality.get("public-key"),
+            sid=reality.get("short_id", reality.get("short-id", "")),
+        )
+    elif proto in ("vmess", "vless") and not tls.get("enabled"):
+        raise ValueError()
+    secret = item.get("uuid") or item["password"]
+    if proto == "vmess":
+        body = dict(
+            add=host,
+            port=port,
+            id=secret,
+            net=network,
+            tls="tls",
+            sni=config["sni"],
+            host=config["host"],
+            path=config["path"],
+        )
+        return "vmess://" + base64.b64encode(json.dumps(body).encode()).decode()
+    return proto + "://" + quote(secret, safe="") + "@" + url + "?" + urlencode(config)
+
+
+def records(text, limit=3500):
+    result = {}
+
+    def add(row):
+        try:
+            node = parse(row)
+            result[identity(node)] = node
+        except Exception:
+            pass
+
+    for row in rows(text):
+        add(row)
+        if len(result) >= limit:
+            return result
+    if len(text) > 1500000:
+        return result
+    try:
+        if text.lstrip().startswith("{"):
+            doc = json.loads(text)
+        elif re.search(r"(?m)^proxies\s*:", text) and not re.search(
+            r"(?m)(^|\s)[&*!]", text
+        ):
+            doc = yaml.safe_load(text)
+        else:
+            return result
+        for entry in (doc.get("outbounds") or doc["proxies"])[:3500]:
+            try:
+                add(convert(entry))
+            except Exception:
+                continue
+            if len(result) >= limit:
+                break
+    except Exception:
+        pass
+    return result

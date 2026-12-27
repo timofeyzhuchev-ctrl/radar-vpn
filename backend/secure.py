@@ -330,7 +330,10 @@ async def authorize(body):
                 await tg.disconnect()
 
 
-async def discover(term):
+async def discover(term, skip=None):
+    from .telegram_source import permission
+    from . import trials
+
     global current, checked
     if not session or time.time() < cooldown:
         return []
@@ -345,6 +348,7 @@ async def discover(term):
             checked = int(time.time())
             res = await tg(functions.contacts.SearchRequest(q=term, limit=18))
             out = []
+            reviewed = 0
             for entry in [*res.chats, *res.users]:
                 name = getattr(entry, "username", None)
                 if (
@@ -365,7 +369,25 @@ async def discover(term):
                     re.I,
                 ):
                     continue
-                out.append(kind + ":" + name)
+                src = kind + ":" + name
+                grant = None
+                if (
+                    kind == "bot"
+                    and skip is not None
+                    and src.casefold() not in skip
+                    and trials.eligible(src)
+                    and reviewed < 3
+                ):
+                    reviewed += 1
+                    try:
+                        cmd = await permission(tg, entry)
+                        if cmd and not await tg.get_messages(entry, limit=1):
+                            grant = dict(command=cmd, provider=entry.id, auto=True)
+                    except errors.FloodWaitError:
+                        raise
+                    except Exception:
+                        pass
+                out.append((src, grant))
             return out
         except errors.FloodWaitError as e:
             await backoff(e.seconds)

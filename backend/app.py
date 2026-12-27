@@ -8,7 +8,7 @@ import httpx
 from .protocols import parse, rows, identity, resolve
 from .probe import probe, trace, XR
 from .telegram_source import box, messages, rules
-from . import secure, discovery as discover, wireguard
+from . import secure, discovery as discover, wireguard, trials, adapters, subscription
 from fastapi.exceptions import RequestValidationError
 from starlette.responses import Response
 import secrets
@@ -51,14 +51,18 @@ sources = get(
         "https://raw.githubusercontent.com/nikita29a/FreeProxyList/main/mirror/2.txt",
     ],
 )
-hosts = {"raw.githubusercontent.com", *os.getenv("FEED_HOSTS", "").lower().split(",")}
+hosts = {
+    "raw.githubusercontent.com",
+    "gitlab.com",
+    "codeberg.org",
+    *os.getenv("FEED_HOSTS", "").lower().split(","),
+}
 pool = {}
 info = {}
 events = collections.deque(maxlen=100)
 counts = collections.Counter()
 signals = asyncio.Event()
 pending = {"discover"}
-activate = set()
 last = 0
 stage = "startup"
 attempts = max(1, min(48, int(os.getenv("BATCH", "12"))))
@@ -82,6 +86,11 @@ def valid(s):
     if re.fullmatch("(?:channel|bot):[A-Za-z0-9_]{4,32}", s):
         return True
     u = urlsplit(s)
+    if u.hostname in ("gitlab.com", "codeberg.org") and (
+        not discover.clean(s)
+        or ("/-/raw/" if u.hostname == "gitlab.com" else "/raw/branch/") not in u.path
+    ):
+        return False
     return (
         u.scheme == "https"
         and u.hostname in hosts
@@ -97,9 +106,9 @@ async def fetch(src):
     if not valid(src):
         raise ValueError("source")
     if not src.startswith("https:"):
-        do = src in activate or rules.get(src, {}).get("auto", False)
-        activate.discard(src)
-        return await messages(src, do), 0
+        if src.startswith("bot:"):
+            raise ValueError("private_source")
+        return await messages(src, False), 0
     async with httpx.AsyncClient(
         verify=ssl.create_default_context(), timeout=15, follow_redirects=False
     ) as c:
@@ -157,20 +166,9 @@ async def source(s, nested=False):
         try:
             data, expiry = await asyncio.wait_for(fetch(s), 35)
 
-            def read():
-                result = {}
-                bad = 0
-                for row in rows(data):
-                    try:
-                        n = parse(row)
-                        result[identity(n)] = (n, expiry)
-                    except Exception:
-                        bad += 1
-                    if len(result) >= 3500:
-                        break
-                return result, bad
-
-            records, bad = await asyncio.to_thread(read)
+            parsed = await asyncio.to_thread(adapters.records, data)
+            records = {k: (n, expiry) for k, n in parsed.items()}
+            bad = max(0, sum(1 for _ in rows(data)) - len(parsed))
             if nested:
                 return records
             if s.startswith(("bot:", "channel:")):
@@ -233,6 +231,13 @@ async def persist():
             roots=list(discover.roots),
             autofind=autofind,
             checks=list(checks),
+            cursor=discover.cursor,
+            public_cache=[
+                [owners[row["id"]], row]
+                for row in live()
+                if owners.get(row["id"]) in sources
+                and not owners[row["id"]].startswith("bot:")
+            ][:48],
         ),
     )
 
@@ -300,7 +305,10 @@ async def run():
                 stage = "sources"
                 if autofind or "search" in actions:
                     await discover.search(sources, log, "search" in actions)
-                current = list(sources)
+                current = sorted(
+                    (n for n in sources if not n.startswith("bot:")),
+                    key=lambda n: discover.history.get(n, {}).get("strikes", 0),
+                )
                 sets = await asyncio.gather(*(collect(s) for s in current))
                 pool.clear()
                 owners.clear()
@@ -396,22 +404,47 @@ async def run():
 async def life(_):
     global autofind
     await secure.init(DB)
+    await trials.load()
     saved = await secure.read("operator")
     if saved:
         sources[:] = saved["sources"]
         settings.update(saved["settings"])
         rules.update(saved["rules"])
+        discover.cursor = saved.get("cursor", 0)
         discover.blocked.update(saved["blocked"])
         discover.roots.update(saved["roots"])
         discover.history.update(saved["history"])
         checks.extend(saved["checks"])
         autofind = saved["autofind"]
+        with DB:
+            for origin, report in saved.get("public_cache", []):
+                if (
+                    origin not in sources
+                    or origin.startswith("bot:")
+                    or clock() - report["checked"] > min(360, settings["recheck"] + 60)
+                ):
+                    continue
+                if report.get("expires") and report["expires"] <= clock():
+                    continue
+                owners[report["id"]] = origin
+                DB.execute(
+                    "insert or replace into cache values(?,?,?)",
+                    (
+                        report["id"],
+                        report["checked"],
+                        box().encrypt(json.dumps(report).encode()),
+                    ),
+                )
     t = asyncio.create_task(run())
+    private = asyncio.create_task(
+        subscription.worker(sources, subscription_links, log, persist)
+    )
     try:
         yield
     finally:
         t.cancel()
-        await asyncio.gather(t, return_exceptions=True)
+        private.cancel()
+        await asyncio.gather(t, private, return_exceptions=True)
         await secure.discard()
         if secure.remote:
             await secure.remote.aclose()
@@ -423,7 +456,7 @@ limits = {}
 
 @app.middleware("http")
 async def headers(req, call_next):
-    if edge and req.url.path.startswith("/admin"):
+    if edge and (req.url.path.startswith("/admin") or req.url.path == "/v1/trial"):
         return Response(status_code=404)
     if req.method == "POST":
         size = req.headers.get("content-length", "")
@@ -484,7 +517,7 @@ def admin(req: Request):
 @app.get("/health")
 async def health():
     return dict(
-        version="6.0",
+        version="6.1",
         stage=stage,
         last=last,
         found=len(pool),
@@ -507,59 +540,35 @@ async def index():
 
 
 REPO = "timofeyzhuchev-ctrl/radar-vpn"
-release_url = f"https://github.com/{REPO}/releases/download/v6.0.8/RadarVPN.apk"
-release_until = 0
-release_lock = asyncio.Lock()
+release_url = f"https://github.com/{REPO}/releases/download/v6.1.9/RadarVPN.apk"
 
 
 @app.get("/download")
 async def download():
-    global release_url, release_until
-    async with release_lock:
-        if release_until < clock():
-            try:
-                async with httpx.AsyncClient(timeout=7) as c:
-                    r = await c.get(f"https://api.github.com/repos/{REPO}/releases")
-                    r.raise_for_status()
-                    urls = [
-                        a["browser_download_url"]
-                        for release in r.json()
-                        if not release["draft"]
-                        for a in release["assets"]
-                        if a["name"] == "RadarVPN.apk"
-                        and a["state"] == "uploaded"
-                        and re.fullmatch(
-                            r"https://github\.com/"
-                            + REPO
-                            + r"/releases/download/v6\.0\.[0-9]+/RadarVPN\.apk",
-                            a["browser_download_url"],
-                        )
-                    ]
-                    if urls:
-                        release_url = max(
-                            urls, key=lambda u: int(u.split("/")[-2].split(".")[-1])
-                        )
-            except Exception as e:
-                log("release " + reason(e))
-                # Shared egress IPs can hit the unauthenticated GitHub API quota.
-                try:
-                    async with httpx.AsyncClient(timeout=5) as c:
-                        feed = await c.get(f"https://github.com/{REPO}/releases.atom")
-                        feed.raise_for_status()
-                        versions = re.findall(
-                            r"/releases/tag/v6\.0\.([0-9]{1,8})[^0-9]", feed.text
-                        )
-                        if versions:
-                            build = max(map(int, versions))
-                            direct = f"https://github.com/{REPO}/releases/download/v6.0.{build}/RadarVPN.apk"
-                            if build >= int(
-                                release_url.split("/")[-2].split(".")[-1]
-                            ) and (await c.head(direct)).status_code in (200, 302):
-                                release_url = direct
-                except Exception as exc:
-                    log("release_fallback " + reason(exc))
-            release_until = clock() + 90
     return RedirectResponse(release_url)
+
+
+@app.get("/favicon.png")
+@app.get("/radar.png")
+async def icon(req: Request):
+    return FileResponse(
+        Path(__file__).with_name(
+            "radar.png" if req.url.path == "/radar.png" else "favicon.png"
+        )
+    )
+
+
+@app.post("/v1/trial")
+async def trial_device(req: Request, body: dict):
+    bearer = req.headers.get("authorization", "")
+    if not bearer.startswith("Bearer "):
+        raise HTTPException(401)
+    try:
+        return await trials.device(
+            bearer[7:], body, bool(secure.session) and secure.current != "expired"
+        )
+    except ValueError:
+        raise HTTPException(503) from None
 
 
 @app.post("/v1/lease/{key}")
@@ -622,6 +631,28 @@ async def telegram(body: dict):
         return {"error": "connection"}
 
 
+def source_summary(s, live_rows):
+    report = discover.summary(s, info)
+    report.update(
+        kind=(s.split(":")[0] if not s.startswith("https:") else urlsplit(s).hostname),
+        working=sum(owners.get(x["id"]) == s for x in live_rows),
+    )
+    if s.startswith("bot:"):
+        report.update(status="standby")
+        if s == trials.state.get("source"):
+            report.update(
+                status=trials.state["phase"],
+                time=trials.state.get("since"),
+                candidates=len(trials.state.get("nodes", [])),
+                working=sum(
+                    clock() - x["checked"] < 360
+                    for x in trials.state.get("reports", [])
+                    if not trials.expired(trials.state)
+                ),
+            )
+    return report
+
+
 @app.get("/admin/state", dependencies=[Depends(admin)])
 async def status():
     a = live()
@@ -630,7 +661,9 @@ async def status():
         intervals=settings,
         autofind=autofind,
         telegram=secure.status(),
-        sources={s: discover.summary(s, info) for s in sources},
+        trial=trials.status(),
+        telegramSearch=discover.telegram_stats,
+        sources={s: source_summary(s, a) for s in sources},
         suggestions=list(discover.queue.values())[:100],
         indexes=sorted(discover.roots),
         checks=[
@@ -652,6 +685,11 @@ async def action(body: dict):
     global autofind
     mode = body.get("action")
     s = str(body.get("source", "")).strip()
+    if mode in ("pair", "unpair", "enable"):
+        try:
+            return await trials.setting(mode, body.get("enabled"))
+        except ValueError:
+            raise HTTPException(503) from None
     if mode == "settings":
         if any(
             type(body.get(k)) != int or not 120 <= body[k] <= 86400 for k in settings
@@ -699,6 +737,18 @@ async def action(body: dict):
             discover.history.pop(s, None)
             mode = "discover"
     if mode == "remove" and s:
+        if trials.state.get("source") == s:
+            async with trials.guard:
+                if trials.state.get("source") == s:
+                    await trials.commit(
+                        dict(
+                            trials.state,
+                            phase="paused",
+                            nodes=[],
+                            reports=[],
+                            link=None,
+                        )
+                    )
         if s in sources:
             sources.remove(s)
         discover.blocked.add(s)

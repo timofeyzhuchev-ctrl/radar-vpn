@@ -7,7 +7,7 @@ on:
     inputs:
       version:
         description: 'GitHub release tag'
-        default: 'v6.0.8'
+        default: 'v6.1.9'
 permissions:
   contents: read
 jobs:
@@ -18,6 +18,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - target: android-tv
+            size: "1280x720"
+            api: 30
+            arch: x86
           - target: android-tv
             size: '1920x1080'
             api: 30
@@ -36,12 +40,12 @@ jobs:
           persist-credentials: false
       - name: Fetch signed universal release
         env:
-          TAG: ${{ inputs.version || 'v6.0.8' }}
+          TAG: ${{ inputs.version || 'v6.1.9' }}
         run: |
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/RadarVPN.apk" -o radar.apk
-          if [ "$TAG" = "v6.0.8" ]; then
-            echo '32a1166041e066083eeeb9bc80e907a43261cacc0492fefb46e6214ee5eee55d  radar.apk' | sha256sum -c -
+          if [ "$TAG" = "v6.1.9" ]; then
+            echo '4dad58a2533e32b6a1a184c5aa93d3a10bf02be6b7a07c8baea03cb578a2718e  radar.apk' | sha256sum -c -
           fi
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
@@ -60,5 +64,5 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: screenshots-${{ matrix.target }}
+          name: screenshots-${{ matrix.target }}-${{ matrix.size }}
           path: 'screen-*.png'

@@ -61,3 +61,18 @@ with open('screen-tv.png','rb') as image:
     else:
         assert size==expected
 CHECK
+adb shell input keyevent KEYCODE_SLEEP
+sleep 4
+adb shell input keyevent KEYCODE_WAKEUP
+sleep 3
+adb shell wm dismiss-keyguard || true
+adb shell pidof net.radarvpn.tv
+adb shell am start -W -n net.radarvpn.tv/.Main
+sleep 2
+adb shell uiautomator dump /sdcard/resume.xml
+adb shell cat /sdcard/resume.xml | grep -F 'Страна' >/dev/null
+adb shell input keyevent KEYCODE_DPAD_RIGHT
+sleep 1
+adb shell input keyevent KEYCODE_DPAD_CENTER
+sleep 2
+adb exec-out screencap -p > screen-resume.png

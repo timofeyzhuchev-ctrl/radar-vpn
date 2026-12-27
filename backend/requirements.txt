@@ -4,3 +4,6 @@ httpx[socks]==0.29.0
 telethon==1.46.0
 cryptography==51.0.1
 redis==5.2.1
+PyYAML==6.0.3
+Pillow==12.2.0
+zxing-cpp==3.0.0

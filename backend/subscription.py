@@ -1,0 +1,185 @@
+"""Private trial acquisition and testing. No access to the public server pool."""
+
+import asyncio, time, re, ssl, httpx
+from urllib.parse import urlsplit
+from . import trials, secure, adapters, discovery
+from .telegram_source import rules, messages
+from .probe import trace, probe
+from .protocols import identity
+
+
+def quota(text):
+    d = {
+        k: int(v)
+        for k, v in re.findall(
+            r"\b(expire|total|upload|download|remaining)=(\d{1,16})\b", text, re.I
+        )
+    }
+    expires = d.get("expire", 0)
+    remaining = d.get("remaining", -1)
+    if d.get("total"):
+        remaining = max(0, d["total"] - d.get("upload", 0) - d.get("download", 0))
+    return expires, remaining
+
+
+async def acquire(src, activate, allowed):
+    doc = await asyncio.wait_for(messages(src, activate), 45)
+    if trials.state.get("source") != src:
+        return {}
+    records = await asyncio.to_thread(adapters.records, doc, 64)
+    exp, left = quota(doc.lower())
+    link = next(iter(allowed(doc)), None)
+    if link:
+        extra, exp2, left2 = await download(link)
+        records.update(extra)
+        if exp2:
+            exp = min(exp or exp2, exp2)
+        if left2 >= 0:
+            left = min(left, left2) if left >= 0 else left2
+    return dict(
+        nodes=list(records.values())[:64], expires=exp, remaining=left, link=link
+    )
+
+
+async def download(url):
+    async with httpx.AsyncClient(
+        timeout=9, follow_redirects=False, trust_env=False
+    ) as c:
+        async with c.stream("GET", url) as r:
+            r.raise_for_status()
+            exp, left = quota(r.headers.get("subscription-userinfo", "").lower())
+            buf = bytearray()
+            async for chunk in r.aiter_bytes():
+                if len(buf) + len(chunk) > 1500000:
+                    raise ValueError("size")
+                buf.extend(chunk)
+    return (
+        await asyncio.to_thread(adapters.records, buf.decode("utf-8-sig"), 64),
+        exp,
+        left,
+    )
+
+
+async def validate(gen):
+    snapshot = trials.state
+    if trials.expired(snapshot):
+        await trials.finish(gen, phase="expired", reports=[], nodes=[])
+        return
+    nodes = snapshot.get("nodes", [])
+    if not nodes:
+        await trials.finish(gen, phase="paused", reports=[])
+        return
+    async with httpx.AsyncClient(timeout=8) as c:
+        direct, _ = await trace(c)
+    reports = []
+    tested = 0
+    want = snapshot.get("country")
+    for node in nodes:
+        if trials.state.get("generation") != gen or trials.expired(snapshot):
+            break
+        tested += 1
+        try:
+            report = await asyncio.wait_for(probe(node, direct), 24)
+        except Exception:
+            continue
+        report.update(
+            id=identity(node),
+            expires=snapshot.get("expires", 0),
+            remaining=snapshot.get("remaining", -1),
+        )
+        reports.append(report)
+        # A working server freezes the trial. More nodes from this subscription can still be tested.
+        await trials.finish(gen, phase="held", reports=reports.copy(), tested=tested)
+        if len(reports) >= 6 and (
+            not want or any(x["country"] == want for x in reports)
+        ):
+            break
+    await trials.finish(
+        gen, phase=("held" if reports else "paused"), reports=reports, tested=tested
+    )
+
+
+async def cycle(sources, allowed, log, persist):
+    s = trials.state
+    gen = s.get("generation", 0)
+    if s["phase"] not in ("seeking", "held", "checking"):
+        return
+    if trials.expired(s):
+        await trials.finish(gen, phase="expired", reports=[], nodes=[])
+        return
+    if s["phase"] == "seeking":
+        if not secure.session or not s["enabled"] or time.time() - s["since"] > 240:
+            await trials.finish(gen, phase="paused")
+            return
+
+        def options():
+            return [
+                src
+                for src in sources
+                if src.startswith("bot:")
+                and rules.get(src, {}).get("auto")
+                and trials.eligible(src)
+            ]
+
+        if not options():
+            await discovery.search(sources, log, True)
+            await persist()
+        for src in options():
+            try:
+                data = await acquire(src, True, allowed)
+            except Exception as exc:
+                log("trial_delivery " + type(exc).__name__)
+                if trials.state["phase"] != "seeking":
+                    break
+                continue
+            if trials.state["phase"] != "seeking":
+                await trials.finish(gen, **data)
+                break
+        if trials.state["phase"] == "seeking":
+            if time.time() - s["since"] > 180:
+                await trials.finish(gen, phase="paused")
+            return
+    s = trials.state
+    if s.get("generation") != gen:
+        return
+    if s.get("source") not in sources:
+        await trials.finish(gen, phase="paused", nodes=[], reports=[])
+        return
+    if s["phase"] == "checking" and not s.get("nodes"):
+        # Resume only by reading the known bot. Never send another command after an uncertain result.
+        data = await acquire(s["source"], False, allowed)
+        await trials.finish(gen, **data)
+    elif s.get("link"):
+        if not allowed(s["link"]):
+            await trials.finish(gen, phase="paused", reports=[])
+            return
+        nodes, exp, left = await download(s["link"])
+        await trials.finish(
+            gen,
+            nodes=list(nodes.values()),
+            expires=exp or s.get("expires", 0),
+            remaining=left if left >= 0 else s.get("remaining", -1),
+        )
+    await validate(gen)
+    log("trial_" + trials.state["phase"])
+
+
+async def worker(*args):
+    while True:
+        trials.wake.clear()
+        try:
+            async with asyncio.timeout(220):
+                await cycle(*args)
+        except Exception as exc:
+            args[2]("trial_check " + type(exc).__name__)
+            if trials.state["phase"] in ("seeking", "checking"):
+                try:
+                    await trials.finish(trials.state["generation"], phase="paused")
+                except Exception:
+                    pass
+        try:
+            await asyncio.wait_for(
+                trials.wake.wait(), 60 if trials.state["phase"] == "seeking" else 240
+            )
+        except TimeoutError:
+            pass
