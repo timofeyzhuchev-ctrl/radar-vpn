@@ -239,6 +239,13 @@ public class Main extends Activity {
         && event.getAction() == KeyEvent.ACTION_DOWN
         && event.getRepeatCount() == 0) {
       View here = getCurrentFocus();
+      // Android may consume the first arrow just to leave touch mode.
+      // Left from the first column must stay there, never jump down to a tab.
+      if (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_LEFT && here == radar) return true;
+      if (here == null && event.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER) {
+        radar.requestFocus();
+        return radar.performClick();
+      }
       if (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_RIGHT && (here == null || here == radar)) {
         return chooseCountry.requestFocus();
       }
@@ -458,7 +465,8 @@ public class Main extends Activity {
     TextView logo = label("◉    R A D A R     /     V P N", tv ? 21 : 17, WHITE);
     logo.setTypeface(Typeface.DEFAULT_BOLD);
     page.addView(logo);
-    page.addView(label("Найдёт. Проверит. Подключит.", tv ? 15 : 13, MUTED));
+    if (!tv || getResources().getDisplayMetrics().heightPixels > d(400))
+      page.addView(label("Найдёт. Проверит. Подключит.", tv ? 15 : 13, MUTED));
     if (tv) {
       layout.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
       layout.addView(right, new LinearLayout.LayoutParams(0, -2, 1));
@@ -524,7 +532,8 @@ public class Main extends Activity {
     if (Build.VERSION.SDK_INT >= 26) radar.setFocusedByDefault(true);
     trialLine = label("", 14, ICE);
     right.addView(trialLine);
-    radar.requestFocusFromTouch();
+    if (tv) radar.setFocusableInTouchMode(true);
+    radar.requestFocus();
     radar.post(
         () -> {
           if (section == 0 && !isFinishing() && !isDestroyed()) radar.requestFocus();
@@ -1077,6 +1086,12 @@ public class Main extends Activity {
       super(Main.this);
       setFocusable(true);
       setClickable(true);
+      setOnTouchListener(
+          (v, e) -> {
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN && isFocusableInTouchMode())
+              setFocusableInTouchMode(false);
+            return false;
+          });
       setOnClickListener(
           v -> {
             autoLaunch = false;

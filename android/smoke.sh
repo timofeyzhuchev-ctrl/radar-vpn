@@ -34,10 +34,12 @@ focus(){
   adb shell cat /sdcard/focus.xml | python -c 'import xml.etree.ElementTree as ET,sys; print("focus",[(x.get("text"),x.get("content-desc"),x.get("bounds")) for x in ET.fromstring(sys.stdin.read()).iter("node") if x.get("focused")=="true"])'
 }
 focus
+# When the emulator starts in touch mode Android consumes a directional key for focus.
 adb shell input keyevent KEYCODE_DPAD_RIGHT
 focus
 adb shell input keyevent KEYCODE_DPAD_LEFT
 focus
+adb shell cat /sdcard/focus.xml | python -c 'import xml.etree.ElementTree as ET,sys; assert any(x.get("content-desc")=="Найти и подключить" and x.get("focused")=="true" for x in ET.fromstring(sys.stdin.read()).iter("node"))'
 adb shell input keyevent KEYCODE_DPAD_CENTER
 sleep 2
 adb shell uiautomator dump /sdcard/radar.xml
