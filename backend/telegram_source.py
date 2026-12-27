@@ -4,35 +4,23 @@ from telethon import TelegramClient, errors, types
 from telethon.sessions import StringSession
 
 
-def box():
-    return Fernet(
-        base64.urlsafe_b64encode(
-            hashlib.sha256(os.environ["DATA_SECRET"].encode()).digest()
-        )
-    )
+from . import secure
+from .secure import box, client, lock
 
-
-def client():
-    api, h, s = json.loads(box().decrypt(os.environ["TG_SESSION"].encode()))
-    return TelegramClient(
-        StringSession(s), api, h, flood_sleep_threshold=0, request_retries=0
-    )
-
-
-cooldown = 0
-lock = asyncio.Lock()
+rules = {}
 
 
 async def messages(src, activate=False):
-    global cooldown
     async with lock:
-        if time.time() < cooldown:
+        if time.time() < secure.cooldown:
             raise ValueError("telegram_backoff")
         tg = client()
         try:
             await tg.connect()
             if not await tg.is_user_authorized():
                 raise ValueError("telegram_login")
+            secure.checked = int(time.time())
+            secure.current = "online"
             kind, name = src.split(":")
             target = await tg.get_entity("@" + name)
             if getattr(target, "scam", False) or getattr(target, "fake", False):
@@ -40,23 +28,54 @@ async def messages(src, activate=False):
             if kind == "bot":
                 if not getattr(target, "bot", False):
                     raise ValueError("telegram_bot")
-                if activate and not await tg.get_messages(target, limit=1):
-                    await tg.send_message(target, "/start")
+                claim = "claimed:" + str(target.id)
+                if (
+                    activate
+                    and not await secure.read(claim)
+                    and not await tg.get_messages(target, limit=1)
+                ):
+                    config = rules.get(src, {})
+                    command = config.get("command", "/start")
+                    if command not in (
+                        "/start",
+                        "/free",
+                        "/trial",
+                        "/get_free",
+                        "/free_trial",
+                    ):
+                        raise ValueError("command")
+                    await secure.save(claim, int(time.time()))
+                    await tg.send_message(target, command)
                     await asyncio.sleep(3)
                     for m in await tg.get_messages(target, limit=2):
-                        if m.out:
+                        if m.out or re.search(
+                            r"оплат|купить|checkout|payment|[₽$]",
+                            m.raw_text or "",
+                            re.I,
+                        ):
                             continue
                         for row in m.buttons or []:
                             for b in row:
                                 if (
                                     re.fullmatch(
-                                        r"(?:получить бесплатный доступ|бесплатный пробный период|free trial)",
+                                        r"(?:получить бесплатный доступ|бесплатный пробный период|free trial|получить пробный период|взять пробную подписку|пробный период|бесплатный тест|get free trial)",
                                         b.text.strip().lower(),
                                     )
-                                    and isinstance(
-                                        b.button.type, types.InlineButtonTypeCallback
+                                    and (
+                                        not config.get("button")
+                                        or b.text.strip().casefold()
+                                        == config["button"].strip().casefold()
                                     )
-                                    and not b.button.type.requires_password
+                                    and (
+                                        isinstance(
+                                            b.button.type, types.ButtonTypeDefault
+                                        )
+                                        or isinstance(
+                                            b.button.type,
+                                            types.InlineButtonTypeCallback,
+                                        )
+                                        and not b.button.type.requires_password
+                                    )
                                 ):
                                     await b.click()
                                     await asyncio.sleep(3)
@@ -65,7 +84,7 @@ async def messages(src, activate=False):
                 raise ValueError("channel")
             return await collect(tg, target)
         except errors.FloodWaitError as e:
-            cooldown = time.time() + e.seconds
+            await secure.backoff(e.seconds)
             raise ValueError("telegram_rate")
         finally:
             await tg.disconnect()

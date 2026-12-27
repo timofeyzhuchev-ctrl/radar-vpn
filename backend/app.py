@@ -7,7 +7,19 @@ from fastapi.responses import FileResponse, RedirectResponse, JSONResponse
 import httpx
 from .protocols import parse, rows, identity, resolve
 from .probe import probe, trace, XR
-from .telegram_source import box, messages
+from .telegram_source import box, messages, rules
+from . import secure, discovery as discover, wireguard
+from fastapi.exceptions import RequestValidationError
+from starlette.responses import Response
+import secrets
+
+edge = os.getenv("RADAR_EDGE") == "1"
+full = collections.deque()
+progress = {"done": 0, "total": 0}
+owners = {}
+checks = collections.deque(maxlen=240)
+gate = asyncio.Semaphore(3)
+autofind = True
 
 logging.basicConfig(level=logging.WARNING)
 logging.getLogger("telethon").setLevel(logging.ERROR)
@@ -85,7 +97,7 @@ async def fetch(src):
     if not valid(src):
         raise ValueError("source")
     if not src.startswith("https:"):
-        do = src in activate
+        do = src in activate or rules.get(src, {}).get("auto", False)
         activate.discard(src)
         return await messages(src, do), 0
     async with httpx.AsyncClient(
@@ -110,7 +122,7 @@ async def fetch(src):
             async for b in r.aiter_bytes():
                 buf.extend(b)
                 if len(buf) > 8000000:
-                    break
+                    raise ValueError("size")
             return buf.decode("utf-8-sig"), exp
 
 
@@ -154,7 +166,7 @@ async def source(s, nested=False):
                         result[identity(n)] = (n, expiry)
                     except Exception:
                         bad += 1
-                    if len(result) >= 5000:
+                    if len(result) >= 3500:
                         break
                 return result, bad
 
@@ -191,6 +203,34 @@ def live():
     return answer
 
 
+async def collect(s):
+    if discover.history.get(s, {}).get("until", 0) > clock():
+        info[s] = {"status": "paused"}
+        return {}
+    async with gate:
+        records = await source(s)
+        discover.mark(s, bool(records))
+        if not records and info[s].get("status") == "ok":
+            info[s]["status"] = "empty"
+        return records
+
+
+async def persist():
+    await secure.save(
+        "operator",
+        dict(
+            sources=sources,
+            settings=settings,
+            rules=rules,
+            blocked=list(discover.blocked),
+            history=discover.history,
+            roots=list(discover.roots),
+            autofind=autofind,
+            checks=list(checks),
+        ),
+    )
+
+
 async def check(key, direct):
     if key not in pool:
         return
@@ -204,8 +244,24 @@ async def check(key, direct):
         report = await asyncio.wait_for(probe(n, direct), 24)
         good = 1
     except Exception as e:
-        counts[reason(e)] += 1
+        error = reason(e)
+        counts[error] += 1
         good = 0
+    name = owners.get(key)
+    if name in discover.history:
+        h = discover.history[name]
+        h["tested"] += 1
+        h["passed"] += good
+    checks.appendleft(
+        dict(
+            id=key[:10],
+            checked=clock(),
+            protocol=n["proto"],
+            status="ok" if good else error,
+            mbps=report["mbps"] if good else None,
+            latency=report["latency"] if good else None,
+        )
+    )
     with DB:
         DB.execute(
             "insert into stats values(?,?,1) on conflict(id) do update set total=total+1,ok=ok+excluded.ok",
@@ -232,22 +288,43 @@ async def run():
             actions = pending.copy()
             pending.clear()
             signals.clear()
-            if clock() >= gather or "discover" in actions:
+            if clock() >= gather or actions.intersection({"discover", "search", "all"}):
                 stage = "sources"
-                sets = await asyncio.gather(*(source(s) for s in list(sources)))
+                if autofind or "search" in actions:
+                    await discover.search(sources, log, "search" in actions)
+                current = list(sources)
+                sets = await asyncio.gather(*(collect(s) for s in current))
                 pool.clear()
-                for result in sets:
-                    pool.update(result)
+                owners.clear()
+                for name, result in zip(current, sets):
+                    if name not in sources:
+                        continue
+                    for k, v in result.items():
+                        if len(pool) >= 30000:
+                            break
+                        if k not in pool:
+                            pool[k] = v
+                            owners[k] = name
+                try:
+                    pool.update(wireguard.nodes())
+                except Exception as e:
+                    log("wireguard " + reason(e))
+                if "all" in actions:
+                    full.clear()
+                    full.extend(pool)
+                    progress.update(done=0, total=len(full))
                 with DB:
                     for (k,) in DB.execute("select id from cache").fetchall():
                         if k not in pool:
                             DB.execute("delete from cache where id=?", (k,))
                 gather = clock() + settings["discover"]
                 verify = 0
-            if clock() >= verify or actions:
+            if clock() >= verify or actions or full:
                 stage = "testing"
-                counts.clear()
-                verify = clock() + settings["recheck"]
+                regular = clock() >= verify or bool(actions)
+                if regular:
+                    counts.clear()
+                    verify = clock() + settings["recheck"]
                 with DB:
                     DB.execute(
                         "delete from cache where checked<?",
@@ -258,26 +335,46 @@ async def run():
                         verify=ssl.create_default_context(), timeout=8
                     ) as c:
                         direct, _ = await trace(c)
-                    order = [x["id"] for x in live()]
-                    remaining = list(pool.keys() - set(order))
-                    random.shuffle(remaining)
-                    for batch in range(2):
-                        offset = len(order) if batch else 0
-                        order.extend(
-                            remaining[batch * attempts : (batch + 1) * attempts]
+                    order = [x["id"] for x in live()] if regular else []
+                    if full:
+                        for _ in range(min(attempts, len(full))):
+                            k = full.popleft()
+                            if k in pool and k not in order:
+                                order.append(k)
+                            progress["done"] += 1
+                        if not full:
+                            progress["done"] = progress["total"]
+                    else:
+                        remaining = list(pool.keys() - set(order))
+                        random.shuffle(remaining)
+                        order.extend(remaining[:attempts])
+                    for i in range(0, len(order), 2):
+                        await asyncio.gather(
+                            *(check(k, direct) for k in order[i : i + 2])
                         )
-                        for i in range(offset, len(order), 2):
+                    if not live() and not full and not signals.is_set():
+                        extra = random.sample(
+                            list(pool.keys() - set(order)),
+                            min(attempts, len(pool.keys() - set(order))),
+                        )
+                        for i in range(0, len(extra), 2):
                             await asyncio.gather(
-                                *(check(k, direct) for k in order[i : i + 2])
+                                *(check(k, direct) for k in extra[i : i + 2])
                             )
-                        if live() or signals.is_set() or len(order) >= len(pool):
-                            break
+                        order.extend(extra)
                     log("checks " + str(len(order)) + " failures " + str(dict(counts)))
                 last = clock()
+                if regular:
+                    try:
+                        await persist()
+                    except Exception:
+                        log("storage_unavailable")
+                if not pool:
+                    full.clear()
             stage = "idle"
             try:
                 await asyncio.wait_for(
-                    signals.wait(), max(1, min(gather, verify) - clock())
+                    signals.wait(), 2 if full else max(1, min(gather, verify) - clock())
                 )
             except TimeoutError:
                 pass
@@ -289,12 +386,27 @@ async def run():
 
 @asynccontextmanager
 async def life(_):
+    global autofind
+    await secure.init(DB)
+    saved = await secure.read("operator")
+    if saved:
+        sources[:] = saved["sources"]
+        settings.update(saved["settings"])
+        rules.update(saved["rules"])
+        discover.blocked.update(saved["blocked"])
+        discover.roots.update(saved["roots"])
+        discover.history.update(saved["history"])
+        checks.extend(saved["checks"])
+        autofind = saved["autofind"]
     t = asyncio.create_task(run())
     try:
         yield
     finally:
         t.cancel()
         await asyncio.gather(t, return_exceptions=True)
+        await secure.discard()
+        if secure.remote:
+            await secure.remote.aclose()
 
 
 app = FastAPI(lifespan=life, docs_url=None, redoc_url=None, openapi_url=None)
@@ -303,30 +415,59 @@ limits = {}
 
 @app.middleware("http")
 async def headers(req, call_next):
+    if edge and req.url.path.startswith("/admin"):
+        return Response(status_code=404)
+    if req.method == "POST":
+        size = req.headers.get("content-length", "")
+        if not size.isdigit() or int(size) > 8192:
+            return Response(status_code=413)
+        if req.headers.get("content-type", "").split(";")[0] != "application/json":
+            return Response(status_code=415)
     now = clock() // 60
     if now not in limits:
         limits.clear()
         limits[now] = collections.Counter()
     key = req.client.host if req.client else "local"
     limits[now][key] += 1
+    if req.url.path.startswith("/v1/lease"):
+        limits[now][("wg", key)] += 1
+        if limits[now][("wg", key)] > 6:
+            return Response(status_code=429)
     if limits[now][key] > 90 and req.url.path != "/health":
         return JSONResponse({"detail": "rate"}, 429)
     r = await call_next(req)
     r.headers.update(
         {
             "Cache-Control": "no-store",
+            "Strict-Transport-Security": "max-age=31536000",
+            "Permissions-Policy": "camera=(),microphone=(),geolocation=()",
             "X-Content-Type-Options": "nosniff",
             "X-Frame-Options": "DENY",
             "Referrer-Policy": "no-referrer",
-            "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
+            "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
         }
     )
     return r
 
 
+@app.exception_handler(RequestValidationError)
+async def invalid(req, e):
+    return JSONResponse({"detail": "invalid"}, 422)
+
+
 def admin(req: Request):
     token = os.getenv("ADMIN_TOKEN", "")
-    if len(token) < 24 or not hmac.compare_digest(
+    if len(token) < 24:
+        raise HTTPException(401)
+    cookie = req.cookies.get("__Host-radar", "")
+    if req.headers.get("x-radar") == "admin" and cookie:
+        try:
+            data = box().decrypt(cookie.encode(), ttl=1800)
+            if hmac.compare_digest(data, ("admin:" + token).encode()):
+                return
+        except Exception:
+            pass
+    if not hmac.compare_digest(
         req.headers.get("authorization", "").encode(), ("Bearer " + token).encode()
     ):
         raise HTTPException(401)
@@ -335,7 +476,7 @@ def admin(req: Request):
 @app.get("/health")
 async def health():
     return dict(
-        version="5.0",
+        version="6.0",
         stage=stage,
         last=last,
         found=len(pool),
@@ -358,7 +499,7 @@ async def index():
 
 
 REPO = "timofeyzhuchev-ctrl/radar-vpn"
-release_url = f"https://github.com/{REPO}/releases/download/v5.0.6/RadarVPN.apk"
+release_url = f"https://github.com/{REPO}/releases/download/v5.0.7/RadarVPN.apk"
 release_until = 0
 release_lock = asyncio.Lock()
 
@@ -382,7 +523,7 @@ async def download():
                         and re.fullmatch(
                             r"https://github\.com/"
                             + REPO
-                            + r"/releases/download/v5\.0\.[0-9]+/RadarVPN\.apk",
+                            + r"/releases/download/v6\.0\.[0-9]+/RadarVPN\.apk",
                             a["browser_download_url"],
                         )
                     ]
@@ -398,11 +539,11 @@ async def download():
                         feed = await c.get(f"https://github.com/{REPO}/releases.atom")
                         feed.raise_for_status()
                         versions = re.findall(
-                            r"/releases/tag/v5\.0\.([0-9]{1,8})[^0-9]", feed.text
+                            r"/releases/tag/v6\.0\.([0-9]{1,8})[^0-9]", feed.text
                         )
                         if versions:
                             build = max(map(int, versions))
-                            direct = f"https://github.com/{REPO}/releases/download/v5.0.{build}/RadarVPN.apk"
+                            direct = f"https://github.com/{REPO}/releases/download/v6.0.{build}/RadarVPN.apk"
                             if build >= int(
                                 release_url.split("/")[-2].split(".")[-1]
                             ) and (await c.head(direct)).status_code in (200, 302):
@@ -413,9 +554,64 @@ async def download():
     return RedirectResponse(release_url)
 
 
+@app.post("/v1/lease/{key}")
+async def provision(key: str, body: dict):
+    if not any(x["id"] == key and x["node"]["proto"] == "wireguard" for x in live()):
+        raise HTTPException(404)
+    try:
+        return await wireguard.issue(key, body["publicKey"])
+    except Exception:
+        raise HTTPException(503) from None
+
+
 @app.get("/admin")
+@app.get("/admin/telegram")
 async def panel():
     return FileResponse(Path(__file__).with_name("panel.html"))
+
+
+@app.post("/admin/auth", dependencies=[Depends(admin)])
+async def signin(req: Request):
+    if not req.headers.get("authorization"):
+        raise HTTPException(401)
+    token = os.environ["ADMIN_TOKEN"]
+    r = JSONResponse({"ok": True})
+    r.set_cookie(
+        "__Host-radar",
+        box().encrypt(("admin:" + token).encode()).decode(),
+        max_age=1800,
+        httponly=True,
+        secure=True,
+        samesite="strict",
+        path="/",
+    )
+    return r
+
+
+@app.post("/admin/end", dependencies=[Depends(admin)])
+async def end():
+    r = JSONResponse({"ok": True})
+    r.delete_cookie(
+        "__Host-radar", path="/", secure=True, httponly=True, samesite="strict"
+    )
+    return r
+
+
+@app.post("/admin/telegram", dependencies=[Depends(admin)])
+async def telegram(body: dict):
+    try:
+        if not secure.db:
+            raise HTTPException(503)
+        result = await secure.authorize(body)
+        if result.get("status") == "online" and body.get("step") in (
+            "code",
+            "password",
+        ):
+            pending.add("search")
+            signals.set()
+        return result
+    except Exception:
+        return {"error": "connection"}
 
 
 @app.get("/admin/state", dependencies=[Depends(admin)])
@@ -424,42 +620,99 @@ async def status():
     return dict(
         api=await health(),
         intervals=settings,
-        sources=info,
-        telegram="configured" if os.getenv("TG_SESSION") else "not configured",
-        checks=[{k: v for k, v in x.items() if k != "node"} for x in a],
+        autofind=autofind,
+        telegram=secure.status(),
+        sources={s: discover.summary(s, info) for s in sources},
+        suggestions=list(discover.queue.values())[:100],
+        indexes=sorted(discover.roots),
+        checks=[
+            {k: v for k, v in x.items() if k != "node"}
+            | {"protocol": x["node"]["proto"]}
+            for x in a
+        ],
+        recent=list(checks),
         avgMbps=round(statistics.mean(x["mbps"] for x in a), 2) if a else None,
         failed=dict(counts),
         events=list(events),
+        progress=dict(progress, remaining=len(full)),
+        protocols=dict(collections.Counter(n["proto"] for n, _ in pool.values())),
     )
 
 
 @app.post("/admin/action", dependencies=[Depends(admin)])
 async def action(body: dict):
+    global autofind
     mode = body.get("action")
-    s = body.get("source", "").strip()
+    s = str(body.get("source", "")).strip()
     if mode == "settings":
-        for k in ("discover", "recheck"):
-            if type(body.get(k)) != int or not 120 <= body[k] <= 86400:
-                raise HTTPException(400)
-        settings.update({k: body[k] for k in settings})
-        put("intervals", settings)
-        mode = "discover"
-    if mode == "add":
-        if not valid(s) or body.get("authorized") != True or len(sources) >= 20:
+        if any(
+            type(body.get(k)) != int or not 120 <= body[k] <= 86400 for k in settings
+        ):
             raise HTTPException(400)
-        if s not in sources:
-            sources.append(s)
-            put("sources", sources)
-        if s.startswith("bot:") and body.get("activate") is True:
-            activate.add(s)
+        settings.update({k: body[k] for k in settings})
+        autofind = body.get("autofind", True) is True
         mode = "discover"
-    if mode == "remove" and s in sources:
-        sources.remove(s)
+    if mode in ("add", "index"):
+        try:
+            ok = valid(s)
+        except Exception:
+            ok = False
+        if not ok or body.get("authorized") is not True or len(s) > 380:
+            raise HTTPException(400)
+        if mode == "index":
+            if not discover.clean(s) or len(discover.roots) >= 5:
+                raise HTTPException(400)
+            discover.roots.add(s)
+            mode = "search"
+        else:
+            if len(sources) >= 20 and s not in sources:
+                raise HTTPException(400)
+            if s.startswith("bot:"):
+                command = body.get("command", "/start")
+                if command not in (
+                    "/start",
+                    "/free",
+                    "/trial",
+                    "/get_free",
+                    "/free_trial",
+                ):
+                    raise HTTPException(400)
+                if body.get("activate") and not secure.session:
+                    raise HTTPException(409)
+                rules[s] = dict(
+                    auto=body.get("activate") is True,
+                    command=command,
+                    button=str(body.get("button", ""))[:90],
+                )
+            if s not in sources:
+                sources.append(s)
+            discover.blocked.discard(s)
+            discover.queue.pop(s, None)
+            discover.history.pop(s, None)
+            mode = "discover"
+    if mode == "remove" and s:
+        if s in sources:
+            sources.remove(s)
+        discover.blocked.add(s)
+        discover.roots.discard(s)
+        discover.queue.pop(s, None)
         info.pop(s, None)
-        put("sources", sources)
+        rules.pop(s, None)
+        with DB:
+            for k in [k for k in pool if owners.get(k) == s]:
+                pool.pop(k, None)
+                DB.execute("delete from cache where id=?", (k,))
         mode = "discover"
-    if mode not in ("discover", "check"):
+    if mode == "cancel":
+        full.clear()
+        pending.discard("all")
+        return {"queued": "cancel"}
+    if mode not in ("search", "discover", "check", "all"):
         raise HTTPException(400)
+    try:
+        await persist()
+    except Exception:
+        raise HTTPException(503) from None
     pending.add(mode)
     signals.set()
     return {"queued": mode}

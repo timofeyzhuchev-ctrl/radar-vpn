@@ -51,7 +51,12 @@ async def measure(c, direct):
 
 async def probe(n, direct):
     ip = await resolve(n["host"])
-    ob = outbound(n, ip)
+    if n["proto"] == "wireguard":
+        from .wireguard import outbound as wg
+
+        ob = await wg(n, ip)
+    else:
+        ob = outbound(n, ip)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]

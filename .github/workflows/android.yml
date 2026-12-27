@@ -44,6 +44,10 @@ jobs:
           script: |
             bash android/smoke.sh
             bash tests/device/run.sh || echo "::warning::Live external VPN probe inconclusive. See output."
+      - uses: actions/upload-artifact@v4
+        with:
+          name: radar-landscape
+          path: build/radar-landscape.png
   publish:
     needs: build
     runs-on: ubuntu-latest
@@ -56,4 +60,4 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "v5.0.${{ github.run_number }}" RadarVPN.apk --target "${{ github.sha }}" --prerelease --title "Radar Android + TV 5.0.${{ github.run_number }}" --notes "Universal APK. A build without signing secrets uses a per-run preview certificate. Device and provider checks are still required."
+        run: gh release create "v6.0.${{ github.run_number }}" RadarVPN.apk --target "${{ github.sha }}" --prerelease --title "Radar Android + TV 6.0.${{ github.run_number }}" --notes "Universal APK. A build without signing secrets uses a per-run preview certificate. Device and provider checks are still required."

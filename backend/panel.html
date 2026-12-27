@@ -1,23 +1,104 @@
-<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Radar · Управление</title>
-<style>*{box-sizing:border-box}body{background:radial-gradient(ellipse at 80% 0,#162341,#080b12 60%);color:#f8fafc;max-width:1000px;margin:auto;font:16px/1.5 system-ui;padding:22px;min-height:100vh}h1{letter-spacing:-1px}small{color:#38bdf8}section,article{border:1px solid #233148;background:#111827da;padding:20px;border-radius:22px;margin:12px 0}div{display:flex;flex-wrap:wrap;gap:8px}article{flex:1;min-width:140px}b{display:block;font-size:26px;color:#22f5a0}input,button{border:1px solid #334361;background:#080b12;color:white;border-radius:12px;padding:12px;margin:4px;font-size:15px}button{cursor:pointer;background:#38bdf8;color:#052038;font-weight:bold}button:hover{background:#80ddfa}pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#bed3ff}input[type=text]{width:90%}input[type=number]{width:106px}label{display:block}#msg{color:#fdc987}</style>
-<small>RADAR VPN / 5.0</small><h1>Управление сетью</h1>
-<form id="login"><input id="token" type="password" placeholder="ADMIN_TOKEN" required autocomplete="off"><button>Войти</button></form><p id="msg"></p>
-<main hidden><div id="cards"></div><section><div><button data-a="discover">Найти и проверить</button><button data-a="check">Повторить проверку</button><button id="exit">Выйти</button></div><p id="tg"></p><label>Поиск, сек. <input type="number" id="discover"> Проверка, сек. <input type="number" id="recheck"><button data-a="settings">Сохранить</button></label></section>
-<section><h3>Публичные источники</h3><input type="text" id="source" placeholder="https://… или channel:имя или bot:имя"><label><input id="approved" type="checkbox">Разрешены бесплатное использование и передача клиентам Radar</label><label><input id="activate" type="checkbox">Запросить бесплатный пробник у указанного бота один раз</label><button data-a="add">Добавить</button><button data-a="remove">Удалить по адресу</button><pre id="feeds"></pre></section>
-<section><h3>Результаты и ошибки</h3><pre id="results"></pre></section><section><h3>Журнал проверок</h3><pre id="logs"></pre></section></main>
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>RADAR / Управление</title>
+<style>
+[hidden]{display:none!important}*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 85% 0,#241943,transparent 52%),#080b12;color:#f8fafc;min-height:100vh;font:15px/1.55 system-ui,sans-serif;word-break:break-word}
+header,main,#msg{max-width:1100px;margin:auto;padding:20px}header,nav,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{padding-top:32px}header b{letter-spacing:5px;font-size:20px;margin-right:auto}b i,em{color:#38bdf8;font-style:normal}small,p{color:#a6b6cc}h1{font-size:clamp(28px,5vw,45px);letter-spacing:-.04em;line-height:1.1;margin:16px 0}h2{font-size:19px;margin-top:0}a{color:#7dd3fc;text-decoration:none}button,input,select{font:inherit;color:inherit;background:#0a101d;border:1px solid #35465c;border-radius:14px;max-width:100%;padding:11px 15px}button{cursor:pointer;font-weight:550;background:#192439}button:hover,button:focus-visible,nav button.on{background:#243653;border-color:#38bdf8}button.accent{background:linear-gradient(110deg,#38bdf8,#98d9ff);color:#09101b}button:disabled{opacity:.45;cursor:progress}
+input:not([type=checkbox]),select{width:100%;margin:5px 0 10px}input[type=checkbox]{accent-color:#38bdf8;min-width:18px;height:18px;vertical-align:middle}label{display:block;margin:10px 0;color:#dbeafe}section,article{background:#111827d9;border:1px solid #263650;backdrop-filter:blur(16px);padding:22px;border-radius:24px;margin:16px 0}#login,#telegram{max-width:540px;margin:6vh auto}#msg{color:#ffc890;padding-block:0;position:sticky;top:0;background:#080b12;z-index:3}#msg:not(:empty){padding-block:10px}.tiles{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(145px,1fr))}article{margin:0;padding:18px}article b{display:block;font-size:26px;color:#22f5a0}#cards{margin:16px 0}.list{max-height:490px;overflow:auto}.line{padding:13px 0;border-bottom:1px solid #263650;white-space:pre-wrap}.line button{font-size:13px;margin:5px 7px 0 0;padding:7px 12px}.badge{display:inline-block;padding:6px 12px;background:#0e2a2a;border-radius:20px;color:#7afdc9}nav{margin:14px 0}nav button{padding:9px 12px}#login button,#tgform button{width:100%}a:hover{text-decoration:underline}#telegram{margin-top:22px}meter{display:block;width:min(100%,380px);accent-color:#38bdf8}#tgmsg{color:#ffce8d}#tgmsg:empty{display:none}details{margin:12px 0}summary{cursor:pointer}form{margin:0}#danger{color:#ffb4b4}@media(max-width:600px){header,main{padding:16px}section{padding:17px}.tiles{grid-template-columns:1fr 1fr}article{padding:14px}}
+</style></head>
+<body><header><b><i>◎</i> RADAR</b><a href="/">На сайт</a><button id="exit" hidden>Выйти</button></header><div id="msg" role="status"></div>
+<main>
+<section id="login" hidden><em>КОНСОЛЬ АДМИНИСТРАТОРА</em><h1 id="welcome">Вход в Radar</h1><p>Открой Environment основного сервиса в Render. Скопируй значение ADMIN_TOKEN. Токен вводится только здесь.</p>
+<form id="auth" autocomplete="off"><label>Токен администратора<input id="token" type="password" autocomplete="off" required></label><button class="accent">Войти</button></form></section>
+<div id="app" hidden>
+<nav id="menu"></nav>
+<div id="overview" hidden><h1>Состояние сети</h1><span id="api" class="badge"></span>
+<div class="tiles" id="cards"></div>
+<div class="row"><button data-a="search" class="accent">Найти источники</button><button data-a="check">Проверить рабочие</button><button data-a="all">Проверить все</button><button data-a="cancel">Остановить очередь</button></div><p id="progress"></p>
+<section><h2>Найденные конфигурации</h2><div id="proto"></div></section>
+<section><h2>Рабочие серверы</h2><div id="live" class="list"></div></section></div>
+<div id="feeds" hidden><h1>Источники</h1><section><h2>Добавить источник</h2>
+<form id="add" autocomplete="off"><label>Открытая HTTPS-подписка, channel:имя или bot:имя<input id="source" placeholder="https://…" required maxlength="380"></label>
+<label><input type="checkbox" id="index"> Это каталог. Разрешить импорт подписок из его папки</label>
+<div id="bot" hidden><label>Команда бесплатной выдачи<select id="command"><option>/start</option><option>/free</option><option>/trial</option><option>/get_free</option><option>/free_trial</option></select></label><label>Надпись на разрешённой кнопке<input id="button" placeholder="Например, Бесплатный тест" maxlength="90"></label><label><input id="activate" type="checkbox"> Разрешить боту однократный запрос и обработку бесплатной кнопки</label></div>
+<label><input id="approved" type="checkbox" required> Подтверждаю разрешение на автоматическое получение бесплатных конфигураций и раздачу всем пользователям Radar.</label><p>Не добавляй личные ссылки и токены. Для новых доменов укажи FEED_HOSTS на сервере. Без разрешения провайдера оставь источник в очереди.</p><button class="accent">Добавить</button></form></section>
+<section><h2>Подключённые источники</h2><div class="list" id="active"></div></section>
+<section><h2>Кандидаты на проверку</h2><button data-a="search">Искать ещё</button><div class="list" id="suggestions"></div></section></div>
+<div id="history" hidden><h1>Проверки</h1><section><h2>Отклонено за цикл</h2><div id="failed"></div></section><section><h2>История узлов</h2><div id="recent" class="list"></div></section><section><h2>Журнал событий</h2><div class="list" id="logs"></div></section></div>
+<div id="settings" hidden><h1>Автоматический поиск</h1><section><form id="edit"><label>Интервал сбора, с<input type="number" min="120" max="86400" id="discover" required></label><label>Интервал проверки, с<input type="number" min="120" max="86400" id="recheck" required></label><label><input id="autofind" type="checkbox"> Искать новые источники на GitHub, в каталогах и Telegram</label><button class="accent">Сохранить</button></form></section></div>
+<section id="telegram" hidden><em>TELEGRAM　/　АДМИНИСТРАТОР</em><h1>Подключение Telegram</h1><div id="tg" class="badge"></div><p id="store"></p><p id="tgmsg" role="status"></p>
+<form id="tgform" autocomplete="off">
+<div id="send"><p>Используй отдельный аккаунт. Получи свои реквизиты в <a href="https://my.telegram.org/apps" target="_blank" rel="noreferrer">my.telegram.org</a>. Вход даст серверу доступ к этому аккаунту. Проверь адрес страницы перед вводом.</p>
+<label>Номер телефона<input id="phone" type="tel" placeholder="+7…" autocomplete="off" maxlength="16"></label>
+<label>API ID<input id="aid" inputmode="numeric" maxlength="10" autocomplete="off"></label>
+<label>API Hash<input type="password" id="hash" autocomplete="off" maxlength="32"></label></div>
+<label id="codeBox" hidden>Код из Telegram<input type="password" id="code" inputmode="numeric" autocomplete="off" maxlength="9"></label>
+<label id="passBox" hidden>Пароль двухфакторной защиты<input id="password" type="password" autocomplete="off" maxlength="256"></label>
+<button class="accent" id="go">Получить код</button></form>
+<div class="row"><button id="cancel" hidden>Отменить вход</button><button id="verify">Проверить статус</button><button id="danger">Отозвать сессию</button></div>
+<p>Код и пароль не сохраняются. Зашифрованная сессия используется для поиска и чтения одобренных источников. Telegram не нужен на телевизоре.</p></section>
+</div></main>
 <script>
-const $=id=>document.getElementById(id);let key='',timer;
-async function load(action){
- try{const cfg={headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'}};
- if(action){let r=await fetch('/admin/action',{...cfg,method:'POST',body:JSON.stringify({action,authorized:$('approved').checked,activate:$('activate').checked,source:$('source').value,discover:+$('discover').value,recheck:+$('recheck').value})});if(!r.ok)throw Error('Проверь источник, разрешения и интервалы. HTTP '+r.status)}
- const r=await fetch('/admin/state',cfg);if(!r.ok)throw Error('Доступ отклонён. HTTP '+r.status);const d=await r.json();
- document.querySelector('main').hidden=false;$('login').hidden=true;$('msg').textContent=action?'Запрос принят':'';
- $('cards').replaceChildren();for(let [k,v] of Object.entries({'Найдено':d.api.found,'Проверено успешно':d.api.verified,'Ошибки цикла':Object.values(d.failed).reduce((a,b)=>a+b,0),'Средняя, Мбит/с':d.avgMbps??'—'})){let e=document.createElement('article');e.textContent=k;let b=document.createElement('b');b.textContent=v;e.append(b);$('cards').append(e)}
- $('tg').textContent='API · '+d.api.stage+'   /   Telegram · '+d.telegram;
- for(let k in d.intervals)if(!$(k).value)$(k).value=d.intervals[k];
- $('feeds').textContent=JSON.stringify(d.sources,null,2);$('results').textContent=JSON.stringify([d.failed,...d.checks],null,2);$('logs').textContent=d.events.map(([t,s])=>new Date(t*1000).toLocaleString()+'  '+s).join('\n');
- clearTimeout(timer);timer=setTimeout(()=>load(),15000)
- }catch(e){$('msg').textContent=e.message}
+'use strict'
+const $=id=>document.getElementById(id),menus={overview:'Обзор',feeds:'Источники',telegram:'Telegram',history:'История',settings:'Настройки'}
+let page=location.pathname.endsWith('/telegram')?'telegram':location.hash.slice(1),step='send',nonce='',timer,init=false
+const fmt=t=>t?new Date(t*1000).toLocaleString('ru'):'—'
+const label=(id,t)=>$(id).textContent=t
+const visible=(id,v)=>$(id).hidden=!v
+const btn=(text,cb)=>{const b=document.createElement('button');b.type='button';b.textContent=text;b.onclick=cb;return b}
+function list(id){const el=$(id);el.replaceChildren();return (t,buttons=[],speed)=>{const a=document.createElement('div');a.className='line';a.textContent=t;el.append(a);if(speed){let m=document.createElement('meter');m.min=0;m.max=Math.max(speed,50);m.value=speed;a.append(m)}if(buttons.length)a.append(document.createElement('br'),...buttons)}}
+function tab(name){page=Object.hasOwn(menus,name)?name:'overview';$('menu').replaceChildren();for(const [k,v] of Object.entries(menus)){visible(k,k===page);let b=btn(v,()=>{tab(k);history.replaceState(null,'',k==='telegram'?'/admin/telegram':'/admin#'+k)});if(k===page)b.className='on';$('menu').append(b)}}
+function login(){clearTimeout(timer);visible('app',false);visible('exit',false);visible('login',true);$('tgform').reset();nonce='';step='send';label('welcome',page==='telegram'?'Вход для Telegram':'Вход в Radar')}
+async function request(path,data,token){
+ const cfg={headers:{'X-Radar':'admin'}};if(token)cfg.headers.Authorization='Bearer '+token
+ if(data){cfg.method='POST';cfg.headers['Content-Type']='application/json';cfg.body=JSON.stringify(data)}
+ const r=await fetch('/admin/'+path,cfg)
+ if(r.status===401){login();throw Error(token?'Неверный токен администратора':'')}
+ if(!r.ok)throw Error(({400:'Проверь адрес, разрешение и настройки.',409:'Сначала подключи Telegram.',429:'Слишком много запросов. Подожди минуту.',503:'Хранилище временно недоступно.'})[r.status]||'Ошибка API '+r.status)
+ return r.json()
 }
-$('login').onsubmit=e=>{e.preventDefault();key=$('token').value;$('token').value='';load()};$('exit').onclick=()=>location.reload();document.querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>load(b.dataset.a))
-</script></html>
+function paint(d){
+ visible('app',true);visible('login',false);visible('exit',true)
+ label('api','API '+d.api.version+'   ·   '+({idle:'Ожидание',testing:'Проверка',sources:'Сбор',error:'Ошибка',startup:'Запуск'}[d.api.stage]||d.api.stage)+'   ·   '+fmt(d.api.last))
+ $('cards').replaceChildren()
+ for(const [name,n] of Object.entries({'Найдено':d.api.found,'Работают':d.api.verified,'Отклонено за цикл':Object.values(d.failed).reduce((a,b)=>a+b,0),'Средняя, Мбит/с':d.avgMbps??'—','Источники':d.api.sources})){let el=document.createElement('article');el.textContent=name;let b=document.createElement('b');b.textContent=n;el.append(b);$('cards').append(el)}
+ label('progress',d.progress.remaining?'В очереди '+d.progress.remaining+' из '+d.progress.total:'Нет активной полной проверки')
+ label('proto',Object.entries(d.protocols).map(([k,n])=>k.toUpperCase()+'  '+n).join('   ·   ')||'Пока пусто')
+ let add=list('live');if(!d.checks.length)add('Пока нет проверенных серверов')
+ for(const n of d.checks)add([n.country,n.protocol,n.mbps+' Мбит/с',n.latency+' мс','Стабильность '+Math.round(100*n.stability)+'%',n.dnsLoss==null?'UDP —':'Потери DNS '+Math.round(n.dnsLoss*100)+'%',fmt(n.checked)].join('   ·   '),[],n.mbps)
+ add=list('active');for(const [s,n] of Object.entries(d.sources))add(s+'\n'+[n.status||'ожидание',n.candidates??0,'Успех '+(n.quality==null?'—':n.quality+'%'),n.until>Date.now()/1000?'Пауза до '+fmt(n.until):''].join('  ·  '),[btn('Удалить',()=>remove(s))])
+ for(const s of d.indexes)add('Каталог  ·  '+s,[btn('Удалить',()=>remove(s))])
+ add=list('suggestions');for(const n of d.suggestions)add(n.from+'\n'+n.source,[btn('Рассмотреть',()=>{$('add').reset();$('source').value=n.source;bot();$('source').focus()}),btn('Скрыть',()=>remove(n.source))])
+ if(!d.suggestions.length)add('Нет новых кандидатов')
+ label('failed',Object.entries(d.failed).map(([k,n])=>k+' × '+n).join('  ·  ')||'Ошибок нет')
+ add=list('recent');for(const n of d.recent)add([fmt(n.checked),n.id,n.protocol,n.status,n.mbps==null?'':n.mbps+' Мбит/с'].join('  ·  '))
+ add=list('logs');for(const [t,msg] of d.events)add(fmt(t)+'   '+msg)
+ if(!init){for(const k in d.intervals)$(k).value=d.intervals[k];$('autofind').checked=d.autofind;init=true}
+ const tg=d.telegram
+ label('tg',({online:'Аккаунт подключён',saved:'Сессия сохранена',off:'Нет сессии',expired:'Вход истёк'})[tg.status]+'  ·  '+fmt(tg.checked))
+ label('store',tg.storage==='shared'?'Сессия зашифрована. После сброса бесплатного хранилища потребуется повторный вход.':'Локальное хранение. После перезапуска может потребоваться новый вход.')
+ const signed=['saved','online'].includes(tg.status)
+ visible('tgform',!signed);visible('verify',signed);visible('danger',signed)
+}
+async function refresh(){clearTimeout(timer);try{paint(await request('state'));timer=setTimeout(refresh,20000)}catch(e){label('msg',e.message)}}
+async function action(action,args={}){try{await request('action',{action,...args});label('msg','Запрос принят');await refresh()}catch(e){label('msg',e.message)}}
+function remove(source){if(confirm('Исключить источник из Radar?'))action('remove',{source})}
+function bot(){visible('bot',$('source').value.trim().startsWith('bot:'))}
+$('source').oninput=bot
+$('auth').onsubmit=async e=>{e.preventDefault();let t=$('token').value.trim();$('token').value='';try{await request('auth',{},t);label('msg','');await refresh()}catch(e){label('msg',e.message)}}
+$('exit').onclick=async()=>{await request('end',{});location.reload()}
+$('add').onsubmit=e=>{e.preventDefault();action($('index').checked?'index':'add',{source:$('source').value,authorized:$('approved').checked,activate:$('activate').checked,command:$('command').value,button:$('button').value});$('approved').checked=$('activate').checked=false}
+$('edit').onsubmit=e=>{e.preventDefault();action('settings',{discover:+$('discover').value,recheck:+$('recheck').value,autofind:$('autofind').checked})}
+for(let b of document.querySelectorAll('[data-a]'))b.onclick=()=>{if(b.dataset.a!=='all'||confirm('Полный проход может занять много часов и израсходовать трафик. Запустить?'))action(b.dataset.a)}
+function change(s){step=s;visible('send',s==='send');visible('passBox',s==='password');visible('codeBox',s==='code');visible('cancel',s!=='send');label('go',s==='send'?'Получить код':s==='code'?'Подтвердить код':'Войти с паролем')}
+async function connect(s){let payload={step:s,nonce}
+ if(s==='send')Object.assign(payload,{api:$('aid').value.trim(),phone:$('phone').value.trim(),hash:$('hash').value.trim()})
+ if(s==='code'||s==='password')payload[s]=$(s).value
+ $('tgform').reset();$('go').disabled=true;label('tgmsg','Связь с Telegram…')
+ try{const d=await request('telegram',payload)
+ if(d.error){label('tgmsg',({fields:'Проверь номер, API ID и API Hash.',code:'Неверный код.',password:'Неверный пароль.',expired:'Запрос истёк. Начни вход заново.',rate:'Повтори через '+(d.wait||60)+' с.',connection:'Telegram не ответил или отклонил запрос.',storage:'Не удалось сохранить сессию.'})[d.error]||'Проверь статус входа.');if(['expired','rate','storage'].includes(d.error))change('send');return}
+ nonce=d.nonce||'';change(d.step||'send');label('tgmsg',d.step==='code'?'Введи код в течение пяти минут.':d.step==='password'?'Telegram запросил пароль 2FA.':'');await refresh()
+ }catch(e){label('tgmsg',e.message)}finally{$('go').disabled=false}}
+$('tgform').onsubmit=e=>{e.preventDefault();connect(step)}
+$('verify').onclick=()=>connect('verify');$('cancel').onclick=()=>connect('cancel');$('danger').onclick=()=>{if(confirm('Завершить эту сессию Telegram?'))connect('logout')}
+tab(page);login();refresh()
+</script></body></html>

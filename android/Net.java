@@ -9,7 +9,8 @@ import javax.net.ssl.*;
 import org.json.*;
 
 final class Net {
-  static final String PRIMARY = "https://radar-vpn-hub.onrender.com", ALT = "";
+  static final String PRIMARY = "https://radar-vpn-hub.onrender.com",
+      ALT = "https://radar-vpn-reserve.onrender.com";
   static final String TRACE = "https://www.cloudflare.com/cdn-cgi/trace",
       YT = "https://www.youtube.com/generate_204";
   static final String[] modes = {"Авто", "Скорость", "Мин. пинг", "YouTube 4K", "Стабильность"};
@@ -62,26 +63,35 @@ final class Net {
 
   static List<JSONObject> fetch(Context ctx) throws Exception {
     SharedPreferences p = ctx.getSharedPreferences("radar", 0);
-    String data = null;
+    Failure error = null;
+    boolean answered = false;
     for (String url : new String[] {PRIMARY, ALT, PRIMARY}) {
-      if (url.isEmpty()) continue;
+      if (Thread.interrupted()) throw new InterruptedException();
       try {
-        data = read(url + "/v1/servers", 1000000);
-        new JSONObject(data).getJSONArray("servers");
-        break;
-      } catch (Exception ignored) {
-        data = null;
+        String data = read(url + "/v1/servers", 1000000);
+        List<JSONObject> list = decode(data, url);
+        p.edit().putString("cache", data).putString("origin", url).apply();
+        return list;
+      } catch (Failure e) {
+        answered = true;
+        if (error == null || e.getMessage().startsWith("Идёт")) error = e;
+      } catch (IOException e) {
       }
     }
-    if (data == null) {
-      data = p.getString("cache", null);
-      if (data == null) throw new Failure("API недоступен. Повтори через минуту");
-    } else p.edit().putString("cache", data).apply();
+    if (!answered) {
+      String data = p.getString("cache", null);
+      if (data != null) return decode(data, p.getString("origin", PRIMARY));
+      throw new Failure("Недоступны оба API · проверь сеть");
+    }
+    throw error;
+  }
+
+  static List<JSONObject> decode(String data, String origin) throws Exception {
     JSONObject r = new JSONObject(data);
     JSONArray a = r.getJSONArray("servers");
     List<JSONObject> list = new ArrayList<>();
     for (int i = 0; i < a.length(); i++)
-      if (valid(a.getJSONObject(i))) list.add(a.getJSONObject(i));
+      if (valid(a.getJSONObject(i))) list.add(a.getJSONObject(i).put("origin", origin));
     if (list.isEmpty()) {
       if (a.length() > 0) throw new Failure("Срок подписки или проверки истёк");
       if (r.optString("stage").equals("sources") || r.optString("stage").equals("testing"))
@@ -111,6 +121,72 @@ final class Net {
         + 14 * h
         + 3 * lifetime
         + (mode == 3 && speed >= 25 ? 100 : 0);
+  }
+
+  static JSONObject route(JSONObject x) throws Exception {
+    JSONObject n = x.getJSONObject("node");
+    if (!n.getString("proto").equals("wireguard")) return outbound(n);
+    if (!x.has("lease") || x.optLong("expires") <= now() + 10) {
+      String api = x.getString("origin"), id = x.getString("id");
+      if ((!PRIMARY.equals(api) && !ALT.equals(api)) || !id.matches("[a-f0-9]{32}"))
+        throw new IOException();
+      com.wireguard.crypto.KeyPair pair = new com.wireguard.crypto.KeyPair();
+      HttpsURLConnection c = (HttpsURLConnection) new URL(api + "/v1/lease/" + id).openConnection();
+      c.setInstanceFollowRedirects(false);
+      c.setConnectTimeout(7000);
+      c.setReadTimeout(12000);
+      c.setRequestMethod("POST");
+      c.setDoOutput(true);
+      c.setRequestProperty("Content-Type", "application/json");
+      try {
+        byte[] body =
+            new JSONObject()
+                .put("publicKey", pair.getPublicKey().toBase64())
+                .toString()
+                .getBytes("UTF-8");
+        c.setFixedLengthStreamingMode(body.length);
+        try (OutputStream out = c.getOutputStream()) {
+          out.write(body);
+        }
+        try (InputStream in = c.getInputStream()) {
+          ByteArrayOutputStream buf = new ByteArrayOutputStream();
+          int ch;
+          while ((ch = in.read()) != -1) {
+            if (buf.size() >= 1024) throw new IOException();
+            buf.write(ch);
+          }
+          JSONObject lease = new JSONObject(buf.toString("UTF-8"));
+          String host = n.getString("host");
+          if (!host.matches("[0-9.]{7,15}")
+              || InetAddress.getByName(host).isSiteLocalAddress()
+              || InetAddress.getByName(host).isLoopbackAddress()
+              || InetAddress.getByName(host).isLinkLocalAddress()
+              || lease.getLong("expires") <= now()) throw new IOException();
+          JSONObject peer =
+              new JSONObject()
+                  .put("publicKey", n.getString("publicKey"))
+                  .put("endpoint", host + ":" + n.getInt("port"))
+                  .put("allowedIPs", new JSONArray().put("0.0.0.0/0"));
+          JSONObject cfg =
+              new JSONObject()
+                  .put("address", new JSONArray().put(lease.getString("address")))
+                  .put("secretKey", pair.getPrivateKey().toBase64())
+                  .put("peers", new JSONArray().put(peer))
+                  .put("mtu", 1280)
+                  .put("noKernelTun", true);
+          x.put("expires", lease.getLong("expires"))
+              .put(
+                  "lease",
+                  new JSONObject()
+                      .put("protocol", "wireguard")
+                      .put("tag", "proxy")
+                      .put("settings", cfg));
+        }
+      } finally {
+        c.disconnect();
+      }
+    }
+    return x.getJSONObject("lease");
   }
 
   static JSONObject outbound(JSONObject n) throws Exception {

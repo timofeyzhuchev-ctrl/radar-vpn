@@ -9,12 +9,16 @@ cd build
 curl --retry 3 -fLsS https://github.com/2dust/AndroidLibXrayLite/releases/download/v26.12.22/libv2ray.aar -o core.aar
 echo '6dd2e2a0d7a07713790b96109020667594db920153c5a0e924a7dbfa166330e0  core.aar' | sha256sum -c -
 unzip -qo core.aar classes.jar 'jni/*/*'
+curl -fsSL --retry 3 https://repo.maven.apache.org/maven2/com/wireguard/android/tunnel/1.0.20230706/tunnel-1.0.20230706.aar -o wg.aar
+echo 'df8f5358d3a350d707b5614a493fc3e4dbd0e60a8aae9d9a0cd3fe10d94a2f64  wg.aar' | sha256sum -c -
+unzip -p wg.aar classes.jar > wg.jar
+unzip -qo wg.jar 'com/wireguard/crypto/*.class'
 mkdir -p lib
 cp -R jni/* lib/
 "$tools/aapt2" compile --dir ../android/res -o res.zip
 "$tools/aapt2" link -o app.apk -I "$android" --manifest ../android/AndroidManifest.xml res.zip
-javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$android" -cp "classes.jar:$tools/core-lambda-stubs.jar" -d classes ../android/*.java
-"$tools/d8" --min-api 24 --lib "$android" --output dex classes.jar classes/net/radarvpn/tv/*.class
+javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$android" -cp "classes.jar:wg.jar:$tools/core-lambda-stubs.jar" -d classes ../android/*.java
+"$tools/d8" --min-api 24 --lib "$android" --output dex classes.jar com/wireguard/crypto/*.class classes/net/radarvpn/tv/*.class
 zip -qr app.apk lib
 zip -qj app.apk dex/classes.dex
 "$tools/zipalign" -f 4 app.apk aligned.apk

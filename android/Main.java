@@ -24,6 +24,19 @@ public class Main extends Activity {
   TextView status, stats;
   Button action;
   Radar radar;
+  Trace graph;
+  Thread scanner;
+
+  void cancelScan() {
+    if (scanner != null) scanner.interrupt();
+    scanner = null;
+  }
+
+  protected void onDestroy() {
+    cancelScan();
+    super.onDestroy();
+  }
+
   String target;
   Handler h = new Handler(Looper.getMainLooper());
 
@@ -92,6 +105,8 @@ public class Main extends Activity {
     body.setPadding(d(tv ? 32 : 12), d(24), d(tv ? 32 : 12), d(24));
     scroll.addView(body);
     setContentView(scroll);
+    scroll.setAlpha(.2f);
+    scroll.animate().alpha(1).setDuration(190).start();
     return body;
   }
 
@@ -107,9 +122,13 @@ public class Main extends Activity {
   }
 
   void home() {
+    cancelScan();
     servers = false;
     LinearLayout page = page(), layout = group(tv), left = group(false), right = group(false);
-    page.addView(label("R A D A R    /    V P N", tv ? 21 : 17, WHITE));
+    TextView logo = label("◉    R A D A R     /     V P N", tv ? 21 : 17, WHITE);
+    logo.setTypeface(Typeface.DEFAULT_BOLD);
+    page.addView(logo);
+    page.addView(label("Найдёт. Проверит. Подключит.", tv ? 15 : 13, MUTED));
     if (tv) {
       layout.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
       layout.addView(right, new LinearLayout.LayoutParams(0, -2, 1));
@@ -119,7 +138,7 @@ public class Main extends Activity {
     }
     page.addView(layout, -1, -2);
     radar = new Radar();
-    int side = Math.min(d(tv ? 316 : 310), getResources().getDisplayMetrics().widthPixels - d(38));
+    int side = Math.min(d(tv ? 306 : 278), getResources().getDisplayMetrics().widthPixels - d(38));
     left.addView(radar, side, side);
     status = label("", tv ? 21 : 18, ICE);
     add(left, status);
@@ -127,6 +146,11 @@ public class Main extends Activity {
     stats.setMinHeight(d(62));
     stats.setBackground(card(0xb7111827, 0x4438bdf8, 22));
     add(right, stats);
+    graph = new Trace();
+    LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(-1, d(tv ? 100 : 94));
+    glp.setMargins(d(10), d(4), d(10), d(6));
+    right.addView(graph, glp);
+    graph.setVisibility(View.GONE);
     String[] modes = Net.modes;
     action =
         key(
@@ -162,6 +186,28 @@ public class Main extends Activity {
   }
 
   void catalog() {
+    if (Tunnel.busy) {
+      Toast.makeText(this, "Для проверки списка сначала отключи VPN", Toast.LENGTH_SHORT).show();
+      return;
+    }
+    if (!p.getBoolean("consent5", false)) {
+      new AlertDialog.Builder(this)
+          .setTitle("Проверка публичных VPN")
+          .setMessage(
+              "Проверка передаст тестовый трафик через публичные узлы. Их владельцы видят адреса"
+                  + " сайтов. Не используй VPN для чувствительных данных. При переключении доступ в"
+                  + " сеть может быть прямым.")
+          .setNegativeButton("Отмена", null)
+          .setPositiveButton(
+              "Продолжить",
+              (dlg, i) -> {
+                p.edit().putBoolean("consent5", true).apply();
+                catalog();
+              })
+          .show();
+      return;
+    }
+    cancelScan();
     servers = true;
     LinearLayout body = page();
     Button back = key("←   Главный экран", v -> home());
@@ -184,10 +230,17 @@ public class Main extends Activity {
                     .show()));
     TextView info = label("Обновление…", 15, MUTED);
     body.addView(info);
-    new Thread(
+    scanner =
+        new Thread(
             () -> {
               try {
-                List<JSONObject> all = Net.fetch(this);
+                List<JSONObject> available = Net.fetch(this);
+                runOnUiThread(() -> info.setText("Проверка в твоей сети · " + available.size()));
+                go.Seq.setContext(getApplicationContext());
+                libv2ray.Libv2ray.initCoreEnv(getFilesDir().getAbsolutePath(), "");
+                String direct = Net.ip(Net.read(Net.TRACE, 16384));
+                List<JSONObject> all =
+                    Device.rank(this, available, direct, mode, new HashSet<>(), 12, false);
                 all.sort(
                     (a, b) ->
                         sort == 2
@@ -198,12 +251,17 @@ public class Main extends Activity {
                 runOnUiThread(
                     () -> {
                       if (!servers || !body.isAttachedToWindow()) return;
-                      info.setText("Замеры с API  ·  Повторная проверка при подключении");
+                      info.setText(
+                          all.isEmpty()
+                              ? (mode == 3
+                                  ? "Нет узлов с устойчивыми 30 Мбит/с"
+                                  : "В этой сети проверку не прошёл ни один узел")
+                              : "Проверено на устройстве  ·  " + all.size());
                       for (JSONObject x : all) {
                         long exp = x.optLong("expires");
                         String time =
                             DateFormat.getTimeInstance()
-                                .format(new Date(x.optLong("checked") * 1000));
+                                .format(new Date(x.optLong("tested") * 1000));
                         Button select =
                             key(
                                 String.format(
@@ -257,8 +315,8 @@ public class Main extends Activity {
                                 ? e.getMessage()
                                 : "Не удалось получить список"));
               }
-            })
-        .start();
+            });
+    scanner.start();
   }
 
   public void onBackPressed() {
@@ -336,6 +394,10 @@ public class Main extends Activity {
     } else
       text = Tunnel.details.isEmpty() ? "Без регистрации  ·  Telegram не нужен" : Tunnel.details;
     if (!text.contentEquals(stats.getText())) stats.setText(text);
+    if (graph != null) {
+      graph.setVisibility(Device.series().isEmpty() ? View.GONE : View.VISIBLE);
+      graph.invalidate();
+    }
     radar.invalidate();
   }
 
@@ -355,6 +417,88 @@ public class Main extends Activity {
   public void onPause() {
     h.removeCallbacks(tick);
     super.onPause();
+  }
+
+  class Trace extends View {
+    Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
+    int selected = -1;
+
+    Trace() {
+      super(Main.this);
+      setFocusable(true);
+      setContentDescription("Замеры загрузки. Кнопки влево и вправо для выбора замера.");
+      setBackground(card(0xc0111827, 0x4847799d, 22));
+      setOnFocusChangeListener((v, f) -> setBackground(card(0xd0111827, f ? ICE : 0x4847799d, 22)));
+    }
+
+    public boolean onTouchEvent(MotionEvent e) {
+      int n = Device.series().size();
+      if (n == 0) return false;
+      selected =
+          Math.max(
+              0,
+              Math.min(
+                  n - 1,
+                  Math.round((e.getX() - d(16)) * (n - 1) / Math.max(1, getWidth() - d(32)))));
+      invalidate();
+      return true;
+    }
+
+    public boolean onKeyDown(int key, KeyEvent event) {
+      int n = Device.series().size();
+      int index = selected < 0 ? n - 1 : selected;
+      if (key == KeyEvent.KEYCODE_DPAD_LEFT && index > 0) {
+        selected = index - 1;
+        invalidate();
+        return true;
+      }
+      if (key == KeyEvent.KEYCODE_DPAD_RIGHT && index < n - 1) {
+        selected = index + 1;
+        invalidate();
+        return true;
+      }
+      return super.onKeyDown(key, event);
+    }
+
+    protected void onDraw(Canvas canvas) {
+      List<Double> values = Device.series();
+      int n = values.size();
+      if (n == 0) return;
+      int chosen = selected < 0 ? n - 1 : Math.min(selected, n - 1);
+      float max = Collections.max(values).floatValue(),
+          w = getWidth() - d(36),
+          bottom = getHeight() - d(15);
+      ink.setTextSize(d(tv ? 15 : 13));
+      ink.setColor(MUTED);
+      canvas.drawText("Загрузка   /   " + (chosen + 1) + " из " + n, d(17), d(24), ink);
+      ink.setTextAlign(Paint.Align.RIGHT);
+      ink.setColor(Tunnel.active ? GREEN : ICE);
+      canvas.drawText(
+          String.format(Locale.US, "%.2f Мбит/с", values.get(chosen)),
+          getWidth() - d(17),
+          d(24),
+          ink);
+      ink.setTextAlign(Paint.Align.LEFT);
+      float px = 0, py = 0;
+      for (int i = 0; i < n; i++) {
+        float x = d(18) + w * i / Math.max(1, n - 1),
+            y = bottom - values.get(i).floatValue() / max * (bottom - d(40));
+        ink.setColor(0x33417bb4);
+        ink.setStrokeWidth(d(1));
+        canvas.drawLine(x, y, x, bottom, ink);
+        ink.setColor(Tunnel.active ? GREEN : ICE);
+        ink.setStrokeWidth(d(2));
+        if (i > 0) canvas.drawLine(px, py, x, y, ink);
+        if (i == chosen) {
+          ink.setColor(0x668b5cf6);
+          canvas.drawCircle(x, y, d(9), ink);
+          ink.setColor(WHITE);
+        }
+        canvas.drawCircle(x, y, d(i == chosen ? 4 : 2), ink);
+        px = x;
+        py = y;
+      }
+    }
   }
 
   class Radar extends View {
@@ -378,7 +522,9 @@ public class Main extends Activity {
               0,
               0,
               r,
-              new int[] {0xff162849, 0x66244f85, 0x00080b12},
+              Tunnel.active
+                  ? new int[] {0xff138968, 0x9532f5a0, 0x00080b12}
+                  : new int[] {0xff162849, 0x66244f85, 0x00080b12},
               null,
               Shader.TileMode.CLAMP));
       c.drawCircle(0, 0, r, paint);
@@ -388,6 +534,26 @@ public class Main extends Activity {
       paint.setColor(0x334995ce);
       for (int i = 1; i < 5; i++) c.drawCircle(0, 0, r * (.48f + i * .115f), paint);
       if (Tunnel.busy && !Tunnel.active) {
+        String stage = Tunnel.state;
+        int progress =
+            stage.startsWith("Подключение")
+                ? 6
+                : stage.contains("скорост")
+                    ? 5
+                    : stage.contains("YouTube")
+                        ? 4
+                        : stage.contains("DNS")
+                            ? 3
+                            : stage.contains("IP") ? 2 : stage.contains("Проверка") ? 1 : 0;
+        paint.setColor(ICE);
+        paint.setStrokeWidth(d(3));
+        for (int i = 0; i < progress; i++)
+          c.drawArc(
+              new RectF(-.965f * r, -.965f * r, .965f * r, .965f * r),
+              -90 + i * 60,
+              55,
+              false,
+              paint);
         c.save();
         c.rotate(t * 125);
         paint.setStyle(Paint.Style.FILL);

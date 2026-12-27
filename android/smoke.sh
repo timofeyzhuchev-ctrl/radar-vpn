@@ -6,6 +6,7 @@ adb shell settings put system user_rotation 1
 adb shell am start -W -n net.radarvpn.tv/.Main
 sleep 3
 adb shell pidof net.radarvpn.tv
+adb exec-out screencap -p > build/radar-landscape.png
 adb shell input keyevent KEYCODE_DPAD_RIGHT
 adb shell input keyevent KEYCODE_DPAD_LEFT
 adb shell input keyevent KEYCODE_DPAD_CENTER
