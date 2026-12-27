@@ -30,6 +30,7 @@ history = {}
 last = 0
 cursor = 0
 telegram_stats = {}
+retry_at = {}
 lock = asyncio.Lock()
 
 
@@ -202,6 +203,8 @@ async def search(sources, log, force=False):
                 await asyncio.gather(*(review(pair) for pair in repos[:5]))
 
             async def forge(kind):
+                if retry_at.get(kind, 0) > time.time():
+                    return
                 gitlab = kind == "gitlab.com"
                 try:
                     term = ("free vpn", "free vless", "free clash", "free xray")[
@@ -274,12 +277,28 @@ async def search(sources, log, force=False):
                         + str(reviewed)
                     )
                 except Exception as exc:
-                    log(("gitlab" if gitlab else "codeberg") + " " + type(exc).__name__)
+                    if (
+                        isinstance(exc, httpx.HTTPStatusError)
+                        and exc.response.status_code == 429
+                    ):
+                        wait = exc.response.headers.get("retry-after", "")
+                        retry_at[kind] = time.time() + max(
+                            3600, int(wait) if wait.isdecimal() and len(wait) < 9 else 0
+                        )
+                        log(("gitlab" if gitlab else "codeberg") + " rate_limit")
+                    else:
+                        log(
+                            ("gitlab" if gitlab else "codeberg")
+                            + " "
+                            + type(exc).__name__
+                        )
 
             async def telegram():
                 if not secure.session or trials.state.get("phase") in (
                     "checking",
                     "held",
+                    "paused",
+                    "expired",
                 ):
                     return
                 try:

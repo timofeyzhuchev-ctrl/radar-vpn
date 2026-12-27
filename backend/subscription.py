@@ -10,7 +10,7 @@ from .protocols import identity
 
 def quota(text):
     d = {
-        k: int(v)
+        k.lower(): int(v)
         for k, v in re.findall(
             r"\b(expire|total|upload|download|remaining)=(\d{1,16})\b", text, re.I
         )
@@ -142,11 +142,14 @@ async def cycle(sources, allowed, log, persist):
     s = trials.state
     if s.get("generation") != gen:
         return
-    if s.get("source") not in sources:
+    if s.get("source") not in sources or not rules.get(s.get("source"), {}).get("auto"):
         await trials.finish(gen, phase="paused", nodes=[], reports=[])
         return
     if s["phase"] == "checking" and not s.get("nodes"):
         # Resume only by reading the known bot. Never send another command after an uncertain result.
+        if not s.get("enabled"):
+            await trials.finish(gen, phase="paused")
+            return
         data = await acquire(s["source"], False, allowed)
         await trials.finish(gen, **data)
     elif s.get("link"):

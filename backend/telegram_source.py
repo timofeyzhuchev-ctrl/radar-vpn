@@ -36,6 +36,8 @@ async def messages(src, activate=False):
                 if not getattr(target, "bot", False):
                     raise ValueError("telegram_bot")
                 config = rules.get(src, {})
+                if not config.get("auto"):
+                    return ""
                 if config.get("provider"):
                     if (
                         target.id != config["provider"]
@@ -63,6 +65,12 @@ async def messages(src, activate=False):
                     if not await trials.reserve(src, target.id):
                         return ""
                     await secure.save("claimed:" + str(target.id), int(time.time()))
+                    if (
+                        not trials.state.get("enabled")
+                        or rules.get(src) != config
+                        or trials.state.get("source") != src
+                    ):
+                        return ""
                     await tg.send_message(target, command)
                     await asyncio.sleep(3)
                     for m in await tg.get_messages(target, limit=2):
@@ -102,9 +110,17 @@ async def messages(src, activate=False):
                                         and not b.button.type.requires_password
                                     )
                                 ):
+                                    if (
+                                        not trials.state.get("enabled")
+                                        or rules.get(src) != config
+                                        or trials.state.get("source") != src
+                                    ):
+                                        return ""
                                     await b.click()
                                     await asyncio.sleep(3)
                                     return await collect(tg, target)
+                if not pinned and trials.state.get("source") != src:
+                    return ""
             elif not isinstance(target, types.Channel) or not target.broadcast:
                 raise ValueError("channel")
             return await collect(tg, target)

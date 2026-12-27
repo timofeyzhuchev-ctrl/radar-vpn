@@ -76,3 +76,46 @@ sleep 1
 adb shell input keyevent KEYCODE_DPAD_CENTER
 sleep 2
 adb exec-out screencap -p > screen-resume.png
+
+# Exercise the country picker before any VPN consent or account action.
+python - <<'CHECK'
+import time,subprocess,xml.etree.ElementTree as ET
+def shell(*cmd):
+    return subprocess.check_output(["adb","shell",*cmd],text=True,timeout=20)
+def elements():
+    shell("uiautomator","dump","/sdcard/countries.xml")
+    return list(ET.fromstring(shell("cat","/sdcard/countries.xml")).iter("node"))
+def press(key):
+    shell("input","keyevent","KEYCODE_"+key)
+    time.sleep(.6)
+if any(n.get("text","").casefold()=="отмена" for n in elements()):
+    press("BACK")
+for i in range(8):
+    nodes=elements()
+    focus=next((n for n in nodes if n.get("focused")=="true"),None)
+    if focus is not None and focus.get("text","").startswith("Страна"):
+        press("DPAD_CENTER")
+        break
+    press("DPAD_UP" if focus is not None and focus.get("class")=="android.widget.Button" else "DPAD_RIGHT")
+else:
+    raise RuntimeError("Country control not reachable by remote")
+for _ in range(18):
+    names=[n.get("text","") for n in elements()]
+    if "Автоматически" in names:break
+    if any("Страны недоступны" in name for name in names):
+        print("Country list unavailable; automatic option remains accessible")
+        assert "авто" in [n.casefold() for n in names]
+        break
+    time.sleep(1)
+else:
+    raise RuntimeError("Country picker stalled")
+with open("screen-countries.png","wb") as f:
+    subprocess.run(["adb","exec-out","screencap","-p"],stdout=f,check=True)
+if "Автоматически" in names and any("Мбит/с" in s for s in names):
+    press("DPAD_DOWN")
+    press("DPAD_CENTER")
+    if any(n.get("text","").startswith("Страна") and "Авто" not in n.get("text","") for n in elements()):
+        print("country_selected")
+    else:
+        raise RuntimeError("Country selection not persisted")
+CHECK

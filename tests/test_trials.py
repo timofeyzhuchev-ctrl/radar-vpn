@@ -161,6 +161,53 @@ class Trials(unittest.IsolatedAsyncioTestCase):
             await self.request("renew", 0)
         self.assertEqual((await self.request("renew", 1))["generation"], 2)
 
+    async def test_trial_button_filters(self):
+        from types import SimpleNamespace as Item
+        from unittest.mock import AsyncMock
+        from backend import telegram_source as tg, app
+
+        testbot = AsyncMock()
+        testbot.get_entity.return_value = Item(id=4321, bot=True)
+
+        def button(kind, label="Free trial"):
+            return Item(text=label, button=Item(type=kind), click=AsyncMock())
+
+        pay = button(tg.types.InlineButtonTypeBuy())
+        web = button(tg.types.InlineButtonTypeUrl(url="https://unit.invalid"))
+        offer = button(tg.types.ButtonTypeDefault())
+        captcha = button(tg.types.ButtonTypeDefault())
+        msg = Item(
+            out=False,
+            raw_text="Welcome",
+            file=None,
+            media=None,
+            buttons=[[pay, web, offer]],
+            entities=[],
+        )
+        blocked = Item(
+            out=False,
+            raw_text="Payment required",
+            file=None,
+            media=None,
+            buttons=[[captcha]],
+            entities=[],
+        )
+        testbot.get_messages.side_effect = [[], [blocked, msg], []]
+        with patch.object(tg, "client", return_value=testbot), patch.object(
+            secure, "db", app.DB
+        ), patch.object(secure, "current", "online"), patch.object(
+            secure, "checked", 0
+        ), patch.dict(
+            tg.rules, {"bot:alpha": dict(auto=True, command="/start")}
+        ), patch.object(
+            tg.asyncio, "sleep", AsyncMock()
+        ):
+            await self.request()
+            await tg.messages("bot:alpha", True)
+            offer.click.assert_awaited_once()
+            for other in (pay, web, captcha):
+                other.click.assert_not_awaited()
+
     async def test_bot_simulation(self):
         from types import SimpleNamespace
         from unittest.mock import AsyncMock
@@ -236,3 +283,35 @@ class Attachments(unittest.TestCase):
         self.assertEqual(extract(f.getvalue(), "image/png"), payload)
         self.assertEqual(extract(b"test", "text/plain"), "test")
         self.assertEqual(extract(b"x" * 1048577, "text/plain"), "")
+
+
+class Distribution(unittest.TestCase):
+    def test_private_subscription_link(self):
+        from backend import app
+
+        with patch.dict(
+            os.environ,
+            PRIVATE_FEED_PREFIXES="https://raw.githubusercontent.com/unit/sub/",
+        ):
+            url = "https://raw.githubusercontent.com/unit/sub/open?token=unit"
+            self.assertEqual(app.trial_links(url), [url])
+            self.assertFalse(app.subscription_links(url))
+            self.assertFalse(app.trial_links(url.replace("open", "../private")))
+            self.assertFalse(app.trial_links(url.replace("com/", "com.invalid/")))
+
+    def test_approved_release(self):
+        from backend import app
+
+        url = app.release_base + "v6.1.20/RadarVPN.apk"
+        release = dict(
+            tag_name="v6.1.20",
+            assets=[dict(state="uploaded", browser_download_url=url)],
+        )
+        self.assertEqual(app.newest([release], app.release_url), url)
+        self.assertEqual(
+            app.newest([dict(release, draft=True)], app.release_url), app.release_url
+        )
+        release["assets"][0][
+            "browser_download_url"
+        ] = "https://unit.invalid/RadarVPN.apk"
+        self.assertEqual(app.newest([release], app.release_url), app.release_url)

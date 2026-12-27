@@ -437,7 +437,7 @@ async def life(_):
                 )
     t = asyncio.create_task(run())
     private = asyncio.create_task(
-        subscription.worker(sources, subscription_links, log, persist)
+        subscription.worker(sources, trial_links, log, persist)
     )
     try:
         yield
@@ -540,12 +540,62 @@ async def index():
 
 
 REPO = "timofeyzhuchev-ctrl/radar-vpn"
-release_url = f"https://github.com/{REPO}/releases/download/v6.1.9/RadarVPN.apk"
+release_base = f"https://github.com/{REPO}/releases/download/"
+release_url = release_base + "v6.1.9/RadarVPN.apk"
+release_lock = asyncio.Lock()
+release_until = 0
+
+
+def newest(releases, previous):
+    versions = [tuple(map(int, previous.split("/")[-2][1:].split(".")))]
+    for rel in releases:
+        tag = rel.get("tag_name", "")
+        if rel.get("draft") or not re.fullmatch(r"v6\.\d{1,6}\.\d{1,8}", tag):
+            continue
+        url = release_base + tag + "/RadarVPN.apk"
+        if any(
+            a.get("state") == "uploaded" and a.get("browser_download_url") == url
+            for a in rel.get("assets", [])
+        ):
+            versions.append(tuple(map(int, tag[1:].split("."))))
+    return release_base + "v" + ".".join(map(str, max(versions))) + "/RadarVPN.apk"
 
 
 @app.get("/download")
 async def download():
+    global release_url, release_until
+    async with release_lock:
+        if clock() >= release_until:
+            try:
+                async with httpx.AsyncClient(timeout=4) as c:
+                    r = await c.get(f"https://api.github.com/repos/{REPO}/releases")
+                    r.raise_for_status()
+                    release_url = newest(r.json(), release_url)
+            except Exception as exc:
+                log("release " + type(exc).__name__)
+            release_until = clock() + 300
     return RedirectResponse(release_url)
+
+
+def trial_links(text):
+    # Private feeds use a separate administrator allowlist. Tokens never enter a source or log.
+    allowed = []
+    for p in os.environ.get("PRIVATE_FEED_PREFIXES", "").split(","):
+        if p.endswith("/") and len(urlsplit(p).path) > 1 and valid(p) and ".." not in p:
+            allowed.append(p)
+    links = subscription_links(text)
+    for link in re.findall(r'https://[^<>"\s]+', text):
+        if not link.startswith(tuple(allowed)) or len(link) > 1024:
+            continue
+        u = urlsplit(link)
+        if (
+            re.fullmatch(r"/[a-zA-Z0-9_.~/-]+", u.path)
+            and ".." not in u.path
+            and not u.fragment
+            and re.fullmatch(r"[a-zA-Z0-9_.~%=&+-]*", u.query)
+        ):
+            links.append(link)
+    return links[:3]
 
 
 @app.get("/favicon.png")
