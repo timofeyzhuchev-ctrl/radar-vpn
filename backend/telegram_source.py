@@ -79,52 +79,29 @@ async def messages(src, activate=False, diagnosis=None):
                         return ""
                     await tg.send_message(target, command)
                     await asyncio.sleep(3)
-                    for m in await tg.get_messages(target, limit=2):
-                        if m.out or re.search(
-                            r"подпиш|приглас|покуп|renew|subscribe|join|оплат|купить|captcha|капч|авториз|подтверд|checkout|payment|invoice|карта|card|тариф|[₽$€]",
-                            m.raw_text or "",
-                            re.I,
-                        ):
-                            continue
-                        # A direct trial command or a delivered config already completes the request.
+                    if command == "/start":
+                        for m in await tg.get_messages(target, limit=2):
+                            if await accept_menu(m, src, config):
+                                break
+                elif (
+                    activate
+                    and pinned == target.id
+                    and config.get("command") == "/start"
+                    and trials.state.get("menu_recovery")
+                    and trials.state.get("source") == src
+                ):
+                    history = await tg.get_messages(target, limit=3)
+                    if len(history) == 2:
+                        answer, request = history
                         if (
-                            command != "/start"
-                            or "://" in (m.raw_text or "")
-                            or m.media
+                            request.out
+                            and request.raw_text == "/start"
+                            and not answer.out
+                            and not answer.edit_date
+                            and request.date.timestamp() >= trials.state["since"] - 5
+                            and request.id < answer.id
                         ):
-                            continue
-                        for row in m.buttons or []:
-                            for b in row:
-                                if (
-                                    re.fullmatch(
-                                        r"(?:бесплатная пробная подписка|попробовать бесплатно|пробный доступ|получить бесплатный доступ|бесплатный пробный период|free trial|получить пробный период|взять пробную подписку|пробный период|бесплатный тест|get free trial)",
-                                        re.sub(r"^[^\w]+|[^\w]+$", "", b.text.lower()),
-                                    )
-                                    and (
-                                        not config.get("button")
-                                        or b.text.strip().casefold()
-                                        == config["button"].strip().casefold()
-                                    )
-                                    and (
-                                        isinstance(
-                                            b.button.type, types.ButtonTypeDefault
-                                        )
-                                        or isinstance(
-                                            b.button.type,
-                                            types.InlineButtonTypeCallback,
-                                        )
-                                        and not b.button.type.requires_password
-                                    )
-                                ):
-                                    if (
-                                        not trials.state.get("enabled")
-                                        or rules.get(src) != config
-                                        or trials.state.get("source") != src
-                                    ):
-                                        return ""
-                                    await b.click()
-                                    await asyncio.sleep(3)
-                                    return await collect(tg, target, diagnosis)
+                            await accept_menu(answer, src, config, recover=True)
                 if not pinned and trials.state.get("source") != src:
                     return ""
             elif not isinstance(target, types.Channel) or not target.broadcast:
@@ -269,8 +246,108 @@ def delivery_type(m):
         return "payment"
     if re.search("https://", text, re.I):
         return "link"
-    if getattr(m, "file", None):
+    if getattr(m, "file", None) and not isinstance(
+        getattr(m, "media", None), types.MessageMediaPhoto
+    ):
         return "attachment"
     if getattr(m, "buttons", None):
         return "menu"
     return "text"
+
+
+LEGACY_LABEL = r"(?:бесплатная пробная подписка|попробовать бесплатно|пробный доступ|получить бесплатный доступ|бесплатный пробный период|free trial|получить пробный период|взять пробную подписку|пробный период|бесплатный тест|get free trial)"
+TRIAL_LABEL = re.compile(
+    r"(?:получить |активировать |взять |начать |запустить |включить )?(?:бесплатн(?:ая|ый|ое|ую|о) )?(?:пробн(?:ая|ый|ую|ое)|тестов(?:ая|ый|ую|ое)) (?:доступ|период|подписк[ау]|подключение)(?: на \d{1,2} (?:день|дня|дней|суток|часа|часов))?(?: бесплатно)?|(?:получить |начать |активировать )?(?:бесплатный тест|бесплатный vpn|тест бесплатно|попробовать бесплатно|тестовый период бесплатно)|(?:activate |start |get |claim )?(?:a )?free (?:vpn )?trial(?: for \d{1,2} days?)?"
+)
+
+
+def menu_actions(m, config, recover=False):
+    if m.out or getattr(m, "via_bot_id", None) or getattr(m, "fwd_from", None):
+        return []
+    if m.media and not isinstance(m.media, types.MessageMediaPhoto):
+        return []
+    body = m.raw_text or ""
+    if re.search(
+        r"подпиш|приглас|покуп|renew|subscribe|join|оплат|купить|captcha|капч|авториз|подтверд|согласи|checkout|payment|invoice|карт[ауы]|card|тариф|[₽$€]|://|уже|выдан|активирован|подключён|подключен|получен|действует|already|issued|activated|active until|осталось|баланс|продли|личн|только|запрещ",
+        body,
+        re.I,
+    ):
+        return []
+    if any(
+        isinstance(e, types.MessageEntityTextUrl)
+        for e in getattr(m, "entities", None) or []
+    ):
+        return []
+    actions = []
+    for row in m.buttons or []:
+        for b in row:
+            label = re.sub(r"^[^\w]+|[^\w]+$", "", b.text.lower())
+            kind = b.button.type
+            if not (
+                isinstance(kind, types.ButtonTypeDefault)
+                or isinstance(kind, types.InlineButtonTypeCallback)
+                and not kind.requires_password
+            ):
+                continue
+            if (
+                config.get("button")
+                and b.text.strip().casefold() != config["button"].strip().casefold()
+            ):
+                continue
+            if re.fullmatch(LEGACY_LABEL, label):
+                if recover and not m.media:
+                    return []
+            elif not TRIAL_LABEL.fullmatch(" ".join(label.split())):
+                continue
+            payload = getattr(kind, "data", b"") or b""
+            if re.search(
+                rb"paid|payment|checkout|invoice|purchase|buy|renew|deposit|confirm|subscribe|join|captcha",
+                payload,
+                re.I,
+            ):
+                continue
+            actions.append(b)
+    return actions
+
+
+async def accept_menu(m, src, config, recover=False):
+    actions = menu_actions(m, config, recover)
+    if len(actions) != 1:
+        return False
+    if recover:
+        if not re.search(
+            "бесплат|free", actions[0].text + " " + (m.raw_text or ""), re.I
+        ):
+            return False
+        if m.media and await asyncio.to_thread(
+            extract, await safe_photo(m), "image/jpeg"
+        ):
+            return False
+    else:
+        if m.media:
+            photo = await safe_photo(m)
+            if not photo or await asyncio.to_thread(extract, photo, "image/jpeg"):
+                return False
+    async with trials.guard:
+        s = trials.state
+        if (
+            not s.get("enabled")
+            or rules.get(src) != config
+            or s.get("source") != src
+            or s["phase"] != "checking"
+            or s.get("clicked")
+            or s.get("nodes")
+            or s.get("link")
+            or trials.expired(s)
+        ):
+            return False
+        await trials.commit(dict(s, clicked=True))
+    await actions[0].click()
+    await asyncio.sleep(3)
+    return True
+
+
+async def safe_photo(m):
+    if not m.file or not m.file.size or m.file.size > 1048576:
+        raise ValueError("menu_image")
+    return await m.download_media(file=bytes)

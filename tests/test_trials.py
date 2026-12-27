@@ -93,6 +93,39 @@ class Trials(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(trials.status()["phase"], "paused")
             self.assertFalse(await trials.reserve("bot:other", 222))
 
+    async def test_menu_recovery_limited_to_one_click(self):
+        from backend import telegram_source as tg
+        from unittest.mock import AsyncMock
+        from types import SimpleNamespace as Item
+
+        await self.request()
+        await trials.reserve("bot:unit", 123)
+        await trials.finish(
+            1, phase="paused", operator=True, late_read=True, reason="menu"
+        )
+        expires = str(int(time.time()) + 300)
+        with patch.dict(os.environ, RADAR_PENDING_MENU=expires):
+            self.assertTrue(await trials.resume_menu())
+        b = Item(
+            text="🎁 Получить бесплатный пробный доступ",
+            button=Item(type=tg.types.ButtonTypeDefault()),
+            click=AsyncMock(),
+        )
+        msg = Item(out=False, raw_text="VPN", media=None, buttons=[[b]])
+        cfg = dict(command="/start", auto=True)
+        with patch.dict(tg.rules, {"bot:unit": cfg}), patch.object(
+            tg.asyncio, "sleep", AsyncMock()
+        ):
+            await asyncio.gather(
+                *(tg.accept_menu(msg, "bot:unit", cfg, recover=True) for _ in range(10))
+            )
+            await trials.load()
+            self.assertFalse(await tg.accept_menu(msg, "bot:unit", cfg, recover=True))
+            b.click.assert_awaited_once()
+        await trials.finish(1, phase="paused")
+        with patch.dict(os.environ, RADAR_PENDING_MENU=expires):
+            self.assertFalse(await trials.resume_menu())
+
     async def test_operator_ticket_once(self):
         ticket = str(int(time.time()) + 600) + "-" + secrets.token_hex(12)
         with patch.multiple(secure, shared=True, session=[1]):

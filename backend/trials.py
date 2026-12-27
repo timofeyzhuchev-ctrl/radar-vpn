@@ -1,6 +1,6 @@
 """Only one trial may be pending across refreshes, workers and deployments."""
 
-import asyncio, json, time, re, secrets, hashlib, hmac
+import os, asyncio, json, time, re, secrets, hashlib, hmac
 from fastapi import HTTPException
 from . import secure
 
@@ -291,4 +291,32 @@ async def resume_delivery():
         ):
             return False
         await commit(dict(state, phase="checking", late_read=True))
+        return True
+
+
+async def resume_menu():
+    # For the same operator request, limited to an untouched legacy /start menu.
+    ticket = os.environ.pop("RADAR_PENDING_MENU", "")
+    if (
+        not ticket.isdecimal()
+        or len(ticket) != 10
+        or not 0 < int(ticket) - time.time() <= 900
+    ):
+        return False
+    async with guard:
+        if (
+            not state.get("operator")
+            or not state.get("enabled")
+            or state.get("reason") != "menu"
+            or state["phase"] != "paused"
+            or not state.get("late_read")
+            or state.get("menu_recovery")
+            or state.get("clicked")
+            or state.get("nodes")
+            or state.get("link")
+            or expired(state)
+            or not 0 <= time.time() - state["since"] < 1200
+        ):
+            return False
+        await commit(dict(state, phase="checking", menu_recovery=True))
         return True

@@ -132,6 +132,7 @@ async def validate(gen):
 
 
 async def cycle(sources, allowed, log, persist):
+    menu = bool(secure.session and await trials.resume_menu())
     if secure.session and await trials.resume_delivery():
         log("trial_read_only")
     s = trials.state
@@ -190,7 +191,13 @@ async def cycle(sources, allowed, log, persist):
         if not s.get("enabled"):
             await trials.finish(gen, phase="paused")
             return
-        data = await acquire(s["source"], False, allowed)
+        data = await acquire(s["source"], menu, allowed)
+        if menu:
+            log(
+                "trial_menu_clicked"
+                if trials.state.get("clicked")
+                else "trial_menu_skipped"
+            )
         await trials.finish(gen, **data)
     elif s.get("link"):
         if not allowed(s["link"]):

@@ -155,3 +155,31 @@ class Private(unittest.IsolatedAsyncioTestCase):
             "plugin test",
         ):
             self.assertFalse(subscription.private_records(profile + line))
+
+
+class Menu(unittest.TestCase):
+    def test_buttons(self):
+        def count(label, recover=False, payload=b"trial", body="VPN", duplicate=False):
+            item = SimpleNamespace(
+                text=label,
+                button=SimpleNamespace(
+                    type=tg.types.InlineButtonTypeCallback(data=payload)
+                ),
+            )
+            m = SimpleNamespace(
+                raw_text=body,
+                out=False,
+                media=None,
+                buttons=[[item, item] if duplicate else [item]],
+            )
+            return len(tg.menu_actions(m, {}, recover))
+
+        self.assertEqual(count("🎁 Получить бесплатный пробный доступ на 3 дня"), 1)
+        self.assertEqual(count("Free trial", True), 0)
+        self.assertEqual(count("Claim free trial", True), 1)
+        self.assertEqual(count("Claim free trial", False, b"checkout"), 0)
+        self.assertEqual(
+            count("Claim free trial", False, b"free", "Уже активирован"), 0
+        )
+        self.assertEqual(count("Пробный период за 1 ₽"), 0)
+        self.assertEqual(count("Купить подписку"), 0)
