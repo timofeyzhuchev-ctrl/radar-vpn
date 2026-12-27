@@ -19,6 +19,8 @@ compile() {
   go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w' -o "$1" "${files[@]}"
 }
 if [[ ${1:-linux} == linux ]];then
+  cp "$root/openvpn/radar_test.go" .
+  CGO_ENABLED=0 go test -mod=readonly "${files[@]}" radar_test.go -v
   CGO_ENABLED=0 compile "$out/radar-openvpn"
   exit
 fi
