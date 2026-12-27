@@ -196,6 +196,12 @@ def live():
     for k, t, b in DB.execute("select * from cache where checked>?", (cutoff,)):
         try:
             value = json.loads(box().decrypt(b))
+            if value.get("dnsLoss") is None or value["dnsLoss"] >= 1:
+                continue
+            if k in pool:
+                end = pool[k][1]
+                if end:
+                    value["expires"] = min(value["expires"] or end, end)
             if not value["expires"] or value["expires"] > clock():
                 answer.append(value)
         except Exception:
@@ -242,6 +248,8 @@ async def check(key, direct):
         return
     try:
         report = await asyncio.wait_for(probe(n, direct), 24)
+        if key not in pool:
+            return
         good = 1
     except Exception as e:
         error = reason(e)
@@ -499,7 +507,7 @@ async def index():
 
 
 REPO = "timofeyzhuchev-ctrl/radar-vpn"
-release_url = f"https://github.com/{REPO}/releases/download/v5.0.7/RadarVPN.apk"
+release_url = f"https://github.com/{REPO}/releases/download/v6.0.8/RadarVPN.apk"
 release_until = 0
 release_lock = asyncio.Lock()
 

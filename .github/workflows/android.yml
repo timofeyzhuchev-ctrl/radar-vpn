@@ -2,11 +2,10 @@ name: Radar Android
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - ".github/workflows/android-tv.yml"
-      - ".github/workflows/android.yml"
-      - "tests/tv.sh"
-      - "README.md"
+    paths:
+      - 'android/**'
+      - 'tests/device/**'
+      - 'tests/ResponseTest.java'
   workflow_dispatch:
 permissions:
   contents: read

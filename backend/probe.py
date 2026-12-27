@@ -106,6 +106,9 @@ async def probe(n, direct):
                 loss = await asyncio.wait_for(dns_loss(port), 3)
             except (TimeoutError, OSError, asyncio.IncompleteReadError):
                 loss = None
+            # Android routes ordinary DNS to 1.1.1.1. DoH alone is insufficient.
+            if loss is None or loss >= 1:
+                raise ValueError("udp_dns")
             return dict(result, node=dict(n, host=ip), dnsLoss=loss)
     finally:
         if p.returncode is None:
