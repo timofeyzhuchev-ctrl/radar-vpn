@@ -7,7 +7,7 @@ on:
     inputs:
       version:
         description: 'GitHub release tag'
-        default: 'v6.1.9'
+        default: 'v6.1.10'
 permissions:
   contents: read
 jobs:
@@ -40,12 +40,14 @@ jobs:
           persist-credentials: false
       - name: Fetch signed universal release
         env:
-          TAG: ${{ inputs.version || 'v6.1.9' }}
+          TAG: ${{ inputs.version || 'v6.1.10' }}
         run: |
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/RadarVPN.apk" -o radar.apk
-          if [ "$TAG" = "v6.1.9" ]; then
-            echo '4dad58a2533e32b6a1a184c5aa93d3a10bf02be6b7a07c8baea03cb578a2718e  radar.apk' | sha256sum -c -
+          if [ "$TAG" = "v6.1.10" ]; then
+            curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/RadarCheck.apk" -o check.apk
+            echo 'c030c1e632beae7faf06537e7db7761561f6ebbb7b6701324cd788d187036bdc  check.apk' | sha256sum -c -
+            echo '9ba2d22645a2ec80bc1d9f43dbef42edfc0b7bfb8a57743468cc21ac258f1141  radar.apk' | sha256sum -c -
           fi
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules

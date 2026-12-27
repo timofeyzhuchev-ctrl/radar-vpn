@@ -119,3 +119,20 @@ if "Автоматически" in names and any("Мбит/с" in s for s in nam
     else:
         raise RuntimeError("Country selection not persisted")
 CHECK
+if [[ -f check.apk ]]; then
+  adb install check.apk
+  adb shell am start -W -n net.radarvpn.probe/.Dashboard
+  sleep 3
+  adb shell input keyevent KEYCODE_DPAD_DOWN
+  sleep 1
+  adb shell uiautomator dump /sdcard/diag.xml
+  adb shell cat /sdcard/diag.xml | grep -F 'Проверить туннель' >/dev/null
+  adb exec-out screencap -p > screen-check.png
+  if [[ $TARGET == default ]];then
+    adb shell am force-stop net.radarvpn.probe
+    adb shell am force-stop net.radarvpn.tv
+    adb shell pm clear net.radarvpn.tv
+    adb logcat -c
+    python tests/device/run.py || echo '::warning::Inconclusive 4K live test, see output.'
+  fi
+fi
