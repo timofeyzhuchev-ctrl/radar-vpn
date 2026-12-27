@@ -73,6 +73,26 @@ class Trials(unittest.IsolatedAsyncioTestCase):
             self.key, dict(action=action, generation=generation, country="DE"), True
         )
 
+    async def test_delayed_delivery_never_reissues(self):
+        from backend import subscription as sub
+        from unittest.mock import AsyncMock
+
+        await self.request()
+        await trials.reserve("bot:unit", 123)
+        await trials.finish(1, phase="paused", since=int(time.time()) - 60)
+        with patch.object(sub, "messages", AsyncMock(return_value="")), patch.object(
+            secure, "session", [1]
+        ), patch.dict(sub.rules, {"bot:unit": {"auto": True}}):
+            for _ in range(2):
+                await trials.load()
+                await sub.cycle(
+                    ["bot:unit"], lambda text: [], lambda label: None, AsyncMock()
+                )
+            sub.messages.assert_awaited_once()
+            self.assertEqual(sub.messages.await_args.args[:2], ("bot:unit", False))
+            self.assertEqual(trials.status()["phase"], "paused")
+            self.assertFalse(await trials.reserve("bot:other", 222))
+
     async def test_operator_ticket_once(self):
         ticket = str(int(time.time()) + 600) + "-" + secrets.token_hex(12)
         with patch.multiple(secure, shared=True, session=[1]):

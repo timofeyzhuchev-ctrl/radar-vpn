@@ -386,6 +386,9 @@ async def run():
                                 *(check(k, direct) for k in extra[i : i + 2])
                             )
                         order.extend(extra)
+                    if not live():
+                        # Avoid an empty 5-minute interval if the sampled servers failed.
+                        verify = min(verify, clock() + 45)
                     log("checks " + str(len(order)) + " failures " + str(dict(counts)))
                 last = clock()
                 if regular:

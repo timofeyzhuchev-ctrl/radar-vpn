@@ -23,7 +23,7 @@ async def permission(tg, target):
     )
 
 
-async def messages(src, activate=False):
+async def messages(src, activate=False, diagnosis=None):
     async with lock:
         if time.time() < secure.cooldown:
             raise ValueError("telegram_backoff")
@@ -124,12 +124,12 @@ async def messages(src, activate=False):
                                         return ""
                                     await b.click()
                                     await asyncio.sleep(3)
-                                    return await collect(tg, target)
+                                    return await collect(tg, target, diagnosis)
                 if not pinned and trials.state.get("source") != src:
                     return ""
             elif not isinstance(target, types.Channel) or not target.broadcast:
                 raise ValueError("channel")
-            return await collect(tg, target)
+            return await collect(tg, target, diagnosis)
         except errors.FloodWaitError as e:
             await secure.backoff(e.seconds)
             raise ValueError("telegram_rate")
@@ -154,10 +154,12 @@ def extract(raw, mime):
     return raw.decode("utf-8-sig")
 
 
-async def collect(tg, target):
+async def collect(tg, target, diagnosis=None):
     parts = []
     files = 0
     for m in await tg.get_messages(target, limit=20):
+        if not m.out and diagnosis is not None:
+            diagnosis.add(delivery_type(m))
         if m.out or re.search(
             r"оплат|купить|(?<!бес)платная|тариф|руб|прайс|price|payment|\bличн|персональн|private|personal|captcha|капч|[₽$€]",
             m.raw_text or "",
@@ -165,6 +167,20 @@ async def collect(tg, target):
         ):
             continue
         parts.append(m.raw_text or "")
+        if diagnosis is not None:
+            for row in getattr(m, "buttons", None) or []:
+                for b in row:
+                    url = getattr(b, "url", None)
+                    if (
+                        isinstance(url, str)
+                        and url.startswith("https://")
+                        and re.fullmatch(
+                            r"ссылка на подписку|конфигурация|subscription link",
+                            b.text.strip(),
+                            re.I,
+                        )
+                    ):
+                        parts.append(url)
         parts.extend(
             e.url
             for e in (m.entities or [])
@@ -233,3 +249,28 @@ if __name__ == "__main__":
             await tg.disconnect()
 
     asyncio.run(login())
+
+
+def delivery_type(m):
+    text = (
+        (m.raw_text or "")
+        + " "
+        + " ".join(
+            str(b.text) for row in getattr(m, "buttons", None) or [] for b in row
+        )
+    )
+    if re.search("captcha|капч|не робот|проверка на робота", text, re.I):
+        return "captcha"
+    if re.search("подпиш|подписаться на канал|join channel|subscribe to", text, re.I):
+        return "membership"
+    if re.search("подтверд|авториз|verify|login|agree|соглас", text, re.I):
+        return "consent"
+    if re.search("оплат|купить|тариф|рубл|payment|checkout|[₽$€]", text, re.I):
+        return "payment"
+    if re.search("https://", text, re.I):
+        return "link"
+    if getattr(m, "file", None):
+        return "attachment"
+    if getattr(m, "buttons", None):
+        return "menu"
+    return "text"

@@ -68,6 +68,7 @@ async def commit(new):
 def status():
     return dict(
         phase=state["phase"],
+        reason=state.get("reason", ""),
         source=state.get("source"),
         since=state.get("since"),
         generation=state.get("generation", 0),
@@ -271,4 +272,23 @@ async def operator_request(ticket):
             )
         )
         wake.set()
+        return True
+
+
+async def resume_delivery():
+    """One late inbox read. Never transitions to 'seeking', even across deploys."""
+    async with guard:
+        src = state.get("source", "")
+        if (
+            state["phase"] != "paused"
+            or not state.get("enabled")
+            or not state.get("used", {}).get(src.casefold())
+            or state.get("late_read")
+            or state.get("nodes")
+            or state.get("link")
+            or expired(state)
+            or not 15 <= time.time() - state.get("since", 0) <= 1200
+        ):
+            return False
+        await commit(dict(state, phase="checking", late_read=True))
         return True

@@ -216,8 +216,8 @@ async def search(sources, log, force=False):
                     skip = {x.casefold() for x in [*sources, *blocked]}
                     term = (
                         [
-                            "vpn",
-                            "впн",
+                            "бесплатный vpn бот",
+                            "впн бесплатно",
                             "vpn trial",
                             "vpn пробный",
                         ][trials.state.get("round", 0) % 4]

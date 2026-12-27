@@ -28,7 +28,8 @@ def quota(text):
 
 
 async def acquire(src, activate, allowed):
-    doc = await asyncio.wait_for(messages(src, activate), 45)
+    diagnosis = set()
+    doc = await asyncio.wait_for(messages(src, activate, diagnosis), 45)
     if trials.state.get("source") != src:
         return {}
     records = await asyncio.to_thread(private_records, doc, 64)
@@ -42,7 +43,31 @@ async def acquire(src, activate, allowed):
         if left2 >= 0:
             left = min(left, left2) if left >= 0 else left2
     return dict(
-        nodes=list(records.values())[:64], expires=exp, remaining=left, link=link
+        nodes=list(records.values())[:64],
+        expires=exp,
+        remaining=left,
+        link=link,
+        reason=(
+            ""
+            if records
+            else next(
+                (
+                    k
+                    for k in (
+                        "captcha",
+                        "membership",
+                        "consent",
+                        "payment",
+                        "attachment",
+                        "link",
+                        "menu",
+                        "text",
+                    )
+                    if k in diagnosis
+                ),
+                "no_response",
+            )
+        ),
     )
 
 
@@ -107,6 +132,8 @@ async def validate(gen):
 
 
 async def cycle(sources, allowed, log, persist):
+    if secure.session and await trials.resume_delivery():
+        log("trial_read_only")
     s = trials.state
     gen = s.get("generation", 0)
     if s["phase"] not in ("seeking", "held", "checking"):
@@ -178,6 +205,8 @@ async def cycle(sources, allowed, log, persist):
         )
     await validate(gen)
     log("trial_" + trials.state["phase"])
+    if trials.state.get("reason"):
+        log("trial_reason_" + trials.state["reason"])
 
 
 async def worker(*args):
@@ -195,7 +224,19 @@ async def worker(*args):
                     pass
         try:
             await asyncio.wait_for(
-                trials.wake.wait(), 35 if trials.state["phase"] == "seeking" else 240
+                trials.wake.wait(),
+                (
+                    35
+                    if trials.state["phase"] == "seeking"
+                    or (
+                        trials.state["phase"] == "paused"
+                        and trials.state.get("source")
+                        and not trials.state.get("late_read")
+                        and not trials.state.get("nodes")
+                        and time.time() - trials.state.get("since", 0) < 300
+                    )
+                    else 240
+                ),
             )
         except TimeoutError:
             pass
