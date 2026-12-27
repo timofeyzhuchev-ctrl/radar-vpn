@@ -92,6 +92,10 @@ if any(n.get("text","").casefold()=="отмена" for n in elements()):
     press("BACK")
 for i in range(8):
     nodes=elements()
+    # On 6.1.13 RIGHT + CENTER above opens the picker directly after wake.
+    if any(n.get("text","") in ("Автоматически", "Страна · замеры сервера") for n in nodes):
+        print("country_picker_open_after_wake")
+        break
     focus=next((n for n in nodes if n.get("focused")=="true"),None)
     if focus is not None and focus.get("text","").startswith("Страна"):
         press("DPAD_CENTER")
