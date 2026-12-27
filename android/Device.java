@@ -110,7 +110,9 @@ final class Device implements CoreCallbackHandler {
     CoreController core = Libv2ray.newCoreController(new Device());
     try {
       core.startLoop(cfg.toString(), 0);
-      String ip = Net.ip(Tunnel.request(port, password, Net.TRACE, 200, 0));
+      String trace = Tunnel.request(port, password, Net.TRACE, 200, 0);
+      Net.confirmCountry(trace, x);
+      String ip = Net.ip(trace);
       if (ip.equals(direct) || ip.contains(":") != direct.contains(":")) throw new IOException();
       JSONObject dns =
           new JSONObject(

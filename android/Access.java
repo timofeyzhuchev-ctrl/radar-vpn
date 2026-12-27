@@ -1,0 +1,106 @@
+package net.radarvpn.tv;
+
+import android.content.*;
+import java.io.*;
+import java.net.URL;
+import java.util.*;
+import javax.net.ssl.HttpsURLConnection;
+import org.json.*;
+
+final class Access {
+  static String token(SharedPreferences p) {
+    return p.getString("device", "");
+  }
+
+  static JSONObject call(SharedPreferences p, String action, String code) throws Exception {
+    String key = token(p);
+    if ("pair".equals(action)) key = UUID.randomUUID().toString() + UUID.randomUUID().toString();
+    if (key.isEmpty()) throw new Net.Failure("Сначала свяжи устройство с панелью");
+    HttpsURLConnection c = (HttpsURLConnection) new URL(Net.PRIMARY + "/v1/trial").openConnection();
+    c.setInstanceFollowRedirects(false);
+    c.setUseCaches(false);
+    c.setConnectTimeout(6500);
+    c.setReadTimeout(9000);
+    c.setDoOutput(true);
+    c.setRequestMethod("POST");
+    c.setRequestProperty("Authorization", "Bearer " + key);
+    c.setRequestProperty("Content-Type", "application/json");
+    try {
+      byte[] data =
+          new JSONObject()
+              .put("action", action)
+              .put("code", code)
+              .put("generation", p.getLong("generation", 0))
+              .put("country", p.getString("country", ""))
+              .toString()
+              .getBytes("UTF-8");
+      c.setFixedLengthStreamingMode(data.length);
+      try (OutputStream os = c.getOutputStream()) {
+        os.write(data);
+      }
+      int rc = c.getResponseCode();
+      if (rc == 401) throw new Net.Failure("Проверь код привязки или доступ устройства");
+      if (rc == 409) throw new Net.Failure("Запрос уже обработан или автопоиск отключён");
+      if (rc != 200) throw new Net.Failure("Сервис подписок временно недоступен");
+      try (InputStream in = c.getInputStream()) {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        byte[] block = new byte[8192];
+        int len;
+        while ((len = in.read(block)) != -1) {
+          if (buf.size() + len > 1000000) throw new IOException();
+          buf.write(block, 0, len);
+        }
+        JSONObject result = new JSONObject(buf.toString("UTF-8"));
+        SharedPreferences.Editor edit =
+            p.edit()
+                .putLong("generation", result.getLong("generation"))
+                .putString("phase", result.getString("phase"))
+                .putLong("expires", result.optLong("expires"))
+                .putLong("remaining", result.optLong("remaining", -1));
+        if (action.equals("pair")) edit.putString("device", key);
+        edit.apply();
+        return result;
+      }
+    } finally {
+      c.disconnect();
+    }
+  }
+
+  static String summary(SharedPreferences p) {
+    if (token(p).isEmpty()) return "";
+    long ttl = p.getLong("expires", 0), left = p.getLong("remaining", -1);
+    String phase = p.getString("phase", "");
+    if ((ttl > 0 && ttl <= Net.now())
+        || left == 0
+        || phase.equals("paused")
+        || phase.equals("expired")) return "Подписка недоступна · Обновить сервер";
+    if (phase.equals("seeking")) return "Поиск бесплатного предложения";
+    if (phase.equals("checking")) return "Проверка подписки";
+    if (!phase.equals("held")) return "Устройство связано";
+    return "Подписка · "
+        + (ttl > 0 ? (ttl - Net.now() + 59) / 60 + " мин" : "срок неизвестен")
+        + (left < 0 ? "" : String.format(Locale.US, " · %.1f МБ", left / 1048576.0));
+  }
+
+  static List<JSONObject> privateList(SharedPreferences p, boolean request) throws Exception {
+    List<JSONObject> list = new ArrayList<>();
+    if (token(p).isEmpty()) return list;
+    JSONObject r = call(p, request ? "connect" : "status", "");
+    for (int i = 0;
+        i < 6
+            && request
+            && ("checking".equals(r.optString("phase")) || "seeking".equals(r.optString("phase")));
+        i++) {
+      Tunnel.state = summary(p);
+      Thread.sleep(3000);
+      r = call(p, "status", "");
+    }
+    JSONArray nodes = r.optJSONArray("servers");
+    if (nodes != null)
+      for (int i = 0; i < nodes.length(); i++) {
+        JSONObject x = nodes.getJSONObject(i);
+        if (Net.valid(x)) list.add(x.put("origin", Net.PRIMARY).put("trial", true));
+      }
+    return list;
+  }
+}

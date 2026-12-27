@@ -27,8 +27,8 @@ final class Net {
 
   static String read(String url, int max) throws Exception {
     HttpsURLConnection c = (HttpsURLConnection) new URL(url).openConnection();
-    c.setConnectTimeout(8000);
-    c.setReadTimeout(17000);
+    c.setConnectTimeout(5500);
+    c.setReadTimeout(10000);
     c.setUseCaches(false);
     c.setInstanceFollowRedirects(false);
     try (InputStream in = c.getInputStream()) {
@@ -55,29 +55,79 @@ final class Net {
     long exp = x.optLong("expires"), age = now() - x.optLong("checked");
     return age >= -90
         && age < 360
+        && x.optString("country").matches("[A-Z]{2}")
+        && x.optLong("remaining", -1) != 0
         && x.optBoolean("youtube")
         && x.optDouble("mbps", 0) > 0
         && (exp == 0 || exp > now())
         && x.has("node");
   }
 
+  static void confirmCountry(String trace, JSONObject item) throws Failure {
+    String expected = item.optString("country");
+    for (String line : trace.split("\n"))
+      if (line.trim().equals("loc=" + expected) && expected.matches("[A-Z]{2}")) return;
+    throw new Failure("Страна выходного IP изменилась");
+  }
+
   static List<JSONObject> fetch(Context ctx) throws Exception {
+    return fetch(ctx, false, false);
+  }
+
+  static List<JSONObject> fetch(Context ctx, boolean request, boolean all) throws Exception {
+    SharedPreferences p = ctx.getSharedPreferences("radar", 0);
+    String filter = all ? "" : p.getString("country", "");
+    List<JSONObject> entries = new ArrayList<>();
+    try {
+      entries.addAll(Access.privateList(p, request));
+    } catch (InterruptedException e) {
+      throw e;
+    } catch (Exception ex) {
+      if (request) Tunnel.details = "Сервис подписок недоступен · публичный поиск";
+    }
+    boolean found = !entries.isEmpty();
+    if (!filter.isEmpty()) entries.removeIf(x -> !filter.equals(x.optString("country")));
+    if (!entries.isEmpty() && !all) return entries;
+    try {
+      List<JSONObject> publicEntries = publicList(ctx, filter);
+      found |= !publicEntries.isEmpty();
+      for (JSONObject x : publicEntries)
+        if (filter.isEmpty() || filter.equals(x.optString("country"))) entries.add(x);
+    } catch (Exception e) {
+      if (entries.isEmpty() && !found) throw e;
+    }
+    if (entries.isEmpty())
+      throw new Failure("Нет серверов " + filter + " · обнови список или выбери другую страну");
+    return entries;
+  }
+
+  static List<JSONObject> publicList(Context ctx, String filter) throws Exception {
     SharedPreferences p = ctx.getSharedPreferences("radar", 0);
     Failure error = null;
     boolean answered = false;
+    List<JSONObject> other = null;
     for (String url : new String[] {PRIMARY, ALT, PRIMARY}) {
       if (Thread.interrupted()) throw new InterruptedException();
       try {
         String data = read(url + "/v1/servers", 1000000);
         List<JSONObject> list = decode(data, url);
+        if (!filter.isEmpty()) {
+          boolean match = false;
+          for (JSONObject item : list) if (filter.equals(item.optString("country"))) match = true;
+          if (!match) {
+            other = list;
+            continue;
+          }
+        }
         p.edit().putString("cache", data).putString("origin", url).apply();
         return list;
       } catch (Failure e) {
         answered = true;
         if (error == null || e.getMessage().startsWith("Идёт")) error = e;
-      } catch (IOException e) {
+      } catch (IOException | JSONException e) {
       }
     }
+    if (other != null) return other;
     if (!answered) {
       String data = p.getString("cache", null);
       if (data != null) return decode(data, p.getString("origin", PRIMARY));

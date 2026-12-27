@@ -26,6 +26,8 @@ public class Main extends Activity {
   Radar radar;
   Trace graph;
   Thread scanner;
+  boolean autoLaunch;
+  TextView trialLine;
 
   void cancelScan() {
     if (scanner != null) scanner.interrupt();
@@ -118,7 +120,191 @@ public class Main extends Activity {
     getWindow().setStatusBarColor(0xff080b12);
     getWindow().setNavigationBarColor(0xff080b12);
     home();
-    if (saved == null && p.getBoolean("auto", false) && !Tunnel.busy) begin(null);
+    if (saved == null && !Tunnel.busy) {
+      if (p.getBoolean("auto", false)) {
+        autoLaunch = true;
+        begin(null);
+      } else splash();
+    }
+  }
+
+  void splash() {
+    FrameLayout root = findViewById(android.R.id.content);
+    View layer =
+        new View(this) {
+          Paint brush = new Paint(3);
+          long start = SystemClock.elapsedRealtime();
+          Drawable mark =
+              getDrawable(
+                  getResources().getIdentifier("radar_front", "drawable", getPackageName()));
+
+          protected void onDraw(Canvas c) {
+            float t = Math.min(1, (SystemClock.elapsedRealtime() - start) / 930f);
+            c.drawColor(0xff050912);
+            int r = Math.min(d(210), Math.min(getWidth(), getHeight()) / 2);
+            c.translate(getWidth() / 2, getHeight() / 2);
+            mark.setBounds(-r, -r, r, r);
+            mark.draw(c);
+            c.rotate(360 * t - 30);
+            brush.setShader(
+                new SweepGradient(
+                    0, 0, new int[] {0, 0x0038bdf8, 0xaa38bdf8}, new float[] {0, .78f, 1}));
+            c.drawCircle(0, 0, r * .56f, brush);
+            if (t < 1) postInvalidateOnAnimation();
+          }
+        };
+    root.addView(layer, -1, -1);
+    layer.postDelayed(
+        () ->
+            layer
+                .animate()
+                .alpha(0)
+                .setDuration(140)
+                .withEndAction(() -> root.removeView(layer))
+                .start(),
+        930);
+  }
+
+  void notice(String msg) {
+    Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+  }
+
+  void countries() {
+    if (Tunnel.busy) {
+      notice("Сначала отключи VPN");
+      return;
+    }
+    cancelScan();
+    final String[] current = {p.getString("country", "")};
+    AlertDialog dlg =
+        new AlertDialog.Builder(this)
+            .setTitle("Страна выхода")
+            .setMessage("Загрузка проверенных стран…")
+            .setNeutralButton(
+                "Авто",
+                (d, i) -> {
+                  p.edit().remove("country").apply();
+                  home();
+                })
+            .setNegativeButton("Закрыть", null)
+            .show();
+    scanner =
+        new Thread(
+            () -> {
+              try {
+                List<JSONObject> entries = Net.fetch(this, false, true);
+                TreeMap<String, List<JSONObject>> groups = new TreeMap<>();
+                for (JSONObject x : entries)
+                  groups.computeIfAbsent(x.optString("country"), k -> new ArrayList<>()).add(x);
+                List<String> codes = new ArrayList<>(groups.keySet()), labels = new ArrayList<>();
+                labels.add("Автоматически");
+                int active = 0;
+                for (String code : codes) {
+                  List<JSONObject> group = groups.get(code);
+                  double latency = 0, speed = 0;
+                  for (JSONObject x : group) {
+                    latency += x.optDouble("latency");
+                    speed += x.optDouble("mbps");
+                  }
+                  if (code.equals(current[0])) active = labels.size();
+                  labels.add(
+                      String.format(
+                          Locale.US,
+                          "%s  (%s)  ·  %d\n≈ %.0f мс    ↓ %.1f Мбит/с",
+                          Net.country(group.get(0)),
+                          code,
+                          group.size(),
+                          latency / group.size(),
+                          speed / group.size()));
+                }
+                int selected = active;
+                runOnUiThread(
+                    () -> {
+                      if (isDestroyed() || !dlg.isShowing()) return;
+                      dlg.dismiss();
+                      new AlertDialog.Builder(this)
+                          .setTitle("Страна · замеры сервера")
+                          .setSingleChoiceItems(
+                              labels.toArray(new String[0]),
+                              selected,
+                              (d, i) -> {
+                                p.edit()
+                                    .putString("country", i == 0 ? "" : codes.get(i - 1))
+                                    .apply();
+                                d.dismiss();
+                                home();
+                              })
+                          .show();
+                    });
+              } catch (Exception e) {
+                runOnUiThread(
+                    () -> {
+                      if (dlg.isShowing())
+                        dlg.setMessage("Страны недоступны. Повтори запрос или выбери авто.");
+                    });
+              }
+            });
+    scanner.start();
+  }
+
+  void account(String action, String code) {
+    if (Tunnel.busy) {
+      notice("Сначала отключи VPN");
+      return;
+    }
+    new Thread(
+            () -> {
+              try {
+                Access.call(p, action, code);
+                runOnUiThread(
+                    () -> {
+                      if (!isDestroyed()) {
+                        home();
+                        notice(Access.summary(p));
+                      }
+                    });
+              } catch (Exception e) {
+                runOnUiThread(
+                    () ->
+                        notice(
+                            e instanceof Net.Failure
+                                ? e.getMessage()
+                                : "Нет связи с сервисом подписок"));
+              }
+            })
+        .start();
+  }
+
+  void pairing() {
+    EditText pin = new EditText(this);
+    pin.setInputType(18);
+    pin.setHint("Одноразовый код");
+    new AlertDialog.Builder(this)
+        .setTitle("Привязка устройства")
+        .setMessage("Получи код в панели Radar → Telegram. Это не код входа в Telegram.")
+        .setView(pin)
+        .setPositiveButton("Привязать", (d, i) -> account("pair", pin.getText().toString().trim()))
+        .setNegativeButton("Отмена", null)
+        .show();
+  }
+
+  void update() {
+    if (Tunnel.busy) {
+      notice("Сначала отключи VPN");
+      return;
+    }
+    p.edit().remove("cache").remove("last").apply();
+    if (Access.token(p).isEmpty()) {
+      catalog();
+      return;
+    }
+    new AlertDialog.Builder(this)
+        .setTitle("Обновить сервер")
+        .setMessage("Проверить доступные серверы или запросить ещё одну пробную подписку?")
+        .setPositiveButton("Проверить", (d, i) -> catalog())
+        .setNeutralButton("Новый пробник", (d, i) -> account("renew", ""))
+        .setNegativeButton("Отмена", null)
+        .show();
   }
 
   void home() {
@@ -168,8 +354,36 @@ public class Main extends Activity {
                           home();
                         })
                     .show());
+    String country = p.getString("country", "");
+    add(
+        right,
+        key(
+            "Страна   ·   "
+                + (country.isEmpty()
+                    ? "Авто"
+                    : new Locale("", country).getDisplayCountry(new Locale("ru")) + " " + country)
+                + "   ⌄",
+            v -> countries()));
     add(right, action);
     add(right, key("Проверенные серверы    →", v -> catalog()));
+    add(right, key("Обновить сервер", v -> update()));
+    trialLine = label("", 14, ICE);
+    right.addView(trialLine);
+    add(
+        right,
+        key(
+            Access.token(p).isEmpty() ? "Привязать подписку" : "Управление подпиской",
+            v -> {
+              if (Access.token(p).isEmpty()) pairing();
+              else
+                new AlertDialog.Builder(this)
+                    .setTitle("Моя подписка")
+                    .setMessage(Access.summary(p))
+                    .setPositiveButton("Статус", (d, i) -> account("status", ""))
+                    .setNeutralButton("Привязать заново", (d, i) -> pairing())
+                    .setNegativeButton("Назад", null)
+                    .show();
+            }));
     Switch sw = new Switch(this);
     sw.setText("Подключать при запуске    ");
     sw.setTextColor(WHITE);
@@ -360,13 +574,18 @@ public class Main extends Activity {
   }
 
   void startVPN() {
-    Intent intent = new Intent(this, Tunnel.class).putExtra("id", target);
+    Intent intent =
+        new Intent(this, Tunnel.class).putExtra("id", target).putExtra("manual", !autoLaunch);
+    autoLaunch = false;
     if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent);
     else startService(intent);
   }
 
   void refresh() {
     if (servers) return;
+    String sub = Access.summary(p);
+    if (!sub.contentEquals(trialLine.getText())) trialLine.setText(sub);
+    trialLine.setVisibility(sub.isEmpty() ? View.GONE : View.VISIBLE);
     if (!Tunnel.state.contentEquals(status.getText())) status.setText(Tunnel.state);
     status.setTextColor(Tunnel.active ? GREEN : ICE);
     String actionName =
@@ -508,7 +727,11 @@ public class Main extends Activity {
       super(Main.this);
       setFocusable(true);
       setClickable(true);
-      setOnClickListener(v -> begin(null));
+      setOnClickListener(
+          v -> {
+            autoLaunch = false;
+            begin(null);
+          });
     }
 
     protected void onDraw(Canvas c) {

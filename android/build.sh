@@ -4,6 +4,9 @@ cd "$(dirname "$0")/.."
 sdk=${ANDROID_HOME:?}
 tools="$sdk/build-tools/35.0.0"
 android="$sdk/platforms/android-35/android.jar"
+if [[ -n "${GITHUB_RUN_NUMBER:-}" ]]; then
+  sed -i "s/versionCode=\"60100\"/versionCode=\"$((60100+GITHUB_RUN_NUMBER))\"/;s/versionName=\"6.1.0\"/versionName=\"6.1.$GITHUB_RUN_NUMBER\"/" android/AndroidManifest.xml
+fi
 mkdir -p build/{classes,dex}
 cd build
 curl --retry 3 -fLsS https://github.com/2dust/AndroidLibXrayLite/releases/download/v26.12.22/libv2ray.aar -o core.aar

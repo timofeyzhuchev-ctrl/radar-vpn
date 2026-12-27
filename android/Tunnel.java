@@ -59,7 +59,9 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
             PendingIntent.getActivity(
                 this, 0, new Intent(this, Main.class), PendingIntent.FLAG_IMMUTABLE));
     startForeground(42, b.build());
-    worker = new Thread(() -> runVPN(intent.getStringExtra("id")));
+    worker =
+        new Thread(
+            () -> runVPN(intent.getStringExtra("id"), intent.getBooleanExtra("manual", false)));
     worker.start();
     return START_NOT_STICKY;
   }
@@ -193,9 +195,11 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
     }
   }
 
-  void verify(String direct, int mode) throws Exception {
+  void verify(String direct, int mode, JSONObject x) throws Exception {
     state = "Проверка внешнего IP";
-    ip = Net.ip(test(Net.TRACE, 200, 0));
+    String trace = test(Net.TRACE, 200, 0);
+    Net.confirmCountry(trace, x);
+    ip = Net.ip(trace);
     if (ip.equals(direct) || ip.contains(":") != direct.contains(":"))
       throw new Net.Failure("Внешний IP не подтверждён");
     state = "Проверка DNS";
@@ -222,7 +226,7 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
     }
   }
 
-  void runVPN(String requested) {
+  void runVPN(String requested, boolean manual) {
     String failure = "Ошибка VPN-туннеля";
     try {
       go.Seq.setContext(getApplicationContext());
@@ -249,7 +253,7 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
         if (cm.getActiveNetwork() == null) throw new Net.Failure("Нет подключения к интернету");
         List<JSONObject> list;
         try {
-          list = Net.fetch(this);
+          list = Net.fetch(this, manual && requested == null && !recovering && cycle == 0, false);
         } catch (Net.Failure e) {
           failure = e.getMessage();
           if (failure.equals("Идёт проверка на сервере")
@@ -260,7 +264,9 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
             cycle--;
             continue;
           }
-          if (cycle < 2) {
+          if (cycle < 2
+              && SystemClock.elapsedRealtime() < waitUntil
+              && !failure.startsWith("Нет серверов ")) {
             state = failure + " · повтор";
             Thread.sleep(7000);
             continue;
@@ -298,19 +304,22 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
           String key = x.getString("id");
           if (!Net.valid(x) || failed.contains(key) || requested != null && !requested.equals(key))
             continue;
+          if (SystemClock.elapsedRealtime() > waitUntil)
+            throw new Net.Failure("Время поиска истекло · обнови сервер");
           state = "Проверка конфигурации";
           details = Net.country(x) + "  ·  " + Net.name(x);
           try {
             JSONObject ob = Net.route(x);
             launch(ob, false);
-            verify(direct, mode);
+            verify(direct, mode, x);
             clear();
             if (stopped) return;
             state = "Подключение";
             launch(ob, true);
             test(Net.YT, 204, 0);
-            if (!Net.ip(test(Net.TRACE, 200, 0)).equals(ip))
-              throw new Net.Failure("IP изменился при запуске");
+            String exit = test(Net.TRACE, 200, 0);
+            Net.confirmCountry(exit, x);
+            if (!Net.ip(exit).equals(ip)) throw new Net.Failure("IP изменился при запуске");
             if (!Net.valid(x)) throw new Net.Failure("Срок проверки истёк");
             prefs.edit().putString("last", key).apply();
             since = SystemClock.elapsedRealtime();
@@ -324,7 +333,7 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
             android.util.Log.i("RadarTest", "active");
             requested = null;
             cycle = 0;
-            int errors = 0;
+            int errors = 0, beats = 0;
             while (!stopped) {
               Thread.sleep(20000);
               if (stopped) return;
@@ -334,6 +343,19 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
                 long start = SystemClock.elapsedRealtime();
                 test(Net.YT, 204, 0);
                 latency = (int) (SystemClock.elapsedRealtime() - start);
+                if (++beats % 3 == 0) {
+                  String check = test(Net.TRACE, 200, 0);
+                  Net.confirmCountry(check, x);
+                  if (Net.ip(check).equals(direct))
+                    throw new Net.Failure("Потеряно соединение VPN");
+                  ip = Net.ip(check);
+                  if (x.optBoolean("trial")) {
+                    JSONObject current = Access.call(prefs, "status", "");
+                    if (!"held".equals(current.optString("phase"))
+                        || current.optLong("remaining", -1) == 0)
+                      throw new Net.Failure("Подписка недоступна · обнови сервер");
+                  }
+                }
                 errors = 0;
                 reserve = 0;
                 for (JSONObject v : list)
@@ -348,6 +370,7 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
           } catch (InterruptedException e) {
             return;
           } catch (Exception ex) {
+            if (stopped) return;
             failure = ex instanceof Net.Failure ? ex.getMessage() : "Ошибка туннеля · " + state;
             String err = "rejected: " + state;
             for (Throwable cause = ex; cause != null; cause = cause.getCause()) {
