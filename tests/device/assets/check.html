@@ -1,0 +1,40 @@
+<!doctype html><html><head><meta name="viewport" content="width=device-width"><style>body{margin:0;background:black}iframe{width:100vw;height:100vh}</style></head>
+<body><div id="player"></div><script>
+let p, last=-1, seek=-1, start=-1, wall=0, high=0, best=0, peak=0, height=0, stalled=0, previous=0, frames=0, drops=0, consecutive=0, moved=false;
+window.result='loading';
+function onYouTubeIframeAPIReady(){
+  p=new YT.Player('player',{videoId:'LXb3EKWsInQ',playerVars:{playsinline:1},events:{
+    onReady:()=>{p.mute();p.playVideo()},
+    onError:e=>{window.result='error_'+Number(e.data)}
+  }});
+  setInterval(()=>{
+    if(result.startsWith('error_')||result.startsWith('done_'))return;
+    let pos=p.getCurrentTime?p.getCurrentTime():0;
+    if(!p.getPlayerState||p.getPlayerState()!==1||pos<=last){
+      high=0;
+      if(start>=0&&++consecutive===3)stalled++;
+      return;
+    }
+    consecutive=0;
+    if(last>=0&&pos-last>0&&pos-last<2)moved=true;
+    last=pos;
+    if(moved&&pos>8&&seek<0){seek=pos+45;p.seekTo(seek,true);return}
+    if(seek>=0&&pos>=seek-2&&start<0){start=pos;wall=performance.now()}
+    if(start>=0&&pos-start>=65&&performance.now()-wall>=65000){
+      result='done_'+peak+'x'+height+'_continuous4k_'+Math.floor(best)+'_stalls_'+stalled+'_drops_'+drops+'_frames_'+frames;
+    }else if(moved)result=start>=0?'seek_ok':'playing';
+  },1000);
+}
+addEventListener('message',e=>{
+  if(!p||!p.getIframe||e.origin!=='https://www.youtube.com'||e.source!==p.getIframe().contentWindow||!e.data||e.data.radar!==1||start<0)return;
+  let {w,h,t,n,d}=e.data;
+  if(![w,h,t,n,d].every(Number.isFinite))return;
+  if(w*h>peak*height){peak=w;height=h}
+  let now=performance.now(),delta=(now-previous)/1000;
+  if(t>lastMedia&&t-lastMedia<1.8&&delta<1.8&&n>frames&&w>=3840&&h>=2160&&prevHigh&&d>=drops&&(d-drops)/(n-frames)<=0.03)
+    high+=Math.min(delta,t-lastMedia);
+  else high=0;
+  best=Math.max(best,high);previous=now;lastMedia=t;frames=n;drops=d;prevHigh=w>=3840&&h>=2160;
+});
+let lastMedia=-1,prevHigh=false;
+</script><script src="https://www.youtube.com/iframe_api"></script></body></html>

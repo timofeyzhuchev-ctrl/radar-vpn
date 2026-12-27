@@ -2,7 +2,8 @@ name: Radar OpenVPN
 on:
   push:
     branches: [main]
-    paths: ['openvpn/**','.github/workflows/core.yml']
+    paths: ['openvpn/**']
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read
@@ -30,10 +31,16 @@ jobs:
           bash openvpn/test.sh
       - run: |
           if [[ -f build/radar-openvpn ]];then sha256sum build/radar-openvpn;else sha256sum build/lib/*/*.so;fi
+      - if: matrix.target == 'linux'
+        run: |
+          mkdir -p build/assets
+          cp build/ovpn-src/LICENSE build/assets/OpenVPN-MPL-2.0.txt
+          echo "go-openvpn, source and build details https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA/openvpn" >build/assets/OpenVPN-source.txt
       - uses: actions/upload-artifact@v4
         with:
           name: openvpn-${{ matrix.target }}
           path: |
             build/radar-openvpn
             build/lib
+            build/assets
           if-no-files-found: error

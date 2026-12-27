@@ -10,9 +10,12 @@ on:
 permissions:
   contents: read
 jobs:
+  native:
+    uses: ./.github/workflows/core.yml
   build:
+    needs: native
     runs-on: ubuntu-latest
-    timeout-minutes: 22
+    timeout-minutes: 28
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,14 +30,25 @@ jobs:
       - run: javac -d /tmp/response android/Response.java tests/ResponseTest.java && java -cp /tmp/response net.radarvpn.tv.ResponseTest
       - run: pip install -r backend/requirements.txt && python backend/install.py && python -m unittest discover -s tests -v
       - run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: openvpn-*
+          path: build
+          merge-multiple: true
+      - run: sha256sum build/lib/*/*.so build/radar-openvpn
       - run: bash android/build.sh
         env:
           STORE_B64: ${{ secrets.STORE_B64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+      - run: bash tests/device/run.sh build
       - uses: actions/upload-artifact@v4
         with:
           name: radar-apk
-          path: build/RadarVPN.apk
+          path: |
+            build/RadarVPN.apk
+            build/RadarCheck.apk
+            build/radar-openvpn
+            build/assets
       - name: Allow Android emulator acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -67,4 +81,5 @@ jobs:
         run: |
           VERSION=6.1.${{ github.run_number }}
           sha256sum RadarVPN.apk > RadarVPN.apk.sha256
-          gh release create "v$VERSION" RadarVPN.apk RadarVPN.apk.sha256 --target "${{ github.sha }}" --prerelease --title "Radar Android + TV $VERSION" --notes "Android 7+, Android TV, Google TV. Выбор страны выхода, защищённая привязка, новый значок. Сборки с временным сертификатом могут потребовать удаления предыдущей версии. Работа в России и видео 4K не подтверждены."
+          sha256sum RadarVPN.apk RadarCheck.apk radar-openvpn > SHA256SUMS
+          gh release create "v$VERSION" RadarVPN.apk RadarVPN.apk.sha256 radar-openvpn RadarCheck.apk SHA256SUMS assets/*.txt --target "${{ github.sha }}" --prerelease --title "Radar Android + TV $VERSION" --notes "Android 7+, Android TV, Google TV. OpenVPN для совместимых личных профилей, маршруты при переподключении. RadarCheck.apk — отдельная диагностика сети и YouTube. Сборки с временным сертификатом могут потребовать удаления предыдущей версии. Работа в России и видео 4K не подтверждены."

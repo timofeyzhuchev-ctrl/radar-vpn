@@ -19,7 +19,7 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
   static volatile int latency = 0, reserve = 0;
   volatile boolean stopped;
   CoreController core;
-  ParcelFileDescriptor tun;
+  ParcelFileDescriptor tun, guard;
   Thread worker;
   int port;
   String password;
@@ -66,7 +66,44 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
     return START_NOT_STICKY;
   }
 
+  Builder routes() throws Exception {
+    Builder builder =
+        new Builder()
+            .setSession("Radar VPN")
+            .setMtu(1500)
+            .addAddress("172.28.8.2", 30)
+            .addAddress("fd52:ab01:23::2", 126)
+            .addRoute("0.0.0.0", 0)
+            .addRoute("::", 0)
+            .addDnsServer("1.1.1.1")
+            .addDisallowedApplication(getPackageName());
+    if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false);
+
+    return builder;
+  }
+
+  void releaseGuard() {
+    try {
+      if (guard != null) guard.close();
+    } catch (Exception ignored) {
+    }
+    guard = null;
+  }
+
   synchronized void clear() {
+    // Keep both default routes occupied while the next endpoint is negotiated.
+    if (tun != null && !stopped) {
+      try {
+        ParcelFileDescriptor pending = routes().establish();
+        if (pending != null) {
+          releaseGuard();
+          guard = pending;
+        }
+      } catch (Exception unavailable) {
+        android.util.Log.w("RadarTest", "route_guard_failed");
+      }
+    }
+    if (stopped) releaseGuard();
     active = false;
     try {
       if (core != null) core.stopLoop();
@@ -89,19 +126,10 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
     JSONObject socks = listener(port, password);
     JSONArray ins = new JSONArray().put(socks);
     if (device) {
-      Builder builder =
-          new Builder()
-              .setSession("Radar VPN")
-              .setMtu(1500)
-              .addAddress("172.28.8.2", 30)
-              .addAddress("fd52:ab01:23::2", 126)
-              .addRoute("0.0.0.0", 0)
-              .addRoute("::", 0)
-              .addDnsServer("1.1.1.1")
-              .addDisallowedApplication(getPackageName());
-      if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false);
+      Builder builder = routes();
       tun = builder.establish();
       if (tun == null) throw new Net.Failure("Android не создал VPN");
+      releaseGuard();
       ins.put(
           new JSONObject()
               .put("protocol", "tun")
@@ -249,6 +277,7 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
           if (stopped) return;
           failed.clear();
           Thread.sleep(2500);
+          waitUntil = SystemClock.elapsedRealtime() + 100000;
         }
         if (cm.getActiveNetwork() == null) throw new Net.Failure("Нет подключения к интернету");
         List<JSONObject> list;
@@ -308,8 +337,8 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
             throw new Net.Failure("Время поиска истекло · обнови сервер");
           state = "Проверка конфигурации";
           details = Net.country(x) + "  ·  " + Net.name(x);
-          try {
-            JSONObject ob = Net.route(x);
+          try (Transport link = Transport.open(this, x)) {
+            JSONObject ob = link.outbound;
             launch(ob, false);
             verify(direct, mode, x);
             clear();

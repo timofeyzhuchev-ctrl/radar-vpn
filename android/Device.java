@@ -84,7 +84,9 @@ final class Device implements CoreCallbackHandler {
       if (connect) Tunnel.details = Net.country(x) + "  ·  " + Net.name(x);
       try {
         synchronized (mutex) {
-          measure(x, direct, mode);
+          try (Transport link = Transport.open(ctx, x)) {
+            measure(x, direct, mode, link.outbound);
+          }
         }
         if (Net.valid(x)) out.add(x);
       } catch (InterruptedException e) {
@@ -96,7 +98,7 @@ final class Device implements CoreCallbackHandler {
     return out;
   }
 
-  static void measure(JSONObject x, String direct, int mode) throws Exception {
+  static void measure(JSONObject x, String direct, int mode, JSONObject outbound) throws Exception {
     int port;
     try (ServerSocket sock = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
       port = sock.getLocalPort();
@@ -106,7 +108,7 @@ final class Device implements CoreCallbackHandler {
         new JSONObject()
             .put("log", new JSONObject().put("loglevel", "none"))
             .put("inbounds", new JSONArray().put(Tunnel.listener(port, password)))
-            .put("outbounds", new JSONArray().put(Net.route(x)));
+            .put("outbounds", new JSONArray().put(outbound));
     CoreController core = Libv2ray.newCoreController(new Device());
     try {
       core.startLoop(cfg.toString(), 0);

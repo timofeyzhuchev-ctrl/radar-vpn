@@ -18,11 +18,14 @@ unzip -p wg.aar classes.jar > wg.jar
 unzip -qo wg.jar 'com/wireguard/crypto/*.class'
 mkdir -p lib
 cp -R jni/* lib/
+if [[ ! -f lib/x86_64/libradarovpn.so ]];then (cd ..;bash openvpn/build.sh android);fi
+for abi in arm64-v8a armeabi-v7a x86 x86_64;do test -s "lib/$abi/libradarovpn.so";done
 "$tools/aapt2" compile --dir ../android/res -o res.zip
 "$tools/aapt2" link -o app.apk -I "$android" --manifest ../android/AndroidManifest.xml res.zip
 javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$android" -cp "classes.jar:wg.jar:$tools/core-lambda-stubs.jar" -d classes ../android/*.java
 "$tools/d8" --min-api 24 --lib "$android" --output dex classes.jar com/wireguard/crypto/*.class classes/net/radarvpn/tv/*.class
-zip -qr app.apk lib
+if [[ ! -d assets ]];then mkdir assets;cp ovpn-src/LICENSE assets/OpenVPN-MPL-2.0.txt;fi
+zip -qr app.apk lib assets
 zip -qj app.apk dex/classes.dex
 "$tools/zipalign" -f 4 app.apk aligned.apk
 umask 077

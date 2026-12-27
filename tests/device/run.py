@@ -19,14 +19,14 @@ def probe(before):
         "before",
         str(before).lower(),
     )
-    for _ in range(30):
+    for _ in range(45):
         time.sleep(1)
         s = shell("logcat", "-d", "-s", "RadarProbe:I")
         if "failed_" in s:
             raise RuntimeError(re.findall(r"failed_\w+", s)[-1])
         ok = "baseline_ok" if before else "tun_dns_ip_youtube_ok"
         if ok in s:
-            print(ok, flush=True)
+            print(next(line.split("RadarProbe")[-1] for line in s.splitlines() if ok in line), flush=True)
             return
     raise RuntimeError("probe timeout")
 
@@ -71,16 +71,11 @@ else:
 
 # The player stays visible. A 204 response alone never counts as video playback.
 shell("am", "start", "-W", "-n", "net.radarvpn.probe/.Playback")
-for _ in range(22):
+for _ in range(62):
     time.sleep(2)
     result = shell("logcat", "-d", "-s", "RadarPlayback:I")
-    if "video_advanced" in result:
-        print("video_advanced", flush=True)
-        break
-    if "error_" in result or "no_vpn" in result:
-        print(
-            "video_not_confirmed", re.findall(r"error_\d+|no_vpn", result), flush=True
-        )
+    if "result_" in result:
+        print(result, flush=True)
         break
 else:
     print("video_timeout", flush=True)

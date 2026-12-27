@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 old=build/previous.apk
-curl --retry 3 -fsSL https://github.com/timofeyzhuchev-ctrl/radar-vpn/releases/download/v6.0.8/RadarVPN.apk -o "$old"
-echo "32a1166041e066083eeeb9bc80e907a43261cacc0492fefb46e6214ee5eee55d  $old" | sha256sum -c -
+curl --retry 3 -fsSL https://github.com/timofeyzhuchev-ctrl/radar-vpn/releases/download/v6.1.9/RadarVPN.apk -o "$old"
+echo "4dad58a2533e32b6a1a184c5aa93d3a10bf02be6b7a07c8baea03cb578a2718e  $old" | sha256sum -c -
 adb install "$old"
 if adb install -r build/RadarVPN.apk >build/upgrade.log 2>&1 && grep -q Success build/upgrade.log; then
   echo "upgrade_success"
