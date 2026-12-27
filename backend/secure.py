@@ -29,7 +29,69 @@ cooldown = 0
 flow = None
 started = 0
 attempts = 0
+preset = None
+PRESET_KEY = "radar:v6:pending_login"
 logging.getLogger("telethon").setLevel(logging.CRITICAL)
+
+
+def credentials(data):
+    phone = re.sub(r"[\s().-]", "", str(data.get("phone", "")))
+    if not phone.startswith("+"):
+        phone = "+" + phone
+    h = str(data.get("hash", "")).strip()
+    api = str(data.get("api", "")).strip()
+    if (
+        re.fullmatch(r"\+[1-9][0-9]{6,14}", phone)
+        and re.fullmatch("[0-9a-fA-F]{32}", h)
+        and re.fullmatch("[1-9][0-9]{0,9}", api)
+        and int(api) <= 2147483647
+    ):
+        return dict(phone=phone, api=int(api), hash=h)
+
+
+def prepared():
+    global preset
+    if session or not preset or preset["expires"] <= time.time():
+        preset = None
+        return False
+    return True
+
+
+async def load_preset():
+    """Import once, before processing requests. Never send a code at boot."""
+    global preset
+    raw = os.environ.pop("RADAR_TG_SETUP", "")
+    preset = None
+    if session or not remote or not shared:
+        return
+    try:
+        if raw:
+            item = json.loads(raw)
+            ttl = int(item["expires"] - time.time())
+            fields = credentials(item)
+            if fields and 0 < ttl <= 86400:
+                value = box().encrypt(
+                    json.dumps(dict(fields, expires=item["expires"])).encode()
+                )
+                await remote.set(PRESET_KEY, value, ex=ttl, nx=True)
+        saved = await remote.get(PRESET_KEY)
+        if saved:
+            item = json.loads(box().decrypt(saved, ttl=86400))
+            if credentials(item) and time.time() < item["expires"]:
+                preset = dict(expires=item["expires"], sealed=saved)
+                logging.warning("Radar Telegram setup ready")
+    except Exception:
+        logging.warning("Radar Telegram setup unavailable")
+
+
+async def clear_preset():
+    global preset
+    preset = None
+    if remote:
+        try:
+            await remote.delete(PRESET_KEY)
+        except Exception:
+            logging.warning("Radar Telegram setup cleanup deferred to expiry")
 
 
 async def read(name):
@@ -69,6 +131,7 @@ async def init(conn):
         session = json.loads(box().decrypt(os.environ["TG_SESSION"].encode()))
     cooldown = await read("cooldown") or 0
     current = "saved" if session else "off"
+    await load_preset()
 
 
 def client(data=None):
@@ -83,7 +146,9 @@ def client(data=None):
         system_version="Server",
         app_version="6.0",
         flood_sleep_threshold=0,
-        request_retries=0,
+        # Telegram can redirect the initial request to the account's home DC.
+        request_retries=2 if data else 0,
+        raise_last_call_error=True,
         connection_retries=1,
         receive_updates=False,
         timeout=8,
@@ -93,6 +158,7 @@ def client(data=None):
 def status():
     return dict(
         status=current,
+        prepared=prepared(),
         checked=checked,
         wait=max(0, int(cooldown - time.time())),
         storage="shared" if shared else "local",
@@ -140,6 +206,7 @@ async def authorize(body):
                         if await tg.is_user_authorized() and not await tg.log_out():
                             return dict(error="logout")
                         await save("telegram", [])
+                        await clear_preset()
                         session = None
                         current = "off"
                     else:
@@ -157,22 +224,31 @@ async def authorize(body):
                         return dict(
                             error="rate", wait=int(65 - (time.time() - started))
                         )
-                    phone = str(body.get("phone", "")).strip()
-                    h = str(body.get("hash", "")).strip()
-                    api = str(body.get("api", ""))
-                    if (
-                        not re.fullmatch(r"\+[1-9]\d{6,14}", phone)
-                        or not re.fullmatch("[0-9a-fA-F]{32}", h)
-                        or not re.fullmatch("[1-9][0-9]{0,9}", api)
-                        or int(api) > 2147483647
-                    ):
+                    if body.get("prepared") is True:
+                        if not prepared():
+                            return dict(error="setup_expired")
+                        fields = credentials(
+                            json.loads(box().decrypt(preset["sealed"], ttl=86400))
+                        )
+                    else:
+                        fields = credentials(body)
+                    if not fields:
                         return dict(error="fields")
+                    phone, h, api = fields["phone"], fields["hash"], fields["api"]
                     await discard()
                     started = time.time()
                     attempts = 0
                     tg = client([int(api), h, ""])
                     await tg.connect()
                     sent = await tg.send_code_request(phone)
+                    delivery = {
+                        "SentCodeTypeApp": "app",
+                        "SentCodeTypeSms": "sms",
+                        "SentCodeTypeEmailCode": "email",
+                        "SentCodeTypeCall": "call",
+                    }.get(type(sent.type).__name__)
+                    if not delivery:
+                        return dict(error="delivery")
                     nonce = secrets.token_urlsafe(24)
                     flow = dict(
                         client=tg,
@@ -184,7 +260,7 @@ async def authorize(body):
                         step="code",
                     )
                     asyncio.create_task(expire_flow(nonce))
-                    return dict(step="code", nonce=nonce)
+                    return dict(step="code", nonce=nonce, delivery=delivery)
                 if (
                     not flow
                     or time.time() - started > 300
@@ -218,6 +294,7 @@ async def authorize(body):
                     await discard()
                     return dict(error="storage")
                 session = saved
+                await clear_preset()
                 current = "online"
                 checked = int(time.time())
                 await discard()
@@ -236,12 +313,16 @@ async def authorize(body):
         except (errors.PhoneCodeExpiredError, errors.PhoneCodeHashEmptyError):
             await discard()
             return dict(error="expired")
-        except (
-            errors.ApiIdInvalidError,
-            errors.PhoneNumberInvalidError,
-            errors.PhoneNumberBannedError,
-        ):
-            return dict(error="fields")
+        except (errors.ApiIdInvalidError, errors.ApiIdPublishedFloodError):
+            return dict(error="api")
+        except errors.PhoneNumberInvalidError:
+            return dict(error="phone")
+        except errors.PhoneNumberBannedError:
+            return dict(error="banned")
+        except errors.PhoneNumberFloodError:
+            return dict(error="phone_limit")
+        except errors.SendCodeUnavailableError:
+            return dict(error="delivery")
         except Exception:
             return dict(error="connection")
         finally:

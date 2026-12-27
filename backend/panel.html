@@ -7,7 +7,7 @@ input:not([type=checkbox]),select{width:100%;margin:5px 0 10px}input[type=checkb
 </style></head>
 <body><header><b><i>◎</i> RADAR</b><a href="/">На сайт</a><button id="exit" hidden>Выйти</button></header><div id="msg" role="status"></div>
 <main>
-<section id="login" hidden><em>КОНСОЛЬ АДМИНИСТРАТОРА</em><h1 id="welcome">Вход в Radar</h1><p>Открой Environment основного сервиса в Render. Скопируй значение ADMIN_TOKEN. Токен вводится только здесь.</p>
+<section id="login" hidden><em>КОНСОЛЬ АДМИНИСТРАТОРА</em><h1 id="welcome">Вход в Radar</h1><p>Открой <a href="https://dashboard.render.com/web/srv-dco1d4v40ujc738h6k3g/env" target="_blank" rel="noreferrer">Environment в Render</a>. Скопируй значение ADMIN_TOKEN. Токен вводится только здесь.</p>
 <form id="auth" autocomplete="off"><label>Токен администратора<input id="token" type="password" autocomplete="off" required></label><button class="accent">Войти</button></form></section>
 <div id="app" hidden>
 <nav id="menu"></nav>
@@ -27,8 +27,9 @@ input:not([type=checkbox]),select{width:100%;margin:5px 0 10px}input[type=checkb
 <div id="settings" hidden><h1>Автоматический поиск</h1><section><form id="edit"><label>Интервал сбора, с<input type="number" min="120" max="86400" id="discover" required></label><label>Интервал проверки, с<input type="number" min="120" max="86400" id="recheck" required></label><label><input id="autofind" type="checkbox"> Искать новые источники на GitHub, в каталогах и Telegram</label><button class="accent">Сохранить</button></form></section></div>
 <section id="telegram" hidden><em>TELEGRAM　/　АДМИНИСТРАТОР</em><h1>Подключение Telegram</h1><div id="tg" class="badge"></div><p id="store"></p><p id="tgmsg" role="status"></p>
 <form id="tgform" autocomplete="off">
+<div id="preset" hidden><p>Данные аккаунта подготовлены на сервере. Нажми «Получить код», когда у тебя будет доступ к Telegram. После подтверждения Radar сможет использовать этот аккаунт для поиска.</p><button id="manual" type="button">Ввести другие данные</button></div>
 <div id="send"><p>Используй отдельный аккаунт. Получи свои реквизиты в <a href="https://my.telegram.org/apps" target="_blank" rel="noreferrer">my.telegram.org</a>. Вход даст серверу доступ к этому аккаунту. Проверь адрес страницы перед вводом.</p>
-<label>Номер телефона<input id="phone" type="tel" placeholder="+7…" autocomplete="off" maxlength="16"></label>
+<label>Номер телефона<input id="phone" type="tel" placeholder="+7…" autocomplete="off" maxlength="32"></label>
 <label>API ID<input id="aid" inputmode="numeric" maxlength="10" autocomplete="off"></label>
 <label>API Hash<input type="password" id="hash" autocomplete="off" maxlength="32"></label></div>
 <label id="codeBox" hidden>Код из Telegram<input type="password" id="code" inputmode="numeric" autocomplete="off" maxlength="9"></label>
@@ -40,14 +41,14 @@ input:not([type=checkbox]),select{width:100%;margin:5px 0 10px}input[type=checkb
 <script>
 'use strict'
 const $=id=>document.getElementById(id),menus={overview:'Обзор',feeds:'Источники',telegram:'Telegram',history:'История',settings:'Настройки'}
-let page=location.pathname.endsWith('/telegram')?'telegram':location.hash.slice(1),step='send',nonce='',timer,init=false
+let page=location.pathname.endsWith('/telegram')?'telegram':location.hash.slice(1),step='send',nonce='',timer,init=false,prepared=false,manual=false
 const fmt=t=>t?new Date(t*1000).toLocaleString('ru'):'—'
 const label=(id,t)=>$(id).textContent=t
 const visible=(id,v)=>$(id).hidden=!v
 const btn=(text,cb)=>{const b=document.createElement('button');b.type='button';b.textContent=text;b.onclick=cb;return b}
 function list(id){const el=$(id);el.replaceChildren();return (t,buttons=[],speed)=>{const a=document.createElement('div');a.className='line';a.textContent=t;el.append(a);if(speed){let m=document.createElement('meter');m.min=0;m.max=Math.max(speed,50);m.value=speed;a.append(m)}if(buttons.length)a.append(document.createElement('br'),...buttons)}}
 function tab(name){page=Object.hasOwn(menus,name)?name:'overview';$('menu').replaceChildren();for(const [k,v] of Object.entries(menus)){visible(k,k===page);let b=btn(v,()=>{tab(k);history.replaceState(null,'',k==='telegram'?'/admin/telegram':'/admin#'+k)});if(k===page)b.className='on';$('menu').append(b)}}
-function login(){clearTimeout(timer);visible('app',false);visible('exit',false);visible('login',true);$('tgform').reset();nonce='';step='send';label('welcome',page==='telegram'?'Вход для Telegram':'Вход в Radar')}
+function login(){clearTimeout(timer);visible('app',false);visible('exit',false);visible('login',true);$('tgform').reset();nonce='';prepared=false;manual=false;change('send');label('welcome',page==='telegram'?'Вход для Telegram':'Вход в Radar')}
 async function request(path,data,token){
  const cfg={headers:{'X-Radar':'admin'}};if(token)cfg.headers.Authorization='Bearer '+token
  if(data){cfg.method='POST';cfg.headers['Content-Type']='application/json';cfg.body=JSON.stringify(data)}
@@ -74,6 +75,8 @@ function paint(d){
  add=list('logs');for(const [t,msg] of d.events)add(fmt(t)+'   '+msg)
  if(!init){for(const k in d.intervals)$(k).value=d.intervals[k];$('autofind').checked=d.autofind;init=true}
  const tg=d.telegram
+ prepared=tg.prepared&&!manual
+ change(step)
  label('tg',({online:'Аккаунт подключён',saved:'Сессия сохранена',off:'Нет сессии',expired:'Вход истёк'})[tg.status]+'  ·  '+fmt(tg.checked))
  label('store',tg.storage==='shared'?'Сессия зашифрована. После сброса бесплатного хранилища потребуется повторный вход.':'Локальное хранение. После перезапуска может потребоваться новый вход.')
  const signed=['saved','online'].includes(tg.status)
@@ -89,14 +92,19 @@ $('exit').onclick=async()=>{await request('end',{});location.reload()}
 $('add').onsubmit=e=>{e.preventDefault();action($('index').checked?'index':'add',{source:$('source').value,authorized:$('approved').checked,activate:$('activate').checked,command:$('command').value,button:$('button').value});$('approved').checked=$('activate').checked=false}
 $('edit').onsubmit=e=>{e.preventDefault();action('settings',{discover:+$('discover').value,recheck:+$('recheck').value,autofind:$('autofind').checked})}
 for(let b of document.querySelectorAll('[data-a]'))b.onclick=()=>{if(b.dataset.a!=='all'||confirm('Полный проход может занять много часов и израсходовать трафик. Запустить?'))action(b.dataset.a)}
-function change(s){step=s;visible('send',s==='send');visible('passBox',s==='password');visible('codeBox',s==='code');visible('cancel',s!=='send');label('go',s==='send'?'Получить код':s==='code'?'Подтвердить код':'Войти с паролем')}
+$('manual').onclick=()=>{manual=true;prepared=false;change('send');$('phone').focus()}
+function change(s){step=s;visible('preset',s==='send'&&prepared);visible('send',s==='send'&&!prepared);visible('passBox',s==='password');visible('codeBox',s==='code');visible('cancel',s!=='send');label('go',s==='send'?'Получить код':s==='code'?'Подтвердить код':'Войти с паролем')}
 async function connect(s){let payload={step:s,nonce}
- if(s==='send')Object.assign(payload,{api:$('aid').value.trim(),phone:$('phone').value.trim(),hash:$('hash').value.trim()})
+ if(s==='send'&&prepared)payload.prepared=true
+ else if(s==='send')Object.assign(payload,{api:$('aid').value.trim(),phone:$('phone').value.trim(),hash:$('hash').value.trim()})
  if(s==='code'||s==='password')payload[s]=$(s).value
- $('tgform').reset();$('go').disabled=true;label('tgmsg','Связь с Telegram…')
+ $('password').value='';$('code').value='';$('go').disabled=true;label('tgmsg','Связь с Telegram…')
  try{const d=await request('telegram',payload)
- if(d.error){label('tgmsg',({fields:'Проверь номер, API ID и API Hash.',code:'Неверный код.',password:'Неверный пароль.',expired:'Запрос истёк. Начни вход заново.',rate:'Повтори через '+(d.wait||60)+' с.',connection:'Telegram не ответил или отклонил запрос.',storage:'Не удалось сохранить сессию.'})[d.error]||'Проверь статус входа.');if(['expired','rate','storage'].includes(d.error))change('send');return}
- nonce=d.nonce||'';change(d.step||'send');label('tgmsg',d.step==='code'?'Введи код в течение пяти минут.':d.step==='password'?'Telegram запросил пароль 2FA.':'');await refresh()
+ if(d.error){if(d.error==='setup_expired')await refresh()
+ label('tgmsg',({setup_expired:'Срок подготовки истёк. Введи данные вручную.',api:'Telegram отклонил API ID или API Hash. Проверь их на my.telegram.org.',phone:'Проверь номер с кодом страны.',banned:'Telegram заблокировал этот номер.',phone_limit:'Telegram временно ограничил отправку кодов для номера. Попробуй позже.',delivery:'Способ подтверждения недоступен. Проверь вход в официальном приложении Telegram.',fields:'Проверь номер, API ID и API Hash.',code:'Неверный код.',password:'Неверный пароль.',expired:'Запрос истёк. Начни вход заново.',rate:'Повтори через '+(d.wait||60)+' с.',connection:'Telegram не ответил или отклонил запрос.',storage:'Не удалось сохранить сессию.'})[d.error]||'Проверь статус входа.');if(['expired','rate','storage'].includes(d.error))change('send');return}
+ $('tgform').reset()
+ const where={app:'Открой чат Telegram на устройстве, где уже выполнен вход.',sms:'Проверь SMS.',email:'Проверь электронную почту.',call:'Дождись звонка от Telegram.'}
+ nonce=d.nonce||'';change(d.step||'send');label('tgmsg',d.step==='code'?(where[d.delivery]||'')+' Введи код здесь в течение пяти минут.':d.step==='password'?'Telegram запросил пароль 2FA.':'');await refresh()
  }catch(e){label('tgmsg',e.message)}finally{$('go').disabled=false}}
 $('tgform').onsubmit=e=>{e.preventDefault();connect(step)}
 $('verify').onclick=()=>connect('verify');$('cancel').onclick=()=>connect('cancel');$('danger').onclick=()=>{if(confirm('Завершить эту сессию Telegram?'))connect('logout')}
