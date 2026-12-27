@@ -38,6 +38,7 @@ async def messages(src, activate=False, diagnosis=None):
             target = await tg.get_entity("@" + name)
             if getattr(target, "scam", False) or getattr(target, "fake", False):
                 raise ValueError("telegram_entity")
+            received = []
             if kind == "bot":
                 if not getattr(target, "bot", False):
                     raise ValueError("telegram_bot")
@@ -80,8 +81,12 @@ async def messages(src, activate=False, diagnosis=None):
                     await tg.send_message(target, command)
                     await asyncio.sleep(3)
                     if command == "/start":
-                        for m in await tg.get_messages(target, limit=2):
-                            if await accept_menu(m, src, config):
+                        inbox = await tg.get_messages(target, limit=3)
+                        if not any(not m.out for m in inbox):
+                            await asyncio.sleep(4)
+                            inbox = await tg.get_messages(target, limit=3)
+                        for m in inbox:
+                            if await accept_menu(m, src, config, received=received):
                                 break
                 elif (
                     activate
@@ -106,7 +111,8 @@ async def messages(src, activate=False, diagnosis=None):
                     return ""
             elif not isinstance(target, types.Channel) or not target.broadcast:
                 raise ValueError("channel")
-            return await collect(tg, target, diagnosis)
+            doc = await collect(tg, target, diagnosis)
+            return "\n".join([doc, *received]) if received else doc
         except errors.FloodWaitError as e:
             await secure.backoff(e.seconds)
             raise ValueError("telegram_rate")
@@ -137,51 +143,6 @@ async def collect(tg, target, diagnosis=None):
     for m in await tg.get_messages(target, limit=20):
         if not m.out and diagnosis is not None:
             diagnosis.add(delivery_type(m))
-            if getattr(m, "buttons", None):
-                import logging
-
-                for row in m.buttons[:6]:
-                    for b in row[:4]:
-                        labels = [
-                            word
-                            for word in (
-                                "vpn",
-                                "бесплат",
-                                "пробн",
-                                "тест",
-                                "доступ",
-                                "период",
-                                "ключ",
-                                "подключ",
-                                "подпис",
-                                "получ",
-                                "начать",
-                                "попроб",
-                                "актив",
-                                "free",
-                                "trial",
-                                "меню",
-                                "сервер",
-                                "настро",
-                                "установ",
-                                "профиль",
-                                "тариф",
-                                "помощ",
-                                "личн",
-                                "кабинет",
-                                "триал",
-                                "день",
-                                "дня",
-                                "час",
-                                "подар",
-                            )
-                            if word in b.text.casefold()
-                        ]
-                        logging.warning(
-                            "radar trial_button_%s_%s",
-                            type(b.button.type).__name__,
-                            "_".join(labels) or "other",
-                        )
         if m.out or re.search(
             r"оплат|купить|(?<!бес)платная|тариф|руб|прайс|price|payment|\bличн|персональн|private|personal|captcha|капч|[₽$€]",
             m.raw_text or "",
@@ -207,17 +168,7 @@ async def collect(tg, target, diagnosis=None):
                             )
                         ):
                             parts.append(value)
-                    url = getattr(b, "url", None)
-                    if (
-                        isinstance(url, str)
-                        and url.startswith("https://")
-                        and re.fullmatch(
-                            r"ссылка на подписку|конфигурация|subscription link",
-                            b.text.strip(),
-                            re.I,
-                        )
-                    ):
-                        parts.append(url)
+                    parts.extend(button_payload(b, diagnosis))
         parts.extend(
             e.url
             for e in (m.entities or [])
@@ -381,7 +332,7 @@ def menu_actions(m, config, recover=False):
     return actions
 
 
-async def accept_menu(m, src, config, recover=False):
+async def accept_menu(m, src, config, recover=False, received=None):
     actions = menu_actions(m, config, recover)
     if len(actions) != 1:
         return False
@@ -413,7 +364,20 @@ async def accept_menu(m, src, config, recover=False):
         ):
             return False
         await trials.commit(dict(s, clicked=True))
-    await actions[0].click()
+    response = await actions[0].click()
+    # A callback may show a transient alert instead of a new chat message.
+    note = getattr(response, "message", None)
+    if (
+        received is not None
+        and isinstance(note, str)
+        and len(note) <= 8192
+        and not re.search(
+            r"оплат|купить|тариф|captcha|капч|checkout|payment|invoice|[₽$€]",
+            note,
+            re.I,
+        )
+    ):
+        received.append(note)
     await asyncio.sleep(3)
     return True
 
@@ -422,3 +386,70 @@ async def safe_photo(m):
     if not m.file or not m.file.size or m.file.size > 1048576:
         raise ValueError("menu_image")
     return await m.download_media(file=bytes)
+
+
+def button_payload(button, diagnosis):
+    """Extract data only. Network access remains subject to trial_links."""
+    from urllib.parse import urlsplit, parse_qs, unquote
+
+    kind = getattr(getattr(button, "button", None), "type", None)
+    if not isinstance(kind, types.InlineButtonTypeUrl):
+        return []
+    url = kind.url
+    if not isinstance(url, str) or len(url) > 8192:
+        return []
+    if re.search(
+        r"buy|payment|checkout|invoice|subscribe|captcha|оплат|купить|картой|авториз|подтверд|[₽$€]",
+        button.text + " " + unquote(url),
+        re.I,
+    ):
+        return []
+    try:
+        u = urlsplit(url)
+        if (
+            u.scheme != "https"
+            or not u.hostname
+            or u.username
+            or u.password
+            or u.port not in (443, None)
+        ):
+            return []
+        if u.hostname in ("t.me", "telegram.me", "telegram.dog"):
+            diagnosis.add("telegram_app" if "startapp" in u.query else "telegram_link")
+            return []
+        if not re.search(
+            "подключ|получить ключ|конфигурац|ссылка на подписку|subscription link|connect|import|vpn|настроить",
+            button.text,
+            re.I,
+        ):
+            return []
+        params = parse_qs(u.query, max_num_fields=16)
+        candidates = []
+        for k in ("config", "url", "sub", "subscription", "link"):
+            if len(params.get(k, [])) == 1:
+                candidates.append(params[k][0])
+        if u.fragment:
+            candidates.append(unquote(u.fragment))
+        result = [
+            s
+            for s in candidates
+            if s.startswith(
+                (
+                    "https://",
+                    "vless://",
+                    "ss://",
+                    "vmess://",
+                    "trojan://",
+                    "hy2://",
+                    "hysteria2://",
+                )
+            )
+            and not re.search(r"\s", s)
+        ]
+        if len(set(result)) == 1:
+            diagnosis.add("embedded")
+            return result[:1]
+        diagnosis.add("provider_url")
+        return [url] if not result else []
+    except ValueError:
+        return []

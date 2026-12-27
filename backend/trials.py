@@ -327,10 +327,10 @@ async def inspect_pending():
     async with guard:
         if (
             state["phase"] != "paused"
-            or state.get("reason") != "menu"
+            or state.get("reason") not in ("menu", "menu_web")
             or not state.get("enabled")
             or not state.get("menu_recovery")
-            or state.get("inspected")
+            or state.get("inspected_links")
             or state.get("nodes")
             or state.get("link")
             or expired(state)
@@ -338,5 +338,7 @@ async def inspect_pending():
             or not 0 <= time.time() - state.get("since", 0) < 86400
         ):
             return False
-        await commit(dict(state, phase="checking", inspected=True))
+        await commit(
+            dict(state, phase="checking", inspected=True, inspected_links=True)
+        )
         return True
