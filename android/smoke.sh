@@ -29,11 +29,18 @@ adb shell am start -W -n net.radarvpn.tv/.Main
 sleep 3
 adb shell pidof net.radarvpn.tv
 adb exec-out screencap -p > build/radar-landscape.png
+focus(){
+  adb shell uiautomator dump /sdcard/focus.xml >/dev/null
+  adb shell cat /sdcard/focus.xml | python -c 'import xml.etree.ElementTree as ET,sys; print("focus",[(x.get("text"),x.get("content-desc"),x.get("bounds")) for x in ET.fromstring(sys.stdin.read()).iter("node") if x.get("focused")=="true"])'
+}
+focus
 adb shell input keyevent KEYCODE_DPAD_RIGHT
+focus
 adb shell input keyevent KEYCODE_DPAD_LEFT
+focus
 adb shell input keyevent KEYCODE_DPAD_CENTER
 sleep 2
 adb shell uiautomator dump /sdcard/radar.xml
-adb shell cat /sdcard/radar.xml | grep -F 'Публичный VPN'
+adb shell cat /sdcard/radar.xml | python -c 'import xml.etree.ElementTree as ET,sys; labels=[x.get("text") for x in ET.fromstring(sys.stdin.read()).iter("node")]; print(labels);assert "Публичный VPN" in labels' 
 adb shell input keyevent KEYCODE_BACK
 adb shell pidof net.radarvpn.tv

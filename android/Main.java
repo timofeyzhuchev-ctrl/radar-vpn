@@ -23,7 +23,7 @@ public class Main extends Activity {
   boolean tv, servers = false;
   SharedPreferences p;
   TextView status, stats;
-  Button action;
+  Button action, chooseCountry, recheck;
   Radar radar;
   Trace graph;
   Thread scanner;
@@ -109,7 +109,7 @@ public class Main extends Activity {
                 ? new int[] {0xffe4f5fc, 0xfff5f9ff, 0xffdcf5f4}
                 : new int[] {0xff0c2031, 0xff070c14, 0xff08191d}));
     LinearLayout body = group(false);
-    body.setPadding(d(tv ? 32 : 12), d(24), d(tv ? 32 : 12), d(24));
+    body.setPadding(d(tv ? 32 : 12), d(tv ? 8 : 16), d(tv ? 32 : 12), d(tv ? 8 : 16));
     scroll.addView(body);
     LinearLayout screen = group(false);
     screen.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -231,6 +231,23 @@ public class Main extends Activity {
                 .withEndAction(() -> root.removeView(layer))
                 .start(),
         930);
+  }
+
+  public boolean dispatchKeyEvent(KeyEvent event) {
+    if (tv
+        && section == 0
+        && event.getAction() == KeyEvent.ACTION_DOWN
+        && event.getRepeatCount() == 0) {
+      View here = getCurrentFocus();
+      if (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_RIGHT && (here == null || here == radar)) {
+        return chooseCountry.requestFocus();
+      }
+      if (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_LEFT
+          && (here == chooseCountry || here == action || here == recheck)) {
+        return radar.requestFocus();
+      }
+    }
+    return super.dispatchKeyEvent(event);
   }
 
   void notice(String msg) {
@@ -452,6 +469,10 @@ public class Main extends Activity {
     page.addView(layout, -1, -2);
     radar = new Radar();
     int side = Math.min(d(tv ? 306 : 278), getResources().getDisplayMetrics().widthPixels - d(38));
+    if (tv)
+      side =
+          Math.min(
+              side, Math.max(d(170), getResources().getDisplayMetrics().heightPixels - d(218)));
     left.addView(radar, side, side);
     status = label("", tv ? 21 : 18, ICE);
     add(left, status);
@@ -482,19 +503,32 @@ public class Main extends Activity {
                         })
                     .show());
     String country = p.getString("country", "");
-    add(
-        right,
+    chooseCountry =
         key(
             "Страна   ·   "
                 + (country.isEmpty() ? "Авто" : Net.flag(country) + " " + country)
                 + "   ⌄",
-            v -> countries()));
+            v -> countries());
+    add(right, chooseCountry);
     add(right, action);
 
-    add(right, key("Обновить поиск", v -> update()));
+    recheck = key("Обновить поиск", v -> update());
+    add(right, recheck);
+    if (tv) {
+      radar.setId(View.generateViewId());
+      chooseCountry.setId(View.generateViewId());
+      radar.setNextFocusRightId(chooseCountry.getId());
+      for (View b : new View[] {chooseCountry, action, recheck})
+        b.setNextFocusLeftId(radar.getId());
+    }
+    if (Build.VERSION.SDK_INT >= 26) radar.setFocusedByDefault(true);
     trialLine = label("", 14, ICE);
     right.addView(trialLine);
-    radar.requestFocus();
+    radar.requestFocusFromTouch();
+    radar.post(
+        () -> {
+          if (section == 0 && !isFinishing() && !isDestroyed()) radar.requestFocus();
+        });
     refresh();
   }
 
