@@ -177,31 +177,7 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
                 .getBytes("US-ASCII"));
         if (upload > 0) o.write(new byte[upload]);
         o.flush();
-        InputStream in = ssl.getInputStream();
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        byte[] buf = new byte[8192];
-        int size;
-        while ((size = in.read(buf)) != -1) {
-          bytes.write(buf, 0, size);
-          if (bytes.size() > 700000) throw new IOException();
-        }
-        String res = bytes.toString("ISO-8859-1");
-        int sep = res.indexOf("\r\n\r\n");
-        if (sep < 0 || !res.startsWith("HTTP/1.1 " + code + " ")) throw new IOException();
-        String payload = res.substring(sep + 4);
-        if (res.substring(0, sep).toLowerCase(Locale.ROOT).contains("transfer-encoding: chunked")) {
-          StringBuilder result = new StringBuilder();
-          int i = 0;
-          while (i < payload.length()) {
-            int j = payload.indexOf("\r\n", i);
-            int len = Integer.parseInt(payload.substring(i, j).split(";")[0], 16);
-            if (len == 0) break;
-            result.append(payload, j + 2, j + 2 + len);
-            i = j + 4 + len;
-          }
-          return result.toString();
-        }
-        return payload;
+        return Response.read(ssl.getInputStream(),code);
       }
     }
   }

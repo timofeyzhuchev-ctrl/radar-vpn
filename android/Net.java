@@ -100,12 +100,14 @@ final class Net {
         h = x.optDouble("history", 0);
     if (mode == 1) return speed;
     if (mode == 2) return -lat;
-    if (mode == 4) return h + st;
+    double loss = x.optDouble("dnsLoss", 0.5);
+    if (mode == 4) return h + st - loss;
     double lifetime =
         x.optLong("expires") == 0 ? .5 : Math.min(1, (x.optLong("expires") - now()) / 3600.);
     return Math.log1p(speed) * 12
         + 1500 / (lat + 40)
         + 17 * st
+        - 25 * loss
         + 14 * h
         + 3 * lifetime
         + (mode == 3 && speed >= 25 ? 100 : 0);

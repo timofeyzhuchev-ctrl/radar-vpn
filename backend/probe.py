@@ -1,4 +1,5 @@
 import os, asyncio, json, socket, time, statistics, ipaddress, ssl, httpx
+from .loss import dns_loss
 from .protocols import resolve, outbound, goodip
 
 XR = os.getenv("XRAY", "./xray")
@@ -61,7 +62,7 @@ async def probe(n, direct):
                 listen="127.0.0.1",
                 port=port,
                 protocol="socks",
-                settings=dict(auth="noauth"),
+                settings=dict(auth="noauth", udp=True, ip="127.0.0.1"),
             )
         ],
         outbounds=[ob],
@@ -96,7 +97,11 @@ async def probe(n, direct):
             proxy=f"socks5://127.0.0.1:{port}", trust_env=False, timeout=6
         ) as c:
             result = await measure(c, direct)
-            return dict(result, node=dict(n, host=ip))
+            try:
+                loss = await asyncio.wait_for(dns_loss(port), 3)
+            except (TimeoutError, OSError, asyncio.IncompleteReadError):
+                loss = None
+            return dict(result, node=dict(n, host=ip), dnsLoss=loss)
     finally:
         if p.returncode is None:
             try:

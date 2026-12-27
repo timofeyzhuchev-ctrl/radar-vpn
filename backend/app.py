@@ -114,7 +114,33 @@ async def fetch(src):
             return buf.decode("utf-8-sig"), exp
 
 
-async def source(s):
+def subscription_links(text):
+    # Only directories dedicated to public subscriptions can be enabled.
+    # Never follow an arbitrary link from a bot or channel.
+    prefixes = tuple(
+        p
+        for p in os.environ.get("PUBLIC_FEED_PREFIXES", "").split(",")
+        if p.endswith("/") and valid(p) and len(urlsplit(p).path) > 1
+    )
+    found = []
+    if not prefixes:
+        return found
+    for link in re.findall(r'https://[^<>"\s]+', text):
+        if (
+            link.startswith(prefixes)
+            and len(link) < 400
+            and re.fullmatch(r"https://[a-zA-Z0-9.-]+/[a-zA-Z0-9_./-]+", link)
+            and ".." not in link
+            and valid(link)
+            and link not in found
+        ):
+            found.append(link)
+            if len(found) == 3:
+                break
+    return found
+
+
+async def source(s, nested=False):
     for i in range(2):
         try:
             data, expiry = await asyncio.wait_for(fetch(s), 35)
@@ -133,6 +159,11 @@ async def source(s):
                 return result, bad
 
             records, bad = await asyncio.to_thread(read)
+            if nested:
+                return records
+            if s.startswith(("bot:", "channel:")):
+                for link in subscription_links(data):
+                    records.update(await source(link, nested=True))
             info[s] = dict(
                 candidates=len(records), invalid=bad, time=clock(), status="ok"
             )
@@ -141,7 +172,8 @@ async def source(s):
             if not i and isinstance(e, (TimeoutError, httpx.TransportError)):
                 await asyncio.sleep(1)
                 continue
-            info[s] = dict(status=reason(e), time=clock())
+            if not nested:
+                info[s] = dict(status=reason(e), time=clock())
             log("source " + reason(e))
             return {}
 
@@ -319,7 +351,7 @@ async def index():
 
 
 REPO = "timofeyzhuchev-ctrl/radar-vpn"
-release_url = f"https://github.com/{REPO}/releases/download/v5.0.4/RadarVPN.apk"
+release_url = f"https://github.com/{REPO}/releases/download/v5.0.6/RadarVPN.apk"
 release_until = 0
 release_lock = asyncio.Lock()
 

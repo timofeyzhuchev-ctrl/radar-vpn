@@ -43,6 +43,31 @@ class Radar(unittest.TestCase):
             with self.assertRaises(Exception):
                 parse(s)
 
+    def test_links(self):
+        from unittest.mock import patch
+
+        prefix = (
+            "https://raw.githubusercontent.com/nikita29a/FreeProxyList/main/mirror/"
+        )
+        url = prefix + "1.txt"
+        with patch.dict(os.environ, PUBLIC_FEED_PREFIXES=prefix):
+            self.assertEqual(
+                app.subscription_links(
+                    " ".join(
+                        [
+                            url,
+                            url,
+                            url + "?token=x",
+                            prefix + "../private",
+                            "https://localhost/file",
+                        ]
+                    )
+                ),
+                [url],
+            )
+        with patch.dict(os.environ, PUBLIC_FEED_PREFIXES=""):
+            self.assertEqual(app.subscription_links(url), [])
+
     def test_live_parse(self):
         async def run():
             raw, _ = await app.fetch(app.sources[0])
