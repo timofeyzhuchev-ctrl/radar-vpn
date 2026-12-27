@@ -68,3 +68,52 @@ for _ in range(60):
 else:
     print(events, flush=True)
     raise RuntimeError("No active VPN confirmed")
+
+# The player stays visible. A 204 response alone never counts as video playback.
+shell("am", "start", "-W", "-n", "net.radarvpn.probe/.Playback")
+for _ in range(22):
+    time.sleep(2)
+    result = shell("logcat", "-d", "-s", "RadarPlayback:I")
+    if "video_advanced" in result:
+        print("video_advanced", flush=True)
+        break
+    if "error_" in result or "no_vpn" in result:
+        print(
+            "video_not_confirmed", re.findall(r"error_\d+|no_vpn", result), flush=True
+        )
+        break
+else:
+    print("video_timeout", flush=True)
+shell("am", "force-stop", "net.radarvpn.probe")
+
+# Toggle connectivity only on the disposable GitHub Actions emulator.
+if shell("getprop", "ro.kernel.qemu") != "1":
+    raise RuntimeError("Network interruption requires emulator")
+try:
+    shell("svc", "wifi", "disable")
+    shell("svc", "data", "disable")
+    for _ in range(35):
+        time.sleep(2)
+        events = shell("logcat", "-d", "-s", "RadarTest:I")
+        if "waiting_network" in events:
+            print("network_loss_detected", flush=True)
+            break
+    else:
+        raise RuntimeError("Could not confirm network loss")
+finally:
+    shell("svc", "wifi", "enable")
+    shell("svc", "data", "enable")
+
+for _ in range(36):
+    time.sleep(3)
+    events = shell("logcat", "-d", "-s", "RadarTest:I").split("waiting_network")[-1]
+    if "active" in events:
+        shell("logcat", "-c")
+        probe(False)
+        print("reconnect_verified", flush=True)
+        break
+    if "stopped:" in events:
+        print(events, flush=True)
+        raise RuntimeError("Tunnel recovery failed")
+else:
+    raise RuntimeError("No tunnel after network loss")

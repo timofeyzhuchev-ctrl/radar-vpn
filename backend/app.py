@@ -259,12 +259,19 @@ async def run():
                     ) as c:
                         direct, _ = await trace(c)
                     order = [x["id"] for x in live()]
-                    order += random.sample(list(pool), min(len(pool), attempts))
-                    order = list(dict.fromkeys(order))
-                    for i in range(0, len(order), 2):
-                        await asyncio.gather(
-                            *(check(k, direct) for k in order[i : i + 2])
+                    remaining = list(pool.keys() - set(order))
+                    random.shuffle(remaining)
+                    for batch in range(2):
+                        offset = len(order) if batch else 0
+                        order.extend(
+                            remaining[batch * attempts : (batch + 1) * attempts]
                         )
+                        for i in range(offset, len(order), 2):
+                            await asyncio.gather(
+                                *(check(k, direct) for k in order[i : i + 2])
+                            )
+                        if live() or signals.is_set() or len(order) >= len(pool):
+                            break
                     log("checks " + str(len(order)) + " failures " + str(dict(counts)))
                 last = clock()
             stage = "idle"
@@ -385,7 +392,24 @@ async def download():
                         )
             except Exception as e:
                 log("release " + reason(e))
-            release_until = clock() + 180
+                # Shared egress IPs can hit the unauthenticated GitHub API quota.
+                try:
+                    async with httpx.AsyncClient(timeout=5) as c:
+                        feed = await c.get(f"https://github.com/{REPO}/releases.atom")
+                        feed.raise_for_status()
+                        versions = re.findall(
+                            r"/releases/tag/v5\.0\.([0-9]{1,8})[^0-9]", feed.text
+                        )
+                        if versions:
+                            build = max(map(int, versions))
+                            direct = f"https://github.com/{REPO}/releases/download/v5.0.{build}/RadarVPN.apk"
+                            if build >= int(
+                                release_url.split("/")[-2].split(".")[-1]
+                            ) and (await c.head(direct)).status_code in (200, 302):
+                                release_url = direct
+                except Exception as exc:
+                    log("release_fallback " + reason(exc))
+            release_until = clock() + 90
     return RedirectResponse(release_url)
 
 

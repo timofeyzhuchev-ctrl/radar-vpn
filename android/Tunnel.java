@@ -177,7 +177,7 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
                 .getBytes("US-ASCII"));
         if (upload > 0) o.write(new byte[upload]);
         o.flush();
-        return Response.read(ssl.getInputStream(),code);
+        return Response.read(ssl.getInputStream(), code);
       }
     }
   }
@@ -219,9 +219,21 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
       long waitUntil = SystemClock.elapsedRealtime() + 100000;
       String last = prefs.getString("last", "");
       Set<String> failed = new HashSet<>();
+      boolean recovering = false;
       for (int cycle = 0; cycle < 3 && !stopped; cycle++) {
         state = cycle == 0 ? "Поиск источников" : "Переподключение";
         ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+        if (cm.getActiveNetwork() == null && recovering) {
+          state = "Переподключение · ожидание сети";
+          android.util.Log.i("RadarTest", "waiting_network");
+          long deadline = SystemClock.elapsedRealtime() + 120000;
+          while (!stopped
+              && cm.getActiveNetwork() == null
+              && SystemClock.elapsedRealtime() < deadline) Thread.sleep(1500);
+          if (stopped) return;
+          failed.clear();
+          Thread.sleep(2500);
+        }
         if (cm.getActiveNetwork() == null) throw new Net.Failure("Нет подключения к интернету");
         List<JSONObject> list;
         try {
@@ -247,6 +259,11 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
         try {
           direct = Net.ip(Net.read(Net.TRACE, 16384));
         } catch (Exception e) {
+          if (recovering && cycle < 2) {
+            state = "Переподключение · проверка сети";
+            Thread.sleep(4500);
+            continue;
+          }
           throw new Net.Failure("Недоступна проверка внешнего IP");
         }
         state = "Обнаружено серверов · " + list.size();
@@ -277,6 +294,7 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
             since = SystemClock.elapsedRealtime();
             reserve = Math.max(0, list.size() - 1 - failed.size());
             active = true;
+            recovering = true;
             state = "VPN активен";
             android.util.Log.i("RadarTest", "active");
             requested = null;
@@ -309,13 +327,20 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
               }
             }
             android.util.Log.w("RadarTest", err);
+            if (active) {
+              waitUntil = SystemClock.elapsedRealtime() + 100000;
+              failed.clear();
+              android.util.Log.i("RadarTest", "lost_connection");
+            }
             failed.add(key);
             state = "Переподключение";
           } finally {
             clear();
           }
+          if (cm.getActiveNetwork() == null) break;
         }
         if (requested != null) break;
+        if (cycle == 1 && recovering) failed.clear();
         if (!stopped) Thread.sleep(3500);
       }
     } catch (Net.Failure e) {
