@@ -120,7 +120,7 @@ async def download(url, private=False):
     )
 
 
-async def validate(gen):
+async def validate(gen, log=None):
     snapshot = trials.state
     if trials.expired(snapshot):
         await trials.finish(gen, phase="expired", reports=[], nodes=[])
@@ -142,8 +142,27 @@ async def validate(gen):
             report = await asyncio.wait_for(
                 probe(node, direct), 42 if node.get("proto") == "openvpn" else 24
             )
-        except Exception:
+        except Exception as exc:
+            if log:
+                reason = (
+                    str(exc)
+                    if type(exc) == ValueError
+                    and str(exc)
+                    in (
+                        "ip",
+                        "dns",
+                        "youtube",
+                        "download",
+                        "udp_dns",
+                        "core",
+                        "startup",
+                    )
+                    else type(exc).__name__
+                )
+                log("trial_probe_" + reason)
             continue
+        if log:
+            log("trial_verified_" + str(len(reports) + 1))
         report.update(
             id=identity(node),
             expires=snapshot.get("expires", 0),
@@ -168,6 +187,20 @@ async def cycle(sources, allowed, log, persist):
         log("trial_menu_inspect")
     if secure.session and await trials.resume_delivery():
         log("trial_read_only")
+    async with trials.guard:
+        old = trials.state
+        if (
+            old["phase"] == "paused"
+            and old.get("nodes")
+            and old.get("enabled")
+            and not trials.expired(old)
+            and old.get("retries", 0) < 2
+            and old.get("source") in sources
+        ):
+            await trials.commit(
+                dict(old, phase="checking", retries=old.get("retries", 0) + 1)
+            )
+            log("trial_retest_existing")
     s = trials.state
     gen = s.get("generation", 0)
     if s["phase"] not in ("seeking", "held", "checking"):
@@ -273,7 +306,7 @@ async def cycle(sources, allowed, log, persist):
             remaining=left if left >= 0 else s.get("remaining", -1),
         )
     log("trial_nodes_" + str(len(trials.state.get("nodes", []))))
-    await validate(gen)
+    await validate(gen, log)
     log("trial_" + trials.state["phase"])
     if trials.state.get("reason"):
         log("trial_reason_" + trials.state["reason"])
@@ -286,7 +319,7 @@ async def worker(*args):
             async with asyncio.timeout(220):
                 await cycle(*args)
         except Exception as exc:
-            args[2]("trial_check " + type(exc).__name__)
+            args[2]("trial_check_" + type(exc).__name__)
             if trials.state["phase"] in ("seeking", "checking"):
                 try:
                     await trials.finish(trials.state["generation"], phase="paused")

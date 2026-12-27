@@ -70,7 +70,25 @@ class Radar(unittest.TestCase):
 
     def test_live_parse(self):
         async def run():
-            raw, _ = await app.fetch(app.sources[0])
+            # Still require a live list and real Xray parsing if a mirror returns HTTP 503.
+            for src in app.sources[:2]:
+                try:
+                    raw, _ = await app.fetch(src)
+                    break
+                except httpx.HTTPStatusError as e:
+                    if e.response.status_code not in (502, 503, 504):
+                        raise
+                except httpx.TransportError:
+                    pass
+            else:
+                async with httpx.AsyncClient(timeout=20) as c:
+                    r = await c.get(
+                        "https://api.github.com/repos/nikita29a/FreeProxyList/contents/mirror/1.txt?ref=main",
+                        headers={"Accept": "application/vnd.github.raw+json"},
+                    )
+                    r.raise_for_status()
+                    self.assertLessEqual(len(r.content), 8000000)
+                    raw = r.text
             tested = set()
             for line in rows(raw):
                 try:
