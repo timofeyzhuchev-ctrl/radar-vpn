@@ -138,12 +138,13 @@ async def receive(tg, target, activate, diagnosis):
         raise ValueError("identity")
     inbox = await tg.get_messages(target, limit=10)
     doc = payload(inbox)
-    if continuation and not links(doc) and "vless://" not in doc:
+    if continuation and not copied(inbox) and not links(doc) and "vless://" not in doc:
         await membership(tg, inbox)
         inbox = await tg.get_messages(target, limit=10)
         doc = payload(inbox)
     if (
         not links(doc)
+        and not copied(inbox)
         and activate
         and not re.search(
             "captcha|капч|подтверд|авториз|подпиш|согласи|vless://", doc, re.I
@@ -175,7 +176,9 @@ async def receive(tg, target, activate, diagnosis):
         diagnosis.update(delivery_type(m) for m in inbox if not m.out)
         if "https://" in doc:
             diagnosis.add("link")
-    return doc
+    result = Delivery(doc)
+    result.feed = copied(inbox)
+    return result
 
 
 def gate(inbox):
@@ -341,3 +344,61 @@ def describe(inbox):
                     type(b.button.type).__name__,
                     "_".join(tags).replace(" ", "") or "other",
                 )
+
+
+def valid_feed(url):
+    try:
+        u = urlsplit(url)
+        return bool(
+            len(url) <= 2048
+            and u.scheme == "https"
+            and u.hostname == u.netloc
+            and re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z]{2,24}", u.netloc)
+            and not u.fragment
+            and len(u.path + u.query) >= 12
+            and not re.search(
+                r"\.\.|[\s\\]|checkout|payment|invoice|login|purchase|/buy/",
+                unquote(url),
+                re.I,
+            )
+        )
+    except ValueError:
+        return False
+
+
+class Delivery(str):
+    feed = None
+
+
+def copied(inbox):
+    for m in inbox:
+        if m.out or getattr(m, "fwd_from", None) or getattr(m, "via_bot_id", None):
+            continue
+        for row in m.buttons or []:
+            for b in row:
+                kind = b.button.type
+                if isinstance(kind, types.InlineButtonTypeCopy) and re.search(
+                    "скопировать ссылку|копировать ссылку|copy link", b.text, re.I
+                ):
+                    url = kind.copy_text.strip()
+                    if valid_feed(url):
+                        return url
+    return None
+
+
+async def pinned(url):
+    from .protocols import resolve
+    import httpx
+
+    if not valid_feed(url):
+        raise ValueError("invalid_feed")
+    host = urlsplit(url).hostname
+    ip = await resolve(host)
+    return httpx.URL(url).copy_with(host=ip), dict(
+        headers={
+            "Host": host,
+            "User-Agent": "RadarVPN/6.1.10",
+            "Accept": "text/plain, application/json, */*",
+        },
+        extensions={"sni_hostname": host},
+    )

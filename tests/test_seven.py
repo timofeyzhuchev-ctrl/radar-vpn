@@ -68,3 +68,25 @@ class TestDirect(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(check("Подпишись на канал https://t.me/unitfeed и @sponsor"))
         self.assertFalse(check("Подпишись на канал @unitfeed за 10 ₽"))
+
+    async def test_copy_only(self):
+        url = "https://feed.example/private/token-12345"
+        btn = Item(
+            text="Скопировать ссылку",
+            button=Item(type=seven.types.InlineButtonTypeCopy(copy_text=url)),
+        )
+        msg = Item(out=False, buttons=[[btn]])
+        self.assertEqual(seven.copied([msg]), url)
+        msg.fwd_from = True
+        self.assertIsNone(seven.copied([msg]))
+        for bad in (
+            "https://localhost/12345678912345",
+            "https://127.0.0.1/12345678912345",
+            "https://unit.invalid/checkout/123456789",
+            "https://abc@unit.invalid/sub/abcdefghijklmnop",
+        ):
+            self.assertFalse(seven.valid_feed(bad))
+        with patch("backend.protocols.resolve", AsyncMock(return_value="1.1.1.1")):
+            address, options = await seven.pinned(url)
+            self.assertEqual(address.host, "1.1.1.1")
+            self.assertEqual(options["extensions"]["sni_hostname"], "feed.example")

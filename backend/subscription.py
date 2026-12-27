@@ -36,8 +36,10 @@ async def acquire(src, activate, allowed):
     records = await asyncio.to_thread(private_records, doc, 64)
     exp, left = quota(doc.lower())
     link = next(iter(seven.links(doc) if src == seven.SOURCE else allowed(doc)), None)
+    if src == seven.SOURCE and isinstance(doc, seven.Delivery) and doc.feed:
+        link = doc.feed
     if link:
-        extra, exp2, left2 = await download(link)
+        extra, exp2, left2 = await download(link, src == seven.SOURCE)
         records.update(extra)
         if exp2:
             exp = min(exp or exp2, exp2)
@@ -80,11 +82,19 @@ async def acquire(src, activate, allowed):
     )
 
 
-async def download(url):
+async def download(url, private=False):
+    import logging
+
+    opts = {}
+    if private:
+        url, opts = await seven.pinned(url)
+        logging.warning("radar trial_feed_validated")
     async with httpx.AsyncClient(
         timeout=9, follow_redirects=False, trust_env=False
     ) as c:
-        async with c.stream("GET", url) as r:
+        async with c.stream("GET", url, **opts) as r:
+            if private:
+                logging.warning("radar trial_feed_http_%d", r.status_code)
             r.raise_for_status()
             exp, left = quota(r.headers.get("subscription-userinfo", "").lower())
             buf = bytearray()
@@ -92,6 +102,17 @@ async def download(url):
                 if len(buf) + len(chunk) > 1500000:
                     raise ValueError("size")
                 buf.extend(chunk)
+    if private:
+        kind = (
+            "html"
+            if b"<html" in buf[:500].lower()
+            else (
+                "json"
+                if buf[:1] in (b"[", b"{")
+                else "links" if b"://" in buf else "encoded"
+            )
+        )
+        logging.warning("radar trial_format_%s", kind)
     return (
         await asyncio.to_thread(private_records, buf.decode("utf-8-sig"), 64),
         exp,
@@ -238,13 +259,13 @@ async def cycle(sources, allowed, log, persist):
         await trials.finish(gen, **data)
     elif s.get("link") and s["phase"] == "held":
         if not (
-            seven.links(s["link"])
+            seven.valid_feed(s["link"])
             if s.get("source") == seven.SOURCE
             else allowed(s["link"])
         ):
             await trials.finish(gen, phase="paused", reports=[])
             return
-        nodes, exp, left = await download(s["link"])
+        nodes, exp, left = await download(s["link"], s.get("source") == seven.SOURCE)
         await trials.finish(
             gen,
             nodes=list(nodes.values()),
