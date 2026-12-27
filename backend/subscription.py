@@ -60,6 +60,7 @@ async def acquire(src, activate, allowed):
                         "payment",
                         "attachment",
                         "link",
+                        *sorted(k for k in diagnosis if k.startswith("handoff_")),
                         "telegram_app",
                         "telegram_link",
                         "embedded",

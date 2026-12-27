@@ -168,6 +168,21 @@ async def collect(tg, target, diagnosis=None):
                             )
                         ):
                             parts.append(value)
+                    if isinstance(
+                        kind, types.InlineButtonTypeUrl
+                    ) and kind.url.startswith(
+                        (
+                            "https://t.me/",
+                            "https://telegram.me/",
+                            "https://telegram.dog/",
+                        )
+                    ):
+                        from .handoff import classify
+
+                        diagnosis.add(
+                            "handoff_"
+                            + classify(kind.url, getattr(target, "username", None))
+                        )
                     parts.extend(button_payload(b, diagnosis))
         parts.extend(
             e.url
