@@ -585,7 +585,7 @@ async def index():
 
 REPO = "timofeyzhuchev-ctrl/radar-vpn"
 release_base = f"https://github.com/{REPO}/releases/download/"
-release_url = release_base + "v6.1.10/RadarVPN.apk"
+release_url = release_base + "v6.1.13/RadarVPN.apk"
 release_lock = asyncio.Lock()
 release_until = 0
 

@@ -397,7 +397,7 @@ async def pinned(url):
     return httpx.URL(url).copy_with(host=ip), dict(
         headers={
             "Host": host,
-            "User-Agent": "RadarVPN/6.1.10",
+            "User-Agent": "RadarVPN/6.1.13",
             "Accept": "text/plain, application/json, */*",
         },
         extensions={"sni_hostname": host},

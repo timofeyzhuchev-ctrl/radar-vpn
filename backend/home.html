@@ -7,10 +7,10 @@
 </style>
 <header><b style="display:flex;align-items:center;gap:10px"><img width="54" height="54" style="border-radius:50%" src="/radar.png" alt=""> RADAR</b><a href="https://github.com/timofeyzhuchev-ctrl/radar-vpn">GitHub</a><a href="/admin">Управление</a></header>
 <main><section><small>ANDROID 7+  /  ANDROID TV  /  GOOGLE TV</small>
-<h1>Radar VPN</h1><strong>Найдёт. Проверит. Подключит.</strong><p>Открой приложение и нажми «Найти и подключить». В первый раз подтверди системный запрос VPN. Регистрация и Telegram не нужны.</p>
-<a id="apk" href="/download">Скачать APK　↓</a><br><small>ВЕРСИЯ 6.1.10　·　БЕТА</small><p><a href="https://github.com/timofeyzhuchev-ctrl/radar-vpn/releases/download/v6.1.10/RadarCheck.apk">Radar Check · диагностика сети и YouTube ↗</a></p>
-</section><aside><b id="count">—</b><span id="caption">Проверка API</span></aside></main>
-<footer>Публичные серверы могут видеть адреса посещаемых сайтов. Не передавай через них чувствительные данные. Во время переподключения возможен выход в сеть без VPN. Проверка доступности YouTube не гарантирует воспроизведение видео.</footer>
+<h1>Radar VPN</h1><strong>Найдёт. Проверит. Подключит.</strong><p>Открой приложение и нажми «Найти и подключить». В первый раз подтверди системный запрос VPN. Для публичных серверов регистрация и Telegram не нужны. Выбрать отдельные приложения можно в настройках.</p>
+<a id="apk" href="/download">Скачать APK　↓</a><br><small>ВЕРСИЯ 6.1.13　·　БЕТА</small><p><a href="https://github.com/timofeyzhuchev-ctrl/radar-vpn/releases/download/v6.1.13/RadarCheck.apk">Radar Check · диагностика сети и YouTube ↗</a></p>
+<p><a href="/iphone">iPhone · создать профиль для своего IKEv2 ↗</a></p></section><aside><b id="count">—</b><span id="caption">Проверка API</span></aside></main>
+<footer>Для перехода с версии 6.1.10 потребуется удалить её и привязать подписку заново. Публичные серверы могут видеть адреса посещаемых сайтов. Не передавай через них чувствительные данные. Во время переподключения возможен выход в сеть без VPN. Проверка доступности YouTube не гарантирует воспроизведение видео.</footer>
 <script>
 async function refresh(){try{const r=await fetch('/health');if(!r.ok)throw Error();const d=await r.json();document.querySelector('#count').textContent=d.verified;document.querySelector('#caption').textContent="Прошли проверку"}catch{document.querySelector('#count').textContent="—";document.querySelector('#caption').textContent="API недоступен"}}
 refresh();setInterval(refresh,60000)
