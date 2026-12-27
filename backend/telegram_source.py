@@ -137,6 +137,51 @@ async def collect(tg, target, diagnosis=None):
     for m in await tg.get_messages(target, limit=20):
         if not m.out and diagnosis is not None:
             diagnosis.add(delivery_type(m))
+            if getattr(m, "buttons", None):
+                import logging
+
+                for row in m.buttons[:6]:
+                    for b in row[:4]:
+                        labels = [
+                            word
+                            for word in (
+                                "vpn",
+                                "бесплат",
+                                "пробн",
+                                "тест",
+                                "доступ",
+                                "период",
+                                "ключ",
+                                "подключ",
+                                "подпис",
+                                "получ",
+                                "начать",
+                                "попроб",
+                                "актив",
+                                "free",
+                                "trial",
+                                "меню",
+                                "сервер",
+                                "настро",
+                                "установ",
+                                "профиль",
+                                "тариф",
+                                "помощ",
+                                "личн",
+                                "кабинет",
+                                "триал",
+                                "день",
+                                "дня",
+                                "час",
+                                "подар",
+                            )
+                            if word in b.text.casefold()
+                        ]
+                        logging.warning(
+                            "radar trial_button_%s_%s",
+                            type(b.button.type).__name__,
+                            "_".join(labels) or "other",
+                        )
         if m.out or re.search(
             r"оплат|купить|(?<!бес)платная|тариф|руб|прайс|price|payment|\bличн|персональн|private|personal|captcha|капч|[₽$€]",
             m.raw_text or "",
@@ -147,6 +192,21 @@ async def collect(tg, target, diagnosis=None):
         if diagnosis is not None:
             for row in getattr(m, "buttons", None) or []:
                 for b in row:
+                    kind = getattr(getattr(b, "button", None), "type", None)
+                    if isinstance(kind, types.InlineButtonTypeCopy):
+                        value = kind.copy_text.strip()
+                        if len(value) <= 98304 and value.startswith(
+                            (
+                                "vless://",
+                                "trojan://",
+                                "vmess://",
+                                "ss://",
+                                "hy2://",
+                                "hysteria2://",
+                                "https://",
+                            )
+                        ):
+                            parts.append(value)
                     url = getattr(b, "url", None)
                     if (
                         isinstance(url, str)
@@ -251,7 +311,18 @@ def delivery_type(m):
     ):
         return "attachment"
     if getattr(m, "buttons", None):
-        return "menu"
+        if re.search("бесплат|пробн|тестов|trial|free", text, re.I):
+            return "menu_trial"
+        if any(
+            isinstance(
+                b.button.type,
+                (types.InlineButtonTypeWebView, types.InlineButtonTypeUrl),
+            )
+            for row in m.buttons
+            for b in row
+        ):
+            return "menu_web"
+        return "menu_other"
     return "text"
 
 

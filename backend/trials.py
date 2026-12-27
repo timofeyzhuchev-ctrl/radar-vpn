@@ -320,3 +320,23 @@ async def resume_menu():
             return False
         await commit(dict(state, phase="checking", menu_recovery=True))
         return True
+
+
+async def inspect_pending():
+    """One read-only migration for already paused menus. Never retry activation."""
+    async with guard:
+        if (
+            state["phase"] != "paused"
+            or state.get("reason") != "menu"
+            or not state.get("enabled")
+            or not state.get("menu_recovery")
+            or state.get("inspected")
+            or state.get("nodes")
+            or state.get("link")
+            or expired(state)
+            or not state.get("used", {}).get(state.get("source", "").casefold())
+            or not 0 <= time.time() - state.get("since", 0) < 86400
+        ):
+            return False
+        await commit(dict(state, phase="checking", inspected=True))
+        return True

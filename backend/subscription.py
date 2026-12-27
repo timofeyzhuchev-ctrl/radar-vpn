@@ -60,6 +60,9 @@ async def acquire(src, activate, allowed):
                         "payment",
                         "attachment",
                         "link",
+                        "menu_trial",
+                        "menu_web",
+                        "menu_other",
                         "menu",
                         "text",
                     )
@@ -133,6 +136,8 @@ async def validate(gen):
 
 async def cycle(sources, allowed, log, persist):
     menu = bool(secure.session and await trials.resume_menu())
+    if secure.session and not menu and await trials.inspect_pending():
+        log("trial_menu_inspect")
     if secure.session and await trials.resume_delivery():
         log("trial_read_only")
     s = trials.state
