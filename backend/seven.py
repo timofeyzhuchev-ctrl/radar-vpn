@@ -107,7 +107,8 @@ async def receive(tg, target, activate, diagnosis):
     if target.username.casefold() != "sevenvpn_bot":
         raise ValueError("identity")
     state = trials.state
-    if activate:
+    continuation = activate == "membership"
+    if activate and not continuation:
         if not trials.eligible(SOURCE) or state.get("only") != SOURCE:
             raise ValueError("not_requested")
         data = (await tg(functions.users.GetFullUserRequest(target))).full_user
@@ -137,6 +138,10 @@ async def receive(tg, target, activate, diagnosis):
         raise ValueError("identity")
     inbox = await tg.get_messages(target, limit=10)
     doc = payload(inbox)
+    if continuation and not links(doc) and "vless://" not in doc:
+        await membership(tg, inbox)
+        inbox = await tg.get_messages(target, limit=10)
+        doc = payload(inbox)
     if (
         not links(doc)
         and activate
@@ -164,9 +169,175 @@ async def receive(tg, target, activate, diagnosis):
             inbox = await tg.get_messages(target, limit=10)
             doc = payload(inbox)
     if diagnosis is not None:
+        describe(inbox)
         from .telegram_source import delivery_type
 
         diagnosis.update(delivery_type(m) for m in inbox if not m.out)
         if "https://" in doc:
             diagnosis.add("link")
     return doc
+
+
+def gate(inbox):
+    names = set()
+    checks = []
+    for m in inbox:
+        if m.out or getattr(m, "fwd_from", None):
+            continue
+        text = m.raw_text or ""
+        if re.search(
+            "captcha|капч|оплат|платн.{0,3} канал|покуп|карт[ау]|тариф|подтвердить личность|авториз|пригласи|[₽$€]",
+            text.replace("бесплатн", ""),
+            re.I,
+        ):
+            return None
+        if not re.search("подпиш|подписаться|подписк.{1,3} на канал", text, re.I):
+            continue
+        for url in [
+            text,
+            *[
+                e.url
+                for e in m.entities or []
+                if isinstance(e, types.MessageEntityTextUrl)
+            ],
+        ]:
+            names.update(
+                re.findall(r"(?:https://t\.me/|(?<!\w)@)([a-zA-Z0-9_]{4,32})\b", url)
+            )
+        for row in m.buttons or []:
+            for b in row:
+                kind = b.button.type
+                if isinstance(kind, types.InlineButtonTypeUrl):
+                    hit = re.fullmatch(
+                        r"https://t\.me/([a-zA-Z0-9_]{4,32})/?", kind.url
+                    )
+                    if hit:
+                        names.add(hit[1])
+                if (
+                    isinstance(kind, types.InlineButtonTypeCallback)
+                    and not kind.requires_password
+                    and re.fullmatch(
+                        r"проверить(?: подписку| подписки)?|я подписался|подписался|проверка подписки",
+                        re.sub(r"^[^\w]+|[^\w]+$", "", b.text.casefold()),
+                    )
+                    and not re.search(
+                        b"pay|buy|invoice|renew|checkout", kind.data, re.I
+                    )
+                ):
+                    checks.append(b)
+    names = {n.lower() for n in names if n.lower() != "sevenvpn_bot"}
+    if len(names) == 1 and len(checks) == 1:
+        return names.pop(), checks[0]
+
+
+async def continue_once():
+    ticket = os.environ.pop("RADAR_CONTINUE_ACCESS", "")
+    if (
+        not re.fullmatch(r"[0-9]{10}", ticket)
+        or not 0 < int(ticket) - time.time() < 1000
+    ):
+        return False
+    async with trials.guard:
+        s = trials.state
+        if (
+            s.get("source") != SOURCE
+            or s["phase"] != "paused"
+            or not s.get("enabled")
+            or s.get("nodes")
+            or s.get("link")
+            or trials.expired(s)
+            or s.get("gate_request") == ticket
+        ):
+            return False
+        await trials.commit(dict(s, phase="checking", gate_request=ticket))
+        return True
+
+
+async def membership(tg, inbox):
+    from logging import warning
+
+    action = gate(inbox)
+    if not action:
+        warning("radar trial_gate_unknown")
+        return
+    name, button = action
+    channel = await tg.get_entity("@" + name)
+    if not (
+        isinstance(channel, types.Channel)
+        and channel.broadcast
+        and not channel.scam
+        and not channel.fake
+        and (channel.username or "").lower() == name
+        and re.search(r"7\s*vpn|sevenvpn", channel.title, re.I)
+    ):
+        warning("radar trial_gate_unverified")
+        return
+    more = (await tg(functions.channels.GetFullChannelRequest(channel))).full_chat
+    if not re.search(
+        r"@sevenvpn_bot\b|t\.me/sevenvpn_bot\b|https://7vpn\.io(?:/|\s|$)",
+        more.about or "",
+        re.I,
+    ):
+        warning("radar trial_gate_unlinked")
+        return
+    async with trials.guard:
+        s = trials.state
+        if (
+            s.get("source") != SOURCE
+            or not s.get("enabled")
+            or s.get("membership")
+            or s["phase"] != "checking"
+        ):
+            return
+        await trials.commit(dict(s, membership=channel.id))
+    if channel.left:
+        await tg(functions.channels.JoinChannelRequest(channel))
+        warning("radar trial_gate_joined")
+    await button.click()
+    warning("radar trial_gate_checked")
+    await asyncio.sleep(4)
+
+
+def describe(inbox):
+    from logging import warning
+
+    for m in inbox[:4]:
+        if m.out:
+            continue
+        for row in (m.buttons or [])[:6]:
+            for b in row[:3]:
+                tags = [
+                    x
+                    for x in (
+                        "канал",
+                        "подпис",
+                        "провер",
+                        "доступ",
+                        "получ",
+                        "тест",
+                        "копир",
+                        "проб",
+                        "бесплат",
+                        "дней",
+                        "подключ",
+                        "далее",
+                        "vpn",
+                        "подар",
+                        "продолж",
+                        "ключ",
+                        "ссыл",
+                        "тариф",
+                        "клиент",
+                        "меню",
+                        "забрать",
+                        "готов",
+                        "я ",
+                        "устройств",
+                    )
+                    if x in b.text.casefold()
+                ]
+                warning(
+                    "radar trial_seven_%s_%s",
+                    type(b.button.type).__name__,
+                    "_".join(tags).replace(" ", "") or "other",
+                )

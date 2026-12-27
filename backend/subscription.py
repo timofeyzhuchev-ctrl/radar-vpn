@@ -141,6 +141,7 @@ async def validate(gen):
 
 
 async def cycle(sources, allowed, log, persist):
+    follow = bool(secure.session and await seven.continue_once())
     menu = bool(secure.session and await trials.resume_menu())
     if secure.session and not menu and await trials.inspect_pending():
         log("trial_menu_inspect")
@@ -223,7 +224,11 @@ async def cycle(sources, allowed, log, persist):
         if not s.get("enabled"):
             await trials.finish(gen, phase="paused")
             return
-        data = await acquire(s["source"], menu, allowed)
+        data = await acquire(
+            s["source"],
+            "membership" if follow and s["source"] == seven.SOURCE else menu,
+            allowed,
+        )
         if menu:
             log(
                 "trial_menu_clicked"

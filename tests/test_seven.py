@@ -52,3 +52,19 @@ class TestDirect(unittest.IsolatedAsyncioTestCase):
                 target, "/start", parse_mode=None
             )
             self.assertFalse(trials.eligible("bot:other"))
+
+    def test_gate(self):
+        def check(body):
+            b = Item(
+                text="Проверить подписку",
+                button=Item(type=seven.types.InlineButtonTypeCallback(data=b"check")),
+            )
+            return seven.gate(
+                [Item(out=False, raw_text=body, entities=[], buttons=[[b]])]
+            )
+
+        self.assertEqual(
+            check("Подпишись на канал https://t.me/unitfeed")[0], "unitfeed"
+        )
+        self.assertFalse(check("Подпишись на канал https://t.me/unitfeed и @sponsor"))
+        self.assertFalse(check("Подпишись на канал @unitfeed за 10 ₽"))
