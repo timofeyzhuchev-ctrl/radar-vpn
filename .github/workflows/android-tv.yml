@@ -1,0 +1,53 @@
+name: Radar TV • published APK
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/android-tv.yml', 'tests/tv.sh']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'GitHub release tag'
+        default: 'v6.0.8'
+permissions:
+  contents: read
+jobs:
+  remote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: android-tv
+            api: 30
+            arch: x86
+          - target: google-tv
+            api: 36
+            arch: x86_64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch signed universal release
+        env:
+          TAG: ${{ inputs.version || 'v6.0.8' }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/RadarVPN.apk" -o radar.apk
+          if [ "$TAG" = "v6.0.8" ]; then
+            echo '32a1166041e066083eeeb9bc80e907a43261cacc0492fefb46e6214ee5eee55d  radar.apk' | sha256sum -c -
+          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: ${{ matrix.arch }}
+          script: bash tests/tv.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots-${{ matrix.target }}
+          path: 'screen-*.png'
