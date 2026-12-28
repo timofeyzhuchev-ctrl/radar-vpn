@@ -36,10 +36,16 @@ adb exec-out screencap -p > initial.png
 uiwidth=$(python -c "import struct; print(struct.unpack('>I',open('initial.png','rb').read(20)[16:])[0])")
 adb shell wm density "$((uiwidth / 6))"
 sleep 3
+adb shell settings put global animator_duration_scale 1
 adb shell am start -W -n net.radarvpn.tv/.Main
 sleep 4
 adb shell pidof net.radarvpn.tv
 adb exec-out screencap -p > screen-tv.png
+sleep 1
+adb exec-out screencap -p > screen-motion.png
+motion_result=0
+python tests/radar_motion.py screen-tv.png screen-motion.png || motion_result=$?
+adb shell dumpsys gfxinfo net.radarvpn.tv | grep -E 'Total frames rendered|Janky frames|percentile' | head -10 || true
 adb shell input keyevent KEYCODE_DPAD_RIGHT
 sleep 1
 adb exec-out screencap -p > screen-right.png
@@ -53,7 +59,13 @@ adb shell uiautomator dump /sdcard/extra.xml
 adb shell cat /sdcard/extra.xml | grep -F 'Привязать подписку' >/dev/null
 adb shell cat /sdcard/extra.xml | grep -F 'Проверить доступные серверы' >/dev/null
 adb exec-out screencap -p > screen-find.png
-echo 'new_servers_menu_verified'
+adb shell cat /sdcard/extra.xml | grep -F 'Бесплатная подписка напрямую' >/dev/null
+adb shell input keyevent KEYCODE_DPAD_DOWN
+sleep 1
+adb exec-out screencap -p > screen-direct.png
+adb shell uiautomator dump /sdcard/direct.xml >/dev/null
+adb shell cat /sdcard/direct.xml | python -c 'import sys,xml.etree.ElementTree as ET; assert any(n.get("selected")=="true" and n.get("text")=="Бесплатная подписка напрямую" for n in ET.fromstring(sys.stdin.read()).iter("node"))' || motion_result=1
+if [ "$motion_result" = 0 ]; then echo 'new_servers_menu_verified'; else echo '::error::Radar motion or D-pad selection failed'; fi
 adb shell input keyevent KEYCODE_BACK
 sleep 1
 adb shell input keyevent KEYCODE_DPAD_LEFT
@@ -153,3 +165,4 @@ if [[ -f check.apk ]]; then
     python tests/device/run.py || echo '::warning::Inconclusive 4K live test, see output.'
   fi
 fi
+exit "$motion_result"

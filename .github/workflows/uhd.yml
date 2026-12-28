@@ -25,15 +25,15 @@ jobs:
         if: github.event_name == 'push'
         with:
           github-token: ${{ github.token }}
-          run-id: 52299725075
+          run-id: 52301945170
           name: radar-apk
       - name: Prepare signed release
         run: |
           for f in RadarVPN.apk RadarCheck.apk; do
-            [ -f "$f" ] || curl --retry 3 -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/v7.1.17/$f" -o "$f"
+            [ -f "$f" ] || curl --retry 3 -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/v7.1.18/$f" -o "$f"
           done
-          echo 'ef24a69aa61950f1ebbbb02c56b8fa07943435f5f1cefdfd089ee713e7014a09  RadarVPN.apk' | sha256sum -c -
-          echo '15dfc1a7675584d4514126b7c576a01aef53d61dc0026fa4d79a95bc95ebc209  RadarCheck.apk' | sha256sum -c -
+          echo '5778a539600fb49404cb65c003222bb16d12a89c49dba9bc96b8710a60e63f01  RadarVPN.apk' | sha256sum -c -
+          echo '0499867305dcf54aeabe72d40d8380646f833bec19b419f6f41abc40cb96d686  RadarCheck.apk' | sha256sum -c -
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
@@ -46,7 +46,8 @@ jobs:
           arch: x86_64
           ram-size: 4096M
           disk-size: 4096M
-          script: bash tests/uhd.sh
+          script: |
+            bash tests/uhd.sh || { adb logcat -b crash -d -t 35; exit 1; }
       - if: always()
         uses: actions/upload-artifact@v4
         with:
