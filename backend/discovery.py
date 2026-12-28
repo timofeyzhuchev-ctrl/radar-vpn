@@ -3,7 +3,7 @@
 import asyncio, re, time, os, ssl, html, json
 from urllib.parse import urlsplit, urljoin
 import httpx
-from . import secure, trials, forge, ai_search
+from . import secure, trials, forge, ai_search, public_insights
 from .telegram_source import rules
 
 RAW = "https://raw.githubusercontent.com/"
@@ -160,6 +160,7 @@ async def search(sources, log, force=False, *, generate=None):
                     else cursor
                 )
                 term = ai_search.select(position, custom_terms, generated)
+                descriptions = {}
                 tracking = term in generated
                 if tracking:
                     log("gemini_query_selected")
@@ -175,6 +176,10 @@ async def search(sources, log, force=False, *, generate=None):
                     )
                     if generated and term in generated:
                         log("gemini_github_ok")
+                    descriptions = {
+                        x["full_name"]: x.get("description")
+                        for x in json.loads(doc)["items"]
+                    }
                     repos = [
                         (x["full_name"], x["default_branch"])
                         for x in json.loads(doc)["items"]
@@ -215,6 +220,10 @@ async def search(sources, log, force=False, *, generate=None):
                     url = RAW + name + "/" + branch + "/README.md"
                     try:
                         doc = await load(c, url)
+                        if not public_insights.record(
+                            name, descriptions.get(name), doc
+                        ):
+                            return
                         if not FREE.search(doc[:2500]) or PAID.search(doc[:750]):
                             return
                         for link in urls(doc, url)[:4]:

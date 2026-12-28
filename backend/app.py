@@ -8,7 +8,7 @@ import httpx
 from .protocols import parse, rows, identity, resolve
 from .probe import probe, trace, XR
 from .telegram_source import box, messages, rules
-from . import ai_search, bot_formats, ios, search_terms
+from . import ai_search, bot_formats, ios, search_terms, individual, public_insights
 from . import (
     forge,
     secure,
@@ -585,7 +585,9 @@ limits = {}
 
 @app.middleware("http")
 async def headers(req, call_next):
-    if edge and (req.url.path.startswith("/admin") or req.url.path == "/v1/trial"):
+    if edge and (
+        req.url.path.startswith("/admin") or req.url.path in ("/v1/trial", "/v2/access")
+    ):
         return Response(status_code=404)
     if req.method == "POST":
         size = req.headers.get("content-length", "")
@@ -648,7 +650,7 @@ def admin(req: Request):
 @app.get("/health")
 async def health():
     return dict(
-        version="7.1.19",
+        version="7.1.20",
         openvpn=bool(shutil.which(os.getenv("RADAR_OPENVPN", "./radar-openvpn"))),
         stage=stage,
         last=last,
@@ -756,7 +758,7 @@ async def screens(name: str):
     }:
         raise HTTPException(404)
     root = Path(__file__).resolve().parents[1] / "docs"
-    file = root / "7.1.19" / (name + ".png")
+    file = root / "7.1.20" / (name + ".png")
     if not file.is_file():
         file = root / "7.1.15" / (name + ".png")
     if not file.is_file():
@@ -794,7 +796,7 @@ async def index():
 
 REPO = "timofeyzhuchev-ctrl/radar-vpn"
 release_base = f"https://github.com/{REPO}/releases/download/"
-release_url = release_base + "v7.1.19/RadarVPN.apk"
+release_url = release_base + "v7.1.20/RadarVPN.apk"
 release_lock = asyncio.Lock()
 release_until = 0
 
@@ -859,6 +861,11 @@ async def icon(req: Request):
             "radar.png" if req.url.path == "/radar.png" else "favicon.png"
         )
     )
+
+
+@app.post("/v2/access")
+async def individual_access(req: Request, body: dict):
+    return await individual.access(req.headers.get("authorization", ""), body)
 
 
 @app.post("/v1/trial")
@@ -967,6 +974,8 @@ async def status():
         geminiAllowed=gemini_allowed,
         geminiAuto=ai_search.enabled,
         geminiState=ai_search.state,
+        partners=len(individual.providers()),
+        insights=public_insights.overview(ai_search.state.get("classes", [])),
         termStats=ai_search.stats,
         autofind=autofind,
         telegram=secure.status(),
@@ -1036,7 +1045,15 @@ def query_suggestions():
     from tools.gemini_queries import suggest
 
     with httpx.Client(timeout=18, trust_env=False, follow_redirects=False) as client:
-        return suggest(client, gemini_key, **ai_search.guidance())
+        classes = []
+        terms = suggest(
+            client,
+            gemini_key,
+            **ai_search.guidance(),
+            groups=public_insights.batch(),
+            classifications=classes,
+        )
+        return ai_search.Queries(terms, classes)
 
 
 @app.post("/admin/gemini", dependencies=[Depends(admin)])

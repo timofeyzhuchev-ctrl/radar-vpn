@@ -23,9 +23,9 @@ if(apple){
 const shots={phone:'Android',find:t('Новые серверы','Find servers'),tv:'Android TV','menu-tv':t('Поиск на ТВ','TV search'),countries:t('Страны','Countries'),settings:t('Настройки','Settings'),themes:t('Темы','Themes'),stats:t('История','History'),ios:'Web',windows:'Windows'};
 const guide={
  phone:t('Нажми на радар и подтверди запрос Android. Чтобы задать страну до подключения, открой «Страна».','Tap the radar and accept the Android prompt. Use Country to select an exit before connecting.'),
- find:t('Для работы без Render выбери «Бесплатная подписка напрямую». RADAR запомнит выбор. Личный пробник не расходуется.','Choose Direct free subscription to work without Render. RADAR remembers your choice. This uses no private trial.'),
- tv:t('Кнопкой OK запусти подключение. Стрелка вправо открывает доступ к выбору страны и режима.','Press OK to connect. Move right to reach the country and mode controls.'),
- 'menu-tv':t('В меню «Найти новые серверы» выбери стрелками «Бесплатная подписка напрямую» и нажми OK. Telegram на ТВ не нужен.','Open Find new servers, select Direct free subscription with the remote and press OK. No Telegram app is needed.'),
+ find:t('«Найти новые серверы» проверит текущую подписку. При отсутствии партнёрского предложения начнётся поиск публичных серверов.','Find new servers checks existing access first. Without a partner offer, RADAR searches public servers.'),
+ tv:t('Нажми OK для подключения, вправо для выбора страны. Режимы доступны в настройках.','Press OK to connect or move right to select a country. Modes are in Settings.'),
+ 'menu-tv':t('Выбери «Найти новые серверы» пультом. Для работы без Render открой «Настройки» → «Бесплатная подписка напрямую».','Select Find new servers with the remote. For access without Render, open Settings → Direct free subscription.'),
  countries:t('В режиме «Авто» учитываются все страны. При выборе конкретной страны RADAR не меняет её без твоего согласия.','Auto considers all countries. When you choose one, RADAR restricts the search to that country.'),
 };
 function option(parent,label,fn){

@@ -37,6 +37,8 @@ input:not([type=checkbox]),select{width:100%;margin:5px 0 10px}input[type=checkb
 <p id="aiStatus" role="status">Проверяем настройки…</p>
 <label id="aiAutoRow" hidden><input type="checkbox" id="aiAuto"> Обновлять фразы раз в сутки при автоматическом поиске</label>
 <p id="aiTerms"></p>
+<p id="providerCount"></p>
+<details><summary>Признаки в описаниях и документации</summary><p>Подсказки Gemini требуют проверки. Повторное обнаружение не подтверждает работоспособность.</p><div id="insights"></div></details>
 <button type="button" id="aiSuggest" disabled>Предложить фразы</button>
 <p id="aiResult" role="status"></p></article>
 <label>Дополнительные запросы GitHub<textarea style="width:100%;box-sizing:border-box;padding:12px;background:#080b12;color:white;border:1px solid #345;border-radius:12px" id="customTerms" rows="5" maxlength="780" placeholder="free vless verified nodes"></textarea></label>
@@ -76,6 +78,9 @@ async function request(path,data,token){
 }
 function paint(d){
  const ai=d.geminiState||{}
+ label('providerCount',d.partners?'Настроено партнёров для личной выдачи · '+d.partners:'Партнёры для личной выдачи не настроены. Без привязки доступен публичный каталог.')
+ const kinds={'trial-api':'API пробного периода','public-feed':'Открытая подписка',documentation:'Документация',unclear:'Недостаточно данных',exclude:'Исключить',pending:'Без оценки'}
+ $('insights').replaceChildren(...(d.insights||[]).map(row=>{const item=document.createElement('p');item.textContent=[row.name,kinds[row.kind]||kinds.pending,row.signals.join(', '),'обнаружений '+row.reads].join(' · ');return item}))
  visible('aiAutoRow',d.geminiAllowed)
  if(!init)$('aiAuto').checked=!!d.geminiAuto
  const aiEnabled=d.geminiAuto&&d.autofind

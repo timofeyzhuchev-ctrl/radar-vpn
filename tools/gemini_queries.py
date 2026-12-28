@@ -5,6 +5,7 @@ import getpass
 import sys
 import httpx
 from backend.search_terms import VOCAB, validated
+from backend import public_insights
 
 ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent"
 PROMPT = (
@@ -18,7 +19,9 @@ PROMPT = (
 )
 
 
-def suggest(client, key, *, successful=(), exhausted=()):
+def suggest(
+    client, key, *, successful=(), exhausted=(), groups=(), classifications=None
+):
     prompt = PROMPT
     # These lists can only contain vocabulary validated for public repository search.
     for name, values in [
@@ -29,6 +32,13 @@ def suggest(client, key, *, successful=(), exhausted=()):
         if phrases:
             prompt += "\n" + name + " these queries: " + ", ".join(phrases) + "."
 
+    signals = public_insights.safe_groups(groups)
+    if signals:
+        prompt += (
+            "\nReturn an object with queries (the array above) and classes (one string per signal list, in order). "
+            "Classify these public documentation indicators as trial-api, public-feed, documentation, unclear, or exclude. "
+            "Do not infer eligibility or approval. Signal lists: " + json.dumps(signals)
+        )
     response = client.post(
         ENDPOINT,
         headers={"x-goog-api-key": key},
@@ -45,6 +55,12 @@ def suggest(client, key, *, successful=(), exhausted=()):
     phrases = json.loads(
         "".join(p.get("text", "") for p in parts if not p.get("thought"))
     )
+    if signals and isinstance(phrases, dict):
+        if classifications is not None:
+            classifications.extend(
+                public_insights.categories(phrases.get("classes"), signals)
+            )
+        phrases = phrases.get("queries")
     if not isinstance(phrases, list):
         raise ValueError("format")
     output = []

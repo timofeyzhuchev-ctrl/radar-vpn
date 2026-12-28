@@ -13,6 +13,12 @@ enabled = False
 state = {"status": "waiting", "terms": [], "at": 0}
 
 
+class Queries(list):
+    def __init__(self, terms, classes):
+        super().__init__(terms)
+        self.classes = classes
+
+
 def issue(exc):
     if isinstance(exc, httpx.HTTPStatusError):
         r = exc.response
@@ -51,10 +57,17 @@ async def refresh(generate, log, cursor=1):
         return []
     try:
         async with asyncio.timeout(22):
-            terms = search_terms.validated(await asyncio.to_thread(generate))
+            result = await asyncio.to_thread(generate)
+            terms = search_terms.validated(result)
         if not terms:
             raise ValueError()
-        state = dict(status="ok", terms=terms, at=now, first=cursor)
+        state = dict(
+            status="ok",
+            terms=terms,
+            at=now,
+            first=cursor,
+            classes=getattr(result, "classes", []),
+        )
     except Exception as exc:
         state = dict(status=issue(exc), terms=[], at=now)
     log("gemini_" + state["status"] + "_" + str(len(state["terms"])))
