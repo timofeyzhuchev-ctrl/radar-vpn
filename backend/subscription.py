@@ -271,6 +271,10 @@ async def cycle(sources, allowed, log, persist):
             await trials.finish(gen, phase="paused")
             return
 
+        # An old chat or changed grant must not monopolise every search round.
+        # Only remember skips in this generation and only BEFORE a reservation.
+        skipped = set(s.get("skipped", []))
+
         def options():
             return [
                 src
@@ -278,6 +282,7 @@ async def cycle(sources, allowed, log, persist):
                 if (not s.get("only") or s["only"] == src)
                 and src.startswith("bot:")
                 and rules.get(src, {}).get("auto")
+                and src.casefold() not in skipped
                 and trials.eligible(src)
             ]
 
@@ -292,6 +297,12 @@ async def cycle(sources, allowed, log, persist):
                 await trials.finish(gen, round=s.get("round", 0) + 1)
             await persist()
         for src in options():
+            if (
+                trials.state.get("generation") != gen
+                or not trials.eligible(src)
+                or time.time() < secure.cooldown
+            ):
+                break
             try:
                 data = await acquire(src, True, allowed)
             except Exception as exc:
@@ -315,12 +326,29 @@ async def cycle(sources, allowed, log, persist):
                     return
                 if trials.state["phase"] != "seeking":
                     break
+                if str(exc) in {
+                    "identity",
+                    "conditions",
+                    "prior_contact",
+                    "already_reserved",
+                    "permission",
+                    "telegram_entity",
+                    "telegram_bot",
+                    "command",
+                }:
+                    skipped.add(src.casefold())
                 continue
             if trials.state["phase"] != "seeking":
                 log("trial_reserved")
                 await trials.finish(gen, **data)
                 break
-        if trials.state["phase"] == "seeking":
+            # Empty delivery before reserve means no command could be sent (prior contact
+            # or previously claimed provider id). Never fall through after reserve.
+            if not data:
+                skipped.add(src.casefold())
+        if trials.state["phase"] == "seeking" and trials.state.get("generation") == gen:
+            if skipped != set(s.get("skipped", [])):
+                await trials.finish(gen, skipped=sorted(skipped)[:20])
             if time.time() - s["since"] > 180 or trials.state.get("round", 0) >= 4:
                 log("trial_no_match")
                 await trials.finish(gen, phase="paused")

@@ -68,3 +68,21 @@ class Priority(unittest.TestCase):
             self.assertEqual(due, [])
             self.assertEqual(candidates[0], valid)
             self.assertNotIn(absent, candidates)
+
+    def test_public_terms_can_only_select_a_protocol(self):
+        with patch.object(ai, "enabled", True), patch.object(
+            ai,
+            "state",
+            {
+                "terms": ["free vless trial api", "free wireguard provider"],
+                "at": ai.time.time(),
+            },
+        ):
+            self.assertEqual(ai.trial_term(1, 2, "original"), "free vless trial")
+            self.assertEqual(ai.trial_term(2, 2, "original"), "free wireguard trial")
+            for attempt in (0, 1, 3):
+                self.assertEqual(ai.trial_term(1, attempt, "original"), "original")
+            ai.state["terms"] = ["free vless trial", "free vpn /start"]
+            self.assertEqual(ai.trial_term(1, 2, "original"), "original")
+            ai.state.update(terms=["free vless trial"], at=0)
+            self.assertEqual(ai.trial_term(1, 2, "original"), "original")

@@ -1,4 +1,4 @@
-"""Bounded keyword expansion for public repository discovery only."""
+"""Bounded keyword expansion for public catalogue discovery only."""
 
 import asyncio
 import time
@@ -133,3 +133,34 @@ def catalog_term(kind, slot, default):
         return default
     index = slot // 2 + (1 if kind == "codeberg.org" else 0)
     return terms[index % len(terms)]
+
+
+def trial_term(generation, attempt, default):
+    """Use one existing public keyword suggestion, never a model-supplied bot or action."""
+    if not enabled or attempt != 2 or not 0 <= time.time() - state.get("at", 0) < DAY:
+        return default
+    try:
+        terms = search_terms.validated(state.get("terms"))
+    except ValueError:
+        return default
+    protocols = (
+        "vless",
+        "wireguard",
+        "openvpn",
+        "vmess",
+        "shadowsocks",
+        "hysteria2",
+        "vpn",
+    )
+    choices = []
+    for term in terms:
+        words = set(term.split())
+        if "free" in words and words.intersection(
+            ("trial", "trials", "provider", "providers")
+        ):
+            protocol = next((p for p in protocols if p in words), None)
+            if protocol and protocol not in choices:
+                choices.append(protocol)
+    if not choices:
+        return default
+    return "free " + choices[(generation - 1) % len(choices)] + " trial"

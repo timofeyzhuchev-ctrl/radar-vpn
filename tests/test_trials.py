@@ -566,6 +566,49 @@ class Trials(unittest.IsolatedAsyncioTestCase):
             for other in (pay, web, captcha):
                 other.click.assert_not_awaited()
 
+    async def test_prior_chat_and_changed_grant_do_not_stall_discovery(self):
+        from unittest.mock import AsyncMock
+        from backend import subscription as sub
+
+        names = ["bot:previous", "bot:changed"]
+        await self.request()
+        with patch.object(secure, "session", [1]), patch.dict(
+            sub.rules, {name: dict(auto=True, command="/trial") for name in names}
+        ), patch.object(
+            sub, "acquire", AsyncMock(side_effect=[{}, ValueError("permission")])
+        ) as fetch, patch.object(
+            sub.discovery, "search", AsyncMock()
+        ) as search:
+            await sub.cycle(names, lambda doc: [], lambda label: None, AsyncMock())
+            await trials.load()
+            self.assertEqual(set(trials.state["skipped"]), set(names))
+            self.assertEqual(trials.state["used"], {})
+            await sub.cycle(names, lambda doc: [], lambda label: None, AsyncMock())
+            self.assertEqual(fetch.await_count, 2)
+            search.assert_awaited_once()
+
+    async def test_ambiguous_delivery_does_not_try_second_provider(self):
+        from unittest.mock import AsyncMock
+        from backend import subscription as sub
+
+        await self.request()
+        names = ["bot:first", "bot:second"]
+
+        async def interrupted(src, activate, allowed):
+            if activate:
+                self.assertTrue(await trials.reserve(src, 111))
+            raise TimeoutError()
+
+        with patch.object(secure, "session", [1]), patch.dict(
+            sub.rules, {name: dict(auto=True, command="/trial") for name in names}
+        ), patch.object(sub, "acquire", AsyncMock(side_effect=interrupted)) as fetch:
+            with self.assertRaises(TimeoutError):
+                await sub.cycle(names, lambda doc: [], lambda label: None, AsyncMock())
+            await trials.load()
+            self.assertEqual(trials.state["used"], {names[0]: 111})
+            self.assertEqual({x.args[0] for x in fetch.await_args_list}, {names[0]})
+            self.assertEqual(sum(x.args[1] is True for x in fetch.await_args_list), 1)
+
     async def test_bot_simulation(self):
         await self.bot_delivery(False)
 

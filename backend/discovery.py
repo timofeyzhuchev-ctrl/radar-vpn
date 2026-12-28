@@ -274,6 +274,12 @@ async def search(sources, log, force=False, *, generate=None):
                         if trials.state.get("phase") == "seeking"
                         else searches[(cursor - 1) % len(searches)]
                     )
+                    if trials.state.get("phase") == "seeking":
+                        term = ai_search.trial_term(
+                            trials.state.get("generation", 1),
+                            trials.state.get("round", 0),
+                            term,
+                        )
                     found = await asyncio.wait_for(secure.discover(term, skip), 30)
                     added = 0
                     for name, grant in found:
