@@ -40,7 +40,7 @@ input:not([type=checkbox]),select{width:100%;margin:5px 0 10px}input[type=checkb
 <p id="providerCount"></p>
 <details><summary>Признаки в описаниях и документации</summary><p>Подсказки Gemini требуют проверки. Повторное обнаружение не подтверждает работоспособность.</p><div id="insights"></div></details>
 <button type="button" id="aiSuggest" disabled>Предложить фразы</button>
-<p id="aiResult" role="status"></p></article>
+<p id="aiResult" role="status"></p><div id="aiPreview"></div></article>
 <label>Дополнительные запросы GitHub<textarea style="width:100%;box-sizing:border-box;padding:12px;background:#080b12;color:white;border:1px solid #345;border-radius:12px" id="customTerms" rows="5" maxlength="780" placeholder="free vless verified nodes"></textarea></label>
 <p>До 12 фраз, каждая с новой строки. Например, free vpn servers или public clash yaml. Только общие поисковые слова. Ключи API, ссылки и команды сюда вставлять нельзя.</p><button class="accent">Сохранить</button></form></section></div>
 <section id="telegram" hidden><em>TELEGRAM　/　АДМИНИСТРАТОР</em><h1>Подключение Telegram</h1><div id="tg" class="badge"></div><p id="store"></p><p id="tgmsg" role="status"></p>
@@ -76,11 +76,18 @@ async function request(path,data,token){
  if(!r.ok)throw Error(({400:'Проверь адрес, разрешение и настройки.',409:'Проверь привязку, Telegram и текущую подписку.',429:'Слишком много запросов. Подожди минуту.',503:'Хранилище временно недоступно.'})[r.status]||'Ошибка API '+r.status)
  return r.json()
 }
+function renderInsights(id,rows){
+ const kinds={'trial-api':'API пробного периода','public-feed':'Открытая подписка',documentation:'Документация',unclear:'Недостаточно данных',exclude:'Исключить',pending:'Без оценки'}
+ $(id).replaceChildren(...(rows||[]).map(row=>{
+   const item=document.createElement('p')
+   item.textContent=[row.name,kinds[row.kind]||kinds.pending,row.signals.join(', '),'обнаружений '+row.reads].join(' · ')
+   return item
+ }))
+}
 function paint(d){
  const ai=d.geminiState||{}
  label('providerCount',d.partners?'Настроено партнёров для личной выдачи · '+d.partners:'Партнёры для личной выдачи не настроены. Без привязки доступен публичный каталог.')
- const kinds={'trial-api':'API пробного периода','public-feed':'Открытая подписка',documentation:'Документация',unclear:'Недостаточно данных',exclude:'Исключить',pending:'Без оценки'}
- $('insights').replaceChildren(...(d.insights||[]).map(row=>{const item=document.createElement('p');item.textContent=[row.name,kinds[row.kind]||kinds.pending,row.signals.join(', '),'обнаружений '+row.reads].join(' · ');return item}))
+ renderInsights("insights",d.insights)
  visible('aiAutoRow',d.geminiAllowed)
  if(!init)$('aiAuto').checked=!!d.geminiAuto
  const aiEnabled=d.geminiAuto&&d.autofind
@@ -148,10 +155,12 @@ $('exit').onclick=async()=>{await request('end',{});location.reload()}
 $('add').onsubmit=e=>{e.preventDefault();action($('index').checked?'index':'add',{source:$('source').value,authorized:$('approved').checked,activate:$('activate').checked,command:$('command').value,feedPrefix:$('source').value.trim().startsWith('bot:')?$('feedPrefix').value:'',button:$('button').value});$('approved').checked=$('activate').checked=false}
 let aiBusy=false
 $('aiSuggest').onclick=async()=>{
- if(aiBusy||!confirm('Только для администраторов от 18 лет. Подтверждаю, что мне есть 18 лет и оплата в проекте Google отключена. Отправить один запрос со словарём поисковых слов без данных Telegram и VPN?'))return
+ if(aiBusy||!confirm('Только для администраторов от 18 лет. Подтверждаю, что мне есть 18 лет и оплата в проекте Google отключена. Отправить один запрос со словарём и признаками из открытых описаний без личных данных и конфигураций?'))return
+ renderInsights("aiPreview", [])
  aiBusy=true;$('aiSuggest').disabled=true;label('aiResult','Подбираем фразы…')
  try{
-  const {terms}=await request('gemini',{adultFreeProject:true})
+  const {terms,insights}=await request('gemini',{adultFreeProject:true})
+  renderInsights("aiPreview", insights)
   const input=$('customTerms'),before=input.value.split('\n').map(v=>v.trim()).filter(Boolean)
   const merged=[...new Set([...before,...terms])].slice(0,12)
   if(merged.length>before.length){

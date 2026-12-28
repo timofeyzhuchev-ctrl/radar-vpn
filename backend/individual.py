@@ -70,6 +70,12 @@ def providers():
                 r"[!-~]{16,512}", p["token"]
             ):
                 continue
+            countries = p.get("countries", [])
+            if not isinstance(countries, list) or any(
+                not isinstance(code, str) or not re.fullmatch("[A-Z]{2}", code)
+                for code in countries
+            ):
+                continue
             if p["kind"] == "device" and p.get("per_installation") is True:
                 endpoint(p["claim"])
                 endpoint(p["status"])
@@ -133,7 +139,9 @@ def hex_receipt(raw, subject, operation):
         or sub.get("is_trial") is not True
         or sub.get("status") != "active"
         or sub.get("auto_renew") is not False
+        or type(sub.get("price_minor")) is not int
         or sub.get("price_minor") != 0
+        or type(raw.get("charged_minor")) is not int
         or raw.get("charged_minor") != 0
         or sub.get("access_ready") is not True
         or sub.get("device_enrollment") == "required"
@@ -180,6 +188,7 @@ async def fetch(p, record, first):
             or raw.get("operation") != operation
             or raw.get("free_trial") is not True
             or raw.get("auto_renew") is not False
+            or type(raw.get("charged_minor")) is not int
             or raw.get("charged_minor") != 0
         ):
             raise ValueError("agreement")
@@ -363,6 +372,7 @@ async def perform(db, key, owner, partners, action, country):
         await save()
     try:
         expiry, left, nodes = await fetch(p, row, first)
+        previous = {item["id"]: item.get("country") for item in row.get("reports", [])}
         row.update(
             expires=min(row.get("expires", expiry), expiry), remaining=left, reports=[]
         )
@@ -379,6 +389,24 @@ async def perform(db, key, owner, partners, action, country):
                 or await db.get(claim) == owner.encode()
             ):
                 exclusive.append(node)
+        # Rotate untested candidates on each refresh. Give a healthy node from
+        # the requested country the first slot, so a long feed cannot starve it.
+        if exclusive:
+            offset = row.get("cursor", 0) % len(exclusive)
+            exclusive = exclusive[offset:] + exclusive[:offset]
+            row["cursor"] = offset + 2
+            preferred = next(
+                (
+                    i
+                    for i, n in enumerate(exclusive)
+                    if identity(n) in previous
+                    and (not country or previous[identity(n)] == country)
+                ),
+                None,
+            )
+            if preferred is not None:
+                exclusive.insert(0, exclusive.pop(preferred))
+                row["cursor"] = offset + 1
         reports = await verify(exclusive)
         row["reports"] = [
             dict(x, expires=row["expires"], remaining=left) for x in reports

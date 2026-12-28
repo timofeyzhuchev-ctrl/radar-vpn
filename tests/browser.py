@@ -86,7 +86,19 @@ with tempfile.TemporaryDirectory() as folder:
 
                 def mock_preview(route):
                     generated.append(route.request.post_data_json)
-                    route.fulfill(json={"terms": ["free vpn servers"]})
+                    route.fulfill(
+                        json={
+                            "terms": ["free vpn servers"],
+                            "insights": [
+                                {
+                                    "name": "public/catalog",
+                                    "reads": 1,
+                                    "signals": ["free", "trial", "api"],
+                                    "kind": "trial-api",
+                                }
+                            ],
+                        }
+                    )
 
                 page.route("**/admin/gemini", mock_preview)
                 page.once("dialog", lambda dialog: dialog.dismiss())
@@ -98,6 +110,8 @@ with tempfile.TemporaryDirectory() as folder:
                     has_text="Проверь новые строки"
                 ).wait_for()
                 assert page.locator("#customTerms").input_value() == "free vpn servers"
+                assert "API пробного периода" in page.locator("#aiPreview").inner_text()
+                assert "не настроены" in page.locator("#providerCount").inner_text()
                 assert generated == [{"adultFreeProject": True}]
                 print(
                     "Gemini: cancellation, preview only and no credentials in request OK"

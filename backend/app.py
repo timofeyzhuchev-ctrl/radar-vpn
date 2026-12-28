@@ -207,6 +207,8 @@ def live():
     for k, t, b in DB.execute("select * from cache where checked>?", (cutoff,)):
         try:
             value = json.loads(box().decrypt(b))
+            if any(flag in value for flag in ("individual", "trial", "private")):
+                continue
             if value.get("dnsLoss") is None or value["dnsLoss"] >= 1:
                 continue
             if k in pool:
@@ -332,7 +334,7 @@ def restore_hints(saved, now):
         if (
             origin in sources
             and origin.startswith("https://")
-            and not report.get("trial")
+            and not any(flag in report for flag in ("individual", "trial", "private"))
             and 0 <= now - report["checked"] < 86400
         ):
             last_good[report["id"]] = report["checked"]
@@ -533,6 +535,9 @@ async def life(_):
                 if (
                     origin not in sources
                     or origin.startswith("bot:")
+                    or any(
+                        flag in report for flag in ("individual", "trial", "private")
+                    )
                     or clock() - report["checked"] > min(360, settings["recheck"] + 60)
                 ):
                     continue
@@ -650,7 +655,7 @@ def admin(req: Request):
 @app.get("/health")
 async def health():
     return dict(
-        version="7.1.20",
+        version="7.1.21",
         openvpn=bool(shutil.which(os.getenv("RADAR_OPENVPN", "./radar-openvpn"))),
         stage=stage,
         last=last,
@@ -758,7 +763,9 @@ async def screens(name: str):
     }:
         raise HTTPException(404)
     root = Path(__file__).resolve().parents[1] / "docs"
-    file = root / "7.1.20" / (name + ".png")
+    file = root / "7.1.21" / (name + ".png")
+    if not file.is_file():
+        file = root / "7.1.20" / (name + ".png")
     if not file.is_file():
         file = root / "7.1.15" / (name + ".png")
     if not file.is_file():
@@ -796,7 +803,7 @@ async def index():
 
 REPO = "timofeyzhuchev-ctrl/radar-vpn"
 release_base = f"https://github.com/{REPO}/releases/download/"
-release_url = release_base + "v7.1.20/RadarVPN.apk"
+release_url = release_base + "v7.1.21/RadarVPN.apk"
 release_lock = asyncio.Lock()
 release_until = 0
 
@@ -1070,7 +1077,10 @@ async def gemini_preview(body: dict):
     try:
         async with asyncio.timeout(25):
             result = await asyncio.to_thread(query_suggestions)
-        return {"terms": search_terms.validated(result)}
+        response = {"terms": search_terms.validated(result)}
+        if getattr(result, "classes", None):
+            response["insights"] = public_insights.overview(result.classes)
+        return response
     except Exception:
         raise HTTPException(502, "provider_unavailable") from None
 

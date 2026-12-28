@@ -217,6 +217,7 @@ class Individual(unittest.IsolatedAsyncioTestCase):
         for extra in [
             {"auto_renew": True},
             {"charged_minor": 1},
+            {"charged_minor": False},
             {"subject": "different"},
             {"operation": "wrong"},
             {"free_trial": False},
@@ -276,3 +277,82 @@ class Individual(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(*personal.pending)
         self.assertEqual((await self.call(self.a, "status")).json()["phase"], "active")
         self.send.assert_awaited_once()
+
+    async def test_public_cache_always_excludes_personal_rows(self):
+        # Even an accidental write to the wrong table must not expose keys.
+        from unittest.mock import Mock
+
+        store = Mock()
+        store.execute.return_value = [
+            (
+                flag,
+                personal.now(),
+                secure.box().encrypt(
+                    json.dumps(
+                        {
+                            flag: True,
+                            "node": {"auth": "private-sentinel"},
+                            "expires": 0,
+                            "dnsLoss": 0,
+                        }
+                    ).encode()
+                ),
+            )
+            for flag in ("individual", "trial", "private")
+        ]
+        with patch.object(app, "DB", store):
+            self.assertEqual(
+                (await self.client.get("/v1/servers")).json()["servers"], []
+            )
+
+    async def test_country_filter_and_no_automatic_replacement(self):
+        providers = [
+            partner() | {"countries": ["US"]},
+            partner("beta") | {"countries": ["DE"]},
+        ]
+        with patch.dict(os.environ, RADAR_FREE_PARTNERS=json.dumps(providers)):
+            self.assertEqual(
+                (await self.call(self.a, country="JP")).json()["phase"], "none"
+            )
+            self.send.assert_not_awaited()
+            self.assertEqual(
+                (await self.call(self.a, country="DE")).json()["phase"], "active"
+            )
+            self.assertEqual(
+                self.sent[0][1]["subject"],
+                personal.digest("beta:" + personal.digest(self.a)),
+            )
+            await self.call(self.a, country="US")
+            self.send.assert_awaited_once()
+            with patch.object(personal, "now", return_value=personal.now() + 700):
+                self.assertEqual(
+                    (await self.call(self.a, "status")).json()["phase"], "expired"
+                )
+                self.send.assert_awaited_once()
+                # Advancing Python time alone does not advance the Redis clock.
+                self.assertEqual(
+                    (await self.call(self.a, country="US")).json()["phase"], "checking"
+                )
+                self.send.assert_awaited_once()
+                cooldown = personal.PREFIX + personal.digest(self.a) + ":cooldown"
+                self.assertTrue(await self.db.expire(cooldown, 0))
+                self.assertEqual(
+                    (await self.call(self.a, country="US")).json()["phase"], "active"
+                )
+                self.assertEqual(len(self.sent), 2)
+
+    async def test_long_feed_rotates_instead_of_retrying_the_same_first_pair(self):
+        seen = []
+
+        async def record(nodes):
+            seen.append([node["host"] for node in nodes])
+            return []
+
+        with patch.object(personal, "verify", side_effect=record):
+            await self.call(self.a)
+            with patch.object(personal, "now", return_value=personal.now() + 90):
+                await self.call(self.a, "status")
+        self.assertEqual(len(seen), 2)
+        self.assertNotEqual(seen[0][0], seen[1][0])
+        self.assertEqual(set(seen[0]), set(seen[1]))
+        self.assertEqual(sum(url.endswith("/claim") for url, _ in self.sent), 1)
