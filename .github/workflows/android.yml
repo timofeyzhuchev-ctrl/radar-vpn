@@ -5,6 +5,7 @@ on:
     paths:
       - 'android/**'
       - 'tests/device/**'
+      - '!tests/device/*.py'
       - 'tests/ResponseTest.java'
   workflow_dispatch:
 permissions:

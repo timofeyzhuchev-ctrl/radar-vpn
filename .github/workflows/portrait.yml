@@ -1,5 +1,8 @@
 name: Signed APK portrait regression
 on:
+  push:
+    branches: [main]
+    paths: ['tests/device/*.py','.github/workflows/portrait.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -33,8 +36,15 @@ jobs:
           script: |
             adb shell settings put global animator_duration_scale 1
             bash android/smoke.sh || { adb exec-out screencap -p > build/radar-failure.png; adb logcat -b crash -d -t 40; exit 1; }
-            bash tests/device/run.sh || echo "::warning::Inconclusive online check"
+            adb install build/RadarCheck.apk
             python tests/device/direct.py
+            adb shell am force-stop net.radarvpn.tv
+            adb shell am force-stop net.radarvpn.probe
+            adb shell pm clear net.radarvpn.tv
+            adb shell settings put system user_rotation 1
+            sleep 3
+            adb logcat -c
+            python tests/device/run.py
       - if: always()
         uses: actions/upload-artifact@v4
         with:

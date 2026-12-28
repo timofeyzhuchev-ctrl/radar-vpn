@@ -9,10 +9,15 @@ def shell(*args):
 
 
 def probe(before):
+    # A short-lived Activity can finish before am start -W sees its first draw.
+    # Wait for fresh probe output, not Android's activity launch timing.
+    def events():
+        return shell("logcat", "-v", "epoch", "-d", "-s", "RadarProbe:I").splitlines()
+
+    previous = set(events())
     shell(
         "am",
         "start",
-        "-W",
         "-n",
         "net.radarvpn.probe/.Probe",
         "--ez",
@@ -21,7 +26,7 @@ def probe(before):
     )
     for _ in range(45):
         time.sleep(1)
-        s = shell("logcat", "-d", "-s", "RadarProbe:I")
+        s = "\n".join(line for line in events() if line not in previous)
         if "failed_" in s:
             raise RuntimeError(re.findall(r"failed_\w+", s)[-1])
         ok = "baseline_ok" if before else "tun_dns_ip_youtube_ok"
