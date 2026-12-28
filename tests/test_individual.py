@@ -356,3 +356,25 @@ class Individual(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(seen[0][0], seen[1][0])
         self.assertEqual(set(seen[0]), set(seen[1]))
         self.assertEqual(sum(url.endswith("/claim") for url, _ in self.sent), 1)
+
+    async def test_forty_independent_clients_across_batches(self):
+        devices = [secrets.token_hex(36) for _ in range(40)]
+
+        async def batch(action):
+            responses = []
+            for i in range(0, len(devices), 10):
+                responses.extend(
+                    await asyncio.gather(
+                        *(self.call(d, action) for d in devices[i : i + 10])
+                    )
+                )
+            self.assertTrue(all(r.status_code == 200 for r in responses))
+            self.assertTrue(all(r.json()["phase"] == "active" for r in responses))
+            return [{s["node"]["auth"] for s in r.json()["servers"]} for r in responses]
+
+        issued = await batch("claim")
+        restored = await batch("status")
+        self.assertEqual(len(self.sent), len(devices))
+        self.assertEqual(issued, restored)
+        self.assertTrue(all(len(group) == 1 for group in issued))
+        self.assertEqual(len(set().union(*issued)), len(devices))
