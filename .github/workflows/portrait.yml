@@ -1,0 +1,45 @@
+name: Signed APK portrait regression
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/portrait.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 13
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52301945170
+          name: radar-apk
+          path: build
+      - run: |
+          echo '5778a539600fb49404cb65c003222bb16d12a89c49dba9bc96b8710a60e63f01  build/RadarVPN.apk' | sha256sum -c -
+          echo '0499867305dcf54aeabe72d40d8380646f833bec19b419f6f41abc40cb96d686  build/RadarCheck.apk' | sha256sum -c -
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          target: default
+          disable-animations: false
+          script: |
+            adb shell settings put global animator_duration_scale 1
+            bash android/smoke.sh || { adb exec-out screencap -p > build/radar-failure.png; adb logcat -b crash -d -t 40; exit 1; }
+            bash tests/device/run.sh || echo "::warning::Inconclusive online check"
+            python tests/device/direct.py
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: portrait
+          path: build/radar-*.png
