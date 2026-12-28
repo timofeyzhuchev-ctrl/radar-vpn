@@ -24,15 +24,15 @@ def screen(label, capture=None, tap=False):
 
 
 screen("Найти новые серверы", tap=True)
-screen("Проверить доступные серверы","find")
-screen("Привязать подписку", tap=True)
-screen("Привязка устройства")
+screen("Поиск бесплатного доступа","find")
+assert "Привязать подписку" not in shell("cat","/sdcard/radar-ui.xml")
 shell("input","keyevent","KEYCODE_BACK")
 time.sleep(1)
 screen("Статистика",tap=True)
 screen("Последние подключения","stats")
 screen("Настройки",tap=True)
 screen("Диагностика сети","settings")
+assert "Привязать подписку" not in shell("cat","/sdcard/radar-ui.xml")
 screen("Тема",tap=True)
 screen("Оформление","themes")
 shell("input","keyevent","KEYCODE_BACK")

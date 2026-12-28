@@ -114,6 +114,9 @@ final class Access {
     List<JSONObject> list = new ArrayList<>();
     if (!paired(p)) return list;
     JSONObject r = call(p, request ? "connect" : "status", "");
+    if (request
+        && ("expired".equals(r.optString("phase")) || "paused".equals(r.optString("phase")))
+        && !p.getBoolean("personal", false)) r = call(p, "renew", "");
     for (int i = 0;
         i < 6
             && request

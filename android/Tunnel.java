@@ -23,18 +23,25 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
   static volatile String activeCountry = "";
   private static volatile Tunnel instance;
   volatile boolean stopped;
-  volatile boolean refreshRequested, compareRequested;
+  volatile boolean refreshRequested, compareRequested, claimRequested;
   final Object wake = new Object();
   private ConnectivityManager.NetworkCallback callback;
   JSONObject session;
   long started, disconnectAt;
 
   static boolean requestAction(boolean compare) {
+    return requestAction(compare, false);
+  }
+
+  static boolean requestAction(boolean compare, boolean claim) {
     Tunnel t = instance;
     if (t == null || !active) return false;
     synchronized (t.wake) {
       if (compare) t.compareRequested = true;
-      else t.refreshRequested = true;
+      else {
+        t.refreshRequested = true;
+        t.claimRequested |= claim;
+      }
       t.wake.notifyAll();
     }
     return true;
@@ -153,6 +160,7 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
     instance = this;
     started = SystemClock.elapsedRealtime();
     watch();
+    claimRequested = intent.getBooleanExtra("claim", false);
     worker =
         new Thread(
             () -> runVPN(intent.getStringExtra("id"), intent.getBooleanExtra("manual", false)));
@@ -442,7 +450,20 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
         if (cm.getActiveNetwork() == null) throw new Net.Failure("Нет подключения к интернету");
         List<JSONObject> list;
         try {
-          list = Net.fetch(this, manual && requested == null && !recovering && cycle == 0, false);
+          boolean claim =
+              claimRequested && manual && requested == null && !recovering && cycle == 0;
+          claimRequested = false;
+          if (claim) state = "Проверяем бесплатные предложения";
+          list =
+              Net.fetch(
+                  this, manual && requested == null && !recovering && cycle == 0, false, claim);
+          if (cycle > 0
+              && !failed.isEmpty()
+              && list.stream()
+                  .allMatch(
+                      x -> x.optBoolean("individual") && failed.contains(x.optString("id")))) {
+            list = Net.publicList(this, prefs.getString("country", ""));
+          }
         } catch (Net.Failure e) {
           failure = e.getMessage();
           if (failure.equals("Идёт проверка на сервере")
@@ -567,11 +588,16 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
                 }
               }
               if (refreshRequested) {
-                refreshRequested = false;
+                boolean claim;
+                synchronized (wake) {
+                  refreshRequested = false;
+                  claim = claimRequested;
+                  claimRequested = false;
+                }
                 state = "Проверяем резервные подключения";
                 try {
                   int nextMode = prefs.getInt("mode", 0);
-                  List<JSONObject> options = Net.fetch(this, false, false);
+                  List<JSONObject> options = Net.fetch(this, false, false, claim);
                   Smart.prepare(this, options, nextMode);
                   Set<String> skip = new HashSet<>(failed);
                   skip.add(key);
@@ -613,6 +639,17 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
                   if (Net.ip(check).equals(direct))
                     throw new Net.Failure("Потеряно соединение VPN");
                   ip = Net.ip(check);
+                  if (x.optBoolean("individual")) {
+                    try {
+                      Profile.load(prefs, false, "");
+                      if (prefs.getLong("profileUntil", 0) <= Net.now()
+                          || prefs.getLong("profileBytes", -1) == 0)
+                        throw new Net.Failure("Подписка закончилась");
+                    } catch (Net.Failure fatal) {
+                      throw fatal;
+                    } catch (Exception outage) {
+                    }
+                  }
                   if (x.optBoolean("trial")) {
                     JSONObject current;
                     try {

@@ -12,7 +12,7 @@ def tap(name):
         time.sleep(1)
         shell("uiautomator", "dump", "/sdcard/direct.xml")
         nodes = ET.fromstring(shell("cat", "/sdcard/direct.xml"))
-        item = next((x for x in nodes.iter("node") if x.get("text") == name), None)
+        item = next((x for x in nodes.iter("node") if x.get("text","").strip() == name), None)
         if item is not None:
             a, b, c, d = map(int, re.findall(r"\d+", item.get("bounds")))
             shell("input", "tap", str((a + c) // 2), str((b + d) // 2))
@@ -29,8 +29,10 @@ time.sleep(3)
 probe(True)
 shell("am", "start", "-W", "-n", "net.radarvpn.tv/.Main")
 time.sleep(3)
-tap("Найти новые серверы")
+tap("Настройки")
 tap("Бесплатная подписка напрямую")
+tap("Главная")
+tap("Найти новые серверы")
 tap(
     "ПРОДОЛЖИТЬ"
     if any(n.get("text") == "ПРОДОЛЖИТЬ" for n in ui().iter("node"))

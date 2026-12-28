@@ -86,12 +86,18 @@ final class Net {
   }
 
   static List<JSONObject> fetch(Context ctx, boolean request, boolean all) throws Exception {
+    return fetch(ctx, request, all, false);
+  }
+
+  static List<JSONObject> fetch(Context ctx, boolean request, boolean all, boolean claim)
+      throws Exception {
     SharedPreferences p = ctx.getSharedPreferences("radar", 0);
     String filter = all ? "" : p.getString("country", "");
     if (p.getBoolean("directFeed", false)) return Direct.load(ctx, filter, all);
     List<JSONObject> entries = new ArrayList<>();
     try {
-      entries.addAll(Access.privateList(p, request));
+      if (Access.paired(p)) entries.addAll(Access.privateList(p, claim));
+      else entries.addAll(Profile.load(p, claim, filter));
     } catch (InterruptedException e) {
       throw e;
     } catch (Exception ex) {
@@ -164,7 +170,6 @@ final class Net {
       }
       return new ArrayList<>(nodes.values());
     }
-    if (error != null) throw error;
     String data = null;
     try {
       data = Vault.open(p, "cache");
@@ -176,6 +181,7 @@ final class Net {
       } catch (Failure | JSONException expired) {
       }
     if (p.getBoolean("consent5", false)) return Direct.load(ctx, filter, false);
+    if (error != null) throw error;
     throw new Failure("Недоступны оба API · проверь сеть");
   }
 
@@ -189,6 +195,7 @@ final class Net {
       if ((source.equals(PRIMARY) || source.equals(ALT))
           && valid(row)
           && !row.optBoolean("trial")
+          && !row.has("individual")
           && !row.optString("id").isEmpty()) list.add(row.put("origin", source));
     }
     if (list.isEmpty()) {

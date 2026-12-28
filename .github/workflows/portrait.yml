@@ -1,8 +1,5 @@
 name: Signed APK portrait regression
 on:
-  push:
-    branches: [main]
-    paths: ['tests/device/*.py','.github/workflows/portrait.yml']
   workflow_dispatch:
 permissions:
   contents: read

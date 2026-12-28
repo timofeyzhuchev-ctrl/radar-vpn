@@ -53,7 +53,7 @@ public class Main extends Activity {
   Radar radar;
   Trace graph;
   Thread scanner;
-  boolean autoLaunch;
+  boolean autoLaunch, claimOnStart;
   TextView trialLine;
   boolean sending, polling;
   long nextPoll, stopPoll;
@@ -291,6 +291,15 @@ public class Main extends Activity {
     getWindow().setStatusBarColor(0xff080b12);
     getWindow().setNavigationBarColor(light ? 0xffe4f5fc : 0xff09121e);
     if (Build.VERSION.SDK_INT >= 29) getWindow().setNavigationBarContrastEnforced(false);
+    new Thread(
+            () -> {
+              try {
+                Profile.identity(p);
+              } catch (Exception unavailable) {
+                Profile.note = "Хранилище недоступно · только публичные серверы";
+              }
+            })
+        .start();
     home();
     if (saved == null && this instanceof Quick) {
       begin(null);
@@ -758,9 +767,22 @@ public class Main extends Activity {
                 + "   ⌄",
             v -> countries());
     add(right, chooseCountry);
-    add(right, action);
+    if (mode != 0 || p.getBoolean("expert", false)) add(right, action);
 
-    recheck = key("Найти новые серверы", v -> update());
+    recheck =
+        key(
+            "Найти новые серверы",
+            v -> {
+              if (sending || (Tunnel.busy && !Tunnel.active)) return;
+              boolean claim = !p.getBoolean("directFeed", false);
+              if (Tunnel.active) {
+                Tunnel.requestAction(false, claim);
+                notice("Проверяем замену · текущее соединение сохранено");
+              } else {
+                autoLaunch = false;
+                begin(null, claim);
+              }
+            });
     recheck.setTextColor(ICE);
     recheck.setBackground(card(light ? 0xffe0f6fa : 0xff102936, ICE, 22));
     recheck.setOnFocusChangeListener(
@@ -771,6 +793,8 @@ public class Main extends Activity {
         });
     add(right, recheck);
     trialLine = label("", tv ? 16 : 14, ICE);
+    trialLine.setTextSize(tv ? 14 : 13);
+    trialLine.setTextColor(MUTED);
     right.addView(trialLine);
     if (p.getBoolean("expert", false)) {
       if (!Tunnel.busy && mode != 3)
@@ -1021,6 +1045,7 @@ public class Main extends Activity {
   void settings() {
     LinearLayout right = subpage(3, "Настройки");
     add(right, key("Диагностика сети", v -> doctor()));
+    add(right, key("Режим   ·   " + Net.modes[mode] + "    ⌄", v -> action.performClick()));
     toggle(right, "Бесплатная подписка напрямую", "directFeed", false, false);
     add(
         right,
@@ -1123,21 +1148,24 @@ public class Main extends Activity {
                 notice("Сайт · radar-vpn-hub.onrender.com");
               }
             }));
-    add(
-        right,
-        key(
-            !Access.paired(p) ? "Привязать подписку" : "Управление подпиской",
-            v -> {
-              if (!Access.paired(p)) pairing();
-              else
-                new AlertDialog.Builder(this)
-                    .setTitle("Моя подписка")
-                    .setMessage(Access.summary(p))
-                    .setPositiveButton("Подписки", (d, i) -> account("saved", ""))
-                    .setNeutralButton("Привязать заново", (d, i) -> pairing())
-                    .setNegativeButton("Назад", null)
-                    .show();
-            }));
+    if (p.getBoolean("expert", false)) {
+      add(right, key("Источники и подписки", v -> update()));
+      add(
+          right,
+          key(
+              !Access.paired(p) ? "Привязать подписку" : "Управление подпиской",
+              v -> {
+                if (!Access.paired(p)) pairing();
+                else
+                  new AlertDialog.Builder(this)
+                      .setTitle("Моя подписка")
+                      .setMessage(Access.summary(p))
+                      .setPositiveButton("Подписки", (d, i) -> account("saved", ""))
+                      .setNeutralButton("Привязать заново", (d, i) -> pairing())
+                      .setNegativeButton("Назад", null)
+                      .show();
+              }));
+    }
     Switch sw = new Switch(this);
     sw.setText("Подключать при запуске    ");
     sw.setTextColor(WHITE);
@@ -1294,6 +1322,10 @@ public class Main extends Activity {
   }
 
   void begin(String id) {
+    begin(id, false);
+  }
+
+  void begin(String id, boolean claim) {
     if (sending && !Tunnel.busy) {
       notice("Дождись ответа на запрос");
       return;
@@ -1305,11 +1337,17 @@ public class Main extends Activity {
       return;
     }
     target = id;
+    claimOnStart = claim;
     if (!p.getBoolean("consent5", false)) {
       new AlertDialog.Builder(this)
-          .setTitle("Публичный VPN")
+          .setTitle(claim ? "Поиск бесплатного доступа" : "Публичный VPN")
           .setMessage(
-              "Владельцы узлов могут видеть адреса сайтов. Не используй их для чувствительных"
+              (claim
+                      ? "Проверим действующую подписку. Если её нет, запросим один бесплатный"
+                            + " пробник без оплаты. Если предложений нет, подключим публичный"
+                            + " VPN.\n\n"
+                      : "")
+                  + "Владельцы узлов могут видеть адреса сайтов. Не используй их для чувствительных"
                   + " данных. Проверка передаёт тестовый трафик Cloudflare, Google DNS и YouTube."
                   + " При смене узла возможен перерыв в защите.")
           .setNegativeButton("Отмена", null)
@@ -1317,7 +1355,7 @@ public class Main extends Activity {
               "Продолжить",
               (dlg, i) -> {
                 p.edit().putBoolean("consent5", true).apply();
-                begin(id);
+                begin(id, claim);
               })
           .show();
       return;
@@ -1334,7 +1372,11 @@ public class Main extends Activity {
 
   void startVPN() {
     Intent intent =
-        new Intent(this, Tunnel.class).putExtra("id", target).putExtra("manual", !autoLaunch);
+        new Intent(this, Tunnel.class)
+            .putExtra("id", target)
+            .putExtra("manual", !autoLaunch)
+            .putExtra("claim", claimOnStart);
+    claimOnStart = false;
     autoLaunch = false;
     if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent);
     else startService(intent);
@@ -1352,7 +1394,8 @@ public class Main extends Activity {
     String sub = sending ? "Отправляем запрос…" : Access.summary(p);
     if (!sending && pending() && SystemClock.elapsedRealtime() >= stopPoll)
       sub = "Проверка затянулась · открой статус подписки";
-    if (!sending && !Access.paired(p)) sub = "";
+    if (!sending && !Access.paired(p)) sub = Profile.summary(p);
+    if (sub.isEmpty() && !Tunnel.busy) sub = "Новый поиск может активировать один пробник";
     if (!sending && p.getBoolean("directFeed", false)) sub = "Напрямую · FreeProxyList";
     recheck.setEnabled(!sending && (!Tunnel.busy || Tunnel.active));
     if (!sub.contentEquals(trialLine.getText())) trialLine.setText(sub);
@@ -1402,10 +1445,26 @@ public class Main extends Activity {
                   + "  ·  "
                   + (Access.paired(p) ? "Устройство связано" : "Без регистрации")
               : Tunnel.details;
+    if (Tunnel.active && !p.getBoolean("expert", false)) {
+      long elapsed = (SystemClock.elapsedRealtime() - Tunnel.since) / 1000;
+      text =
+          String.format(
+              Locale.US,
+              "%s %s   ·   %d мс   ·   %02d:%02d:%02d\n↓ %.2f    ↑ %s  Мбит/с",
+              Net.flag(Tunnel.activeCountry),
+              Tunnel.activeCountry,
+              Tunnel.latency,
+              elapsed / 3600,
+              (elapsed / 60) % 60,
+              elapsed % 60,
+              Tunnel.down,
+              Tunnel.up < 0 ? "—" : String.format(Locale.US, "%.2f", Tunnel.up));
+    }
     if (!text.contentEquals(stats.getText())) stats.setText(text);
     if (graph != null) {
-      graph.setVisibility(Device.series().isEmpty() ? View.GONE : View.VISIBLE);
-      graph.invalidate();
+      graph.setVisibility(
+          !p.getBoolean("expert", false) || Device.series().isEmpty() ? View.GONE : View.VISIBLE);
+      if (graph.getVisibility() == View.VISIBLE) graph.invalidate();
     }
     radar.sync();
   }

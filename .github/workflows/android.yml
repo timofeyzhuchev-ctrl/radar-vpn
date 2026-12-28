@@ -95,4 +95,4 @@ jobs:
           fi
           sha256sum RadarVPN.apk > RadarVPN.apk.sha256
           sha256sum RadarVPN.apk RadarCheck.apk radar-openvpn > SHA256SUMS
-          gh release create "v$VERSION" RadarVPN.apk RadarVPN.apk.sha256 RadarVPN.apk.cert.sha256 radar-openvpn RadarCheck.apk SHA256SUMS assets/*.txt --target "${{ github.sha }}" --prerelease --latest=false --title "RADAR Android + TV $VERSION beta" --notes "Прямая публичная подписка без привязки, послойная анимация радара, обновлённое меню. Тестовый сертификат. Переход с предыдущей версии может потребовать переустановки со сбросом данных. 4K не гарантируется."
+          gh release create "v$VERSION" RadarVPN.apk RadarVPN.apk.sha256 RadarVPN.apk.cert.sha256 radar-openvpn RadarCheck.apk SHA256SUMS assets/*.txt --target "${{ github.sha }}" --prerelease --latest=false --title "RADAR Android + TV $VERSION beta" --notes "Бесплатный поиск без кода привязки. Личные пробники требуют доступного партнёра. При отсутствии предложения используется открытая подписка. Тестовый сертификат. Переход с предыдущей версии может потребовать переустановки со сбросом данных. 4K не гарантируется."
