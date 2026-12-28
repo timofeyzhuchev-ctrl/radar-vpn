@@ -65,11 +65,40 @@ async def refresh(generate, log, cursor=1):
     return state["terms"] if enabled else []
 
 
+stats = {}
+
+
+def feedback(term, added, now):
+    # Track only public search terms and new suggestions, never feed URLs or credentials.
+    previous = stats.pop(term, {})
+    stats[term] = {
+        "runs": previous.get("runs", 0) + 1,
+        "new": previous.get("new", 0) + added,
+        "last": now,
+    }
+    while len(stats) > 96:
+        stats.pop(next(iter(stats)))
+
+
 def select(cursor, custom, generated):
     base = tuple(dict.fromkeys((*search_terms.DEFAULT, *custom)))
     extra = [s for s in generated if s not in base]
     if extra and (cursor - 1) % 3 == 0:
-        return extra[((cursor - 1) // 3) % len(extra)]
+        index = (cursor - 1) // 3
+        fresh = [s for s in extra if s not in stats]
+        if fresh:
+            return fresh[index % len(fresh)]
+        if index % 2:
+            return min(extra, key=lambda s: stats[s]["last"])
+        # Alternate the oldest candidate and a productive query with a one-hour cooldown.
+        due = [s for s in extra if time.time() - stats[s]["last"] >= 3600] or extra
+        return max(
+            due,
+            key=lambda s: (
+                (stats[s]["new"] + 1) / (stats[s]["runs"] + 2),
+                -stats[s]["last"],
+            ),
+        )
     if extra:
         cursor -= (cursor + 2) // 3
     return base[(cursor - 1) % len(base)]

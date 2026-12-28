@@ -81,7 +81,7 @@ function paint(d){
  const aiEnabled=d.geminiAuto&&d.autofind
  const aiMsg=ai.status==='ok'?'Фразы обновлены '+fmt(ai.at):ai.status==='waiting'?'Ожидаем плановый поиск':'Запрос не выполнен ('+ai.status+'). Работает обычный поиск.'
  label('aiStatus',!d.geminiConfigured?'Ключ не задан на сервере.':aiEnabled?aiMsg:'Автоматические запросы отключены.')
- label('aiTerms',aiEnabled?(ai.terms||[]).join(' · '):'')
+ label('aiTerms',aiEnabled?(ai.terms||[]).map(t=>{const v=(d.termStats||{})[t];return v?t+' (запросов '+v.runs+', новых источников на проверку '+v.new+')':t}).join(' · '):'')
  $('aiSuggest').disabled=!d.geminiConfigured||aiBusy
  visible('app',true);visible('login',false);visible('exit',true)
  label('api','API '+d.api.version+'   ·   '+({idle:'Ожидание',testing:'Проверка',sources:'Сбор',error:'Ошибка',startup:'Запуск'}[d.api.stage]||d.api.stage)+'   ·   '+fmt(d.api.last))

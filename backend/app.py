@@ -246,6 +246,7 @@ async def persist():
             checks=list(checks),
             cursor=discover.cursor,
             custom_terms=discover.custom_terms,
+            term_stats=ai_search.stats,
             gemini_auto=ai_search.enabled if gemini_allowed else None,
             public_cache=[
                 [owners[row["id"]], row]
@@ -275,6 +276,10 @@ async def check(key, direct):
         error = reason(e)
         counts[error] += 1
         good = 0
+    if good:
+        retry_after.pop(key, None)
+    else:
+        retry_after[key] = clock() + 1200
     name = owners.get(key)
     if name in discover.history:
         h = discover.history[name]
@@ -308,6 +313,32 @@ async def check(key, direct):
         )
 
 
+# Failed probes are never advertised. Keep them out of the next exploration batches.
+retry_after = {}
+
+
+def next_batch(now, verified, budget, force=False):
+    interval = min(300, settings["recheck"])
+    live_keys = {x["id"] for x in verified}
+    due = [
+        x["id"]
+        for x in sorted(verified, key=lambda x: x["checked"])
+        if x["id"] in pool and (force or now - x["checked"] >= max(1, interval - 55))
+    ]
+    available = {k for k in pool if k not in live_keys and now >= retry_after.get(k, 0)}
+    # Dedicate at least half the slots to new candidates even when old winners fail.
+    winners = [
+        k
+        for k, in DB.execute(
+            "select id from stats where ok>0 order by ok*1.0/total desc,ok desc"
+        )
+        if k in available
+    ][: budget // 2]
+    return due, winners + discover.weighted_sample(
+        list(available.difference(winners)), owners, budget - len(winners)
+    )
+
+
 async def run():
     global stage, last
     gather = verify = 0
@@ -334,6 +365,9 @@ async def run():
                     key=lambda n: discover.history.get(n, {}).get("strikes", 0),
                 )
                 sets = await asyncio.gather(*(collect(s) for s in current))
+                retry_after_copy = {k: t for k, t in retry_after.items() if t > clock()}
+                retry_after.clear()
+                retry_after.update(retry_after_copy)
                 pool.clear()
                 owners.clear()
                 for name, result in zip(current, sets):
@@ -364,7 +398,7 @@ async def run():
                 regular = clock() >= verify or bool(actions)
                 if regular:
                     counts.clear()
-                    verify = clock() + settings["recheck"]
+                    verify = clock() + min(60, settings["recheck"])
                 with DB:
                     DB.execute(
                         "delete from cache where checked<?",
@@ -375,37 +409,34 @@ async def run():
                         verify=ssl.create_default_context(), timeout=8
                     ) as c:
                         direct, _ = await trace(c)
-                    order = [x["id"] for x in live()] if regular else []
+                    verified = live()
+                    budget = attempts if len(verified) < 8 else min(6, attempts)
+                    due, fresh = next_batch(clock(), verified, budget, bool(actions))
                     if full:
+                        fresh = []
                         for _ in range(min(attempts, len(full))):
                             k = full.popleft()
-                            if k in pool and k not in order:
-                                order.append(k)
+                            if k in pool and k not in due:
+                                fresh.append(k)
                             progress["done"] += 1
                         if not full:
                             progress["done"] = progress["total"]
-                    else:
-                        remaining = list(pool.keys() - set(order))
-                        order.extend(
-                            discover.weighted_sample(remaining, owners, attempts)
-                        )
-                    for i in range(0, len(order), 2):
-                        await asyncio.gather(
-                            *(check(k, direct) for k in order[i : i + 2])
-                        )
-                    if not live() and not full and not signals.is_set():
-                        extra = random.sample(
-                            list(pool.keys() - set(order)),
-                            min(attempts, len(pool.keys() - set(order))),
-                        )
-                        for i in range(0, len(extra), 2):
-                            await asyncio.gather(
-                                *(check(k, direct) for k in extra[i : i + 2])
-                            )
-                        order.extend(extra)
+                    order = []
+                    deadline = time.monotonic() + 45
+                    todo = due + fresh
+                    for i in range(0, len(todo), 2):
+                        if (
+                            i >= len(due)
+                            and not full
+                            and not actions
+                            and time.monotonic() >= deadline
+                        ):
+                            break
+                        batch = todo[i : i + 2]
+                        await asyncio.gather(*(check(k, direct) for k in batch))
+                        order.extend(batch)
                     if not live():
-                        # Avoid an empty 5-minute interval if the sampled servers failed.
-                        verify = min(verify, clock() + 45)
+                        verify = min(verify, clock() + 15)
                     log("checks " + str(len(order)) + " failures " + str(dict(counts)))
                 last = clock()
                 if regular:
@@ -440,6 +471,7 @@ async def life(_):
         settings.update(saved["settings"])
         rules.update(saved["rules"])
         discover.cursor = saved.get("cursor", 0)
+        ai_search.stats.update(saved.get("term_stats", {}))
         try:
             discover.custom_terms[:] = search_terms.validated(
                 saved.get("custom_terms", [])
@@ -889,6 +921,7 @@ async def status():
         geminiAllowed=gemini_allowed,
         geminiAuto=ai_search.enabled,
         geminiState=ai_search.state,
+        termStats=ai_search.stats,
         autofind=autofind,
         telegram=secure.status(),
         trial=trials.status(),
@@ -937,6 +970,7 @@ async def private_import(body: dict):
         new = dict(
             phase="paused" if delete else "checking",
             owner=state["owner"],
+            saved=trials.saved_offers(state),
             used=state["used"],
             enabled=state.get("enabled", False),
             generation=state["generation"] + 1,
@@ -1036,6 +1070,7 @@ async def action(body: dict):
                 if prior.get("adapter") or s in (
                     trials.state.get("source"),
                     trials.state.get("previous", {}).get("source"),
+                    *(x["source"] for x in trials.saved_offers(trials.state)),
                 ):
                     raise HTTPException(409)
                 rules[s] = dict(
@@ -1052,8 +1087,15 @@ async def action(body: dict):
             mode = "discover"
     if mode == "remove" and s:
         async with trials.guard:
-            if trials.state.get("previous", {}).get("source") == s:
-                await trials.commit(dict(trials.state, previous={}))
+            changed = dict(trials.state)
+            if changed.get("previous", {}).get("source") == s:
+                changed["previous"] = {}
+            if changed.get("saved"):
+                changed["saved"] = [
+                    x for x in trials.saved_offers(changed) if x["source"] != s
+                ]
+            if changed != trials.state:
+                await trials.commit(changed)
         if trials.state.get("source") == s:
             async with trials.guard:
                 if trials.state.get("source") == s:

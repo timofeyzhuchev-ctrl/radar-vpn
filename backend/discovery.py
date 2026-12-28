@@ -160,7 +160,8 @@ async def search(sources, log, force=False, *, generate=None):
                     else cursor
                 )
                 term = ai_search.select(position, custom_terms, generated)
-                if generated and term in generated:
+                tracking = term in generated
+                if tracking:
                     log("gemini_query_selected")
                 try:
                     doc = await load(
@@ -180,6 +181,7 @@ async def search(sources, log, force=False, *, generate=None):
                         if not PAID.search(x.get("description") or "")
                     ]
                 except Exception:
+                    tracking = False
                     try:
                         doc = await load(c, "https://github.com/topics/free-vpn")
                         repos = [
@@ -202,6 +204,8 @@ async def search(sources, log, force=False, *, generate=None):
                         log("github " + type(e).__name__)
                         return
 
+                additions = set()
+
                 async def review(pair):
                     name, branch = pair
                     if not re.fullmatch(r"[\w.-]+/[\w.-]+", name) or not re.fullmatch(
@@ -214,12 +218,29 @@ async def search(sources, log, force=False, *, generate=None):
                         if not FREE.search(doc[:2500]) or PAID.search(doc[:750]):
                             return
                         for link in urls(doc, url)[:4]:
-                            if link.startswith(RAW + name + "/"):
+                            if (
+                                link.startswith(RAW + name + "/")
+                                and link not in sources
+                            ):
+                                known = link in queue
                                 suggest(link, "GitHub · " + name)
+                                if not known and link in queue:
+                                    additions.add(link)
                     except Exception:
                         return
 
-                await asyncio.gather(*(review(pair) for pair in repos[:5]))
+                # Rotate through more than the first five results without increasing load.
+                start = (
+                    ai_search.stats.get(term, {}).get("runs", 0) * 5 % len(repos)
+                    if tracking and repos
+                    else 0
+                )
+                await asyncio.gather(
+                    *(review(pair) for pair in (repos[start:] + repos[:start])[:5])
+                )
+                if tracking:
+                    ai_search.feedback(term, len(additions), int(time.time()))
+                    log("gemini_candidates_" + str(len(additions)))
 
             async def telegram():
                 if trials.state.get("phase") == "seeking" and not force:

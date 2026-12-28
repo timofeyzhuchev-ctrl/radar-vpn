@@ -267,6 +267,69 @@ class Trials(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException):
             await trials.device(self.key, body, True)
 
+    async def two_offers(self):
+        await trials.device(self.key, await self.held_offer(), True)
+        self.assertTrue(await trials.reserve("bot:second", 12))
+        await trials.finish(
+            2,
+            phase="held",
+            reports=[dict(id="second", checked=time.time())],
+            nodes=[dict(id="second")],
+            link="https://example.invalid/private",
+        )
+        await trials.load()
+        data = await self.request("status")
+        self.assertEqual(len(data["subscriptions"]), 1)
+        self.assertNotIn("private", str(data))
+        self.assertNotIn("original", str(data))
+        return dict(
+            action="switch", code=data["subscriptions"][0]["slot"], generation=2
+        )
+
+    async def test_saved_switch_restart_and_race(self):
+        body = await self.two_offers()
+        outcomes = await asyncio.gather(
+            *(trials.device(self.key, body, False) for _ in range(10)),
+            return_exceptions=True
+        )
+        self.assertEqual(sum(isinstance(x, dict) for x in outcomes), 1)
+        await trials.load()
+        self.assertEqual(trials.state["phase"], "checking")
+        self.assertFalse((await self.request("status"))["servers"])
+        self.assertFalse(await trials.reserve("bot:unused", 13))
+        await trials.finish(
+            3, phase="held", reports=[dict(id="retested", checked=time.time())]
+        )
+        await trials.load()
+        data = await self.request("status")
+        self.assertEqual(data["servers"][0]["id"], "retested")
+        self.assertEqual(len(data["subscriptions"]), 1)
+        self.assertNotIn("private", str(data))
+        self.assertEqual(trials.state["saved"][0]["source"], "bot:second")
+        self.assertNotIn("saved", trials.state["saved"][0])
+        self.assertEqual(len(trials.state["used"]), 2)
+
+    async def test_switch_rollback_and_cleanup(self):
+        body = await self.two_offers()
+        await trials.device(self.key, body, False)
+        await trials.finish(3, phase="paused", reports=[])
+        await trials.load()
+        self.assertEqual((await self.request("status"))["servers"][0]["id"], "second")
+        self.assertEqual(len(trials.state["saved"]), 1)
+        await trials.setting("unpair")
+        self.assertFalse(trials.state["saved"])
+
+    async def test_saved_expiration_and_owner(self):
+        from fastapi import HTTPException
+
+        body = await self.two_offers()
+        with self.assertRaises(HTTPException):
+            await trials.device(secrets.token_hex(36), body, True)
+        with patch.object(time, "time", return_value=time.time() + 1000):
+            self.assertFalse((await self.request("status"))["subscriptions"])
+            with self.assertRaises(HTTPException):
+                await trials.device(self.key, body, False)
+
     async def test_extra_rollback_preserves_history(self):
         body = await self.held_offer()
         await trials.device(self.key, body, True)

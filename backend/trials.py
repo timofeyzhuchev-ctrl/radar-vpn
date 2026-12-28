@@ -52,14 +52,68 @@ async def load():
         state = {"phase": "unavailable"}
 
 
+MAX_SAVED = 3
+
+
+def snapshot(data):
+    # Never duplicate credentials for device pairing or nest rollback snapshots.
+    omit = {
+        "previous",
+        "saved",
+        "restored",
+        "restoredFrom",
+        "owner",
+        "used",
+        "pin",
+        "until",
+        "tries",
+        "extra",
+        "switching",
+    }
+    return {k: v for k, v in data.items() if k not in omit}
+
+
+def slot(data):
+    return digest(data["source"].casefold())[:20]
+
+
+def saved_offers(data):
+    available = {}
+    for x in data.get("saved", []):
+        if (
+            x.get("source", "").startswith("bot:")
+            and not expired(x)
+            and (x.get("nodes") or x.get("link"))
+        ):
+            available.setdefault(slot(x), x)
+    return list(available.values())[:MAX_SAVED]
+
+
 def settle(new):
     """Keep one rollback snapshot until the first usable result, under the same CAS."""
     previous = new.get("previous")
     if new["phase"] == "held" and new.get("reports") and new.get("extra"):
         new = dict(new)
+        saved = [x for x in saved_offers(new) if x.get("source") != new.get("source")]
+        if previous and not expired(previous):
+            saved.insert(0, dict(snapshot(previous), reports=[]))
+        new["saved"] = saved_offers(dict(saved=saved))
+        new.pop("switching", None)
         new.pop("previous", None)
         new.pop("extra", None)
         return new
+    if new.get("switching") and new["phase"] in ("paused", "expired"):
+        new = dict(new)
+        if expired(new) or new.get("reason") == "feed_denied":
+            new["saved"] = [
+                x for x in saved_offers(new) if x["source"] != new["source"]
+            ]
+        if not previous or expired(previous):
+            new["saved"] = [
+                x for x in saved_offers(new) if x["source"] != new["source"]
+            ]
+            new.pop("switching", None)
+            new.pop("extra", None)
     if not previous or new["phase"] not in ("paused", "expired"):
         return new
     if expired(previous):
@@ -72,9 +126,10 @@ def settle(new):
         generation=new["generation"] + 1,
         restoredFrom=previous["generation"],
         restored=True,
+        saved=saved_offers(new),
         used=new["used"],
         enabled=new["enabled"],
-        lastExtra=new["lastExtra"],
+        lastExtra=new.get("lastExtra", 0),
     )
     for name in ("pin", "until", "tries", "owner"):
         restored.pop(name, None)
@@ -87,6 +142,8 @@ def settle(new):
 async def commit(new):
     global state
     new = settle(new)
+    if "saved" in new:
+        new = dict(new, saved=saved_offers(new))
     # Compare the encrypted record under WATCH. No Telegram action on contention or failure.
     try:
         async with secure.remote.pipeline() as tx:
@@ -172,7 +229,7 @@ async def setting(mode, enabled=None):
         if mode == "unpair":
             new.pop("owner", None)
             new.pop("pin", None)
-            new.update(enabled=False)
+            new.update(enabled=False, saved=[])
         if mode == "enable":
             new.update(enabled=enabled is True)
         if not new.get("enabled") and new["phase"] == "seeking":
@@ -211,6 +268,42 @@ async def device(key, body, connected):
             await commit(new)
         elif not hmac.compare_digest(state.get("owner", ""), owner):
             raise HTTPException(401)
+        elif action == "switch":
+            items = saved_offers(state)
+            target = next((x for x in items if slot(x) == body.get("code")), None)
+            if (
+                not target
+                or not state.get("enabled")
+                or state["phase"] in ("checking", "seeking")
+                or state.get("source") == "personal"
+                or body.get("generation") != state["generation"]
+            ):
+                raise HTTPException(409)
+            previous = (
+                snapshot(state)
+                if not expired(state) and (state.get("nodes") or state.get("link"))
+                else {}
+            )
+            await commit(
+                dict(
+                    snapshot(target),
+                    phase="checking",
+                    generation=state["generation"] + 1,
+                    enabled=True,
+                    owner=owner,
+                    used=state["used"],
+                    previous=previous,
+                    saved=items,
+                    reports=[],
+                    tested=0,
+                    switching=True,
+                    extra=True,
+                    lastExtra=state.get("lastExtra", 0),
+                    country="",
+                    retries=0,
+                )
+            )
+            wake.set()
         elif action in ("renew", "extra") and state.get("source") == "personal":
             raise HTTPException(409)
         elif action == "renew" and state["phase"] == "held" and not expired(state):
@@ -249,28 +342,18 @@ async def device(key, body, connected):
             country = str(body.get("country", ""))
             if not re.fullmatch("[A-Z]{2}|", country):
                 raise HTTPException(400)
+            saved = saved_offers(state)
             previous = {}
-            if extra and state["phase"] == "held" and not expired(state):
-                previous = {
-                    k: v
-                    for k, v in state.items()
-                    if k
-                    not in (
-                        "previous",
-                        "restored",
-                        "restoredFrom",
-                        "owner",
-                        "used",
-                        "pin",
-                        "until",
-                        "tries",
-                    )
-                }
+            if not expired(state) and (state.get("nodes") or state.get("link")):
+                if len(saved) >= MAX_SAVED:
+                    raise HTTPException(409)
+                previous = snapshot(state)
             await commit(
                 dict(
                     previous=previous,
+                    saved=saved,
                     lastExtra=int(time.time()) if extra else state.get("lastExtra", 0),
-                    extra=extra,
+                    extra=extra or bool(previous),
                     phase="seeking",
                     used=state["used"],
                     owner=owner,
@@ -284,6 +367,18 @@ async def device(key, body, connected):
         elif action not in ("status", "connect"):
             raise HTTPException(400)
         data = status()
+        data["subscriptions"] = [
+            dict(
+                slot=slot(x),
+                expires=x.get("expires", 0),
+                remaining=x.get("remaining", -1),
+                since=x.get("since", 0),
+                count=len(x.get("nodes", [])),
+            )
+            for x in saved_offers(state)
+            if state.get("source") != "personal"
+        ]
+        data["capacity"] = MAX_SAVED + 1
         if expired(state):
             data["phase"] = "expired"
         data["servers"] = (
