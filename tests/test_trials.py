@@ -227,6 +227,122 @@ class Trials(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await trials.reserve("bot:renamed", 1))
         self.assertTrue(await trials.reserve("bot:another", 12))
 
+    async def held_offer(self):
+        await self.request()
+        self.assertTrue(await trials.reserve("bot:current", 11))
+        await trials.finish(
+            1,
+            phase="held",
+            reports=[dict(checked=time.time(), id="original")],
+            nodes=[dict(id="original")],
+            remaining=500,
+            expires=int(time.time() + 900),
+        )
+        return dict(action="extra", generation=1, confirmExtra=True, country="DE")
+
+    async def test_extra_ten_taps_restart_and_success(self):
+        from fastapi import HTTPException
+
+        body = await self.held_offer()
+        results = await asyncio.gather(
+            *(trials.device(self.key, body, True) for _ in range(10)),
+            return_exceptions=True
+        )
+        self.assertEqual(sum(isinstance(x, HTTPException) for x in results), 9)
+        await trials.load()
+        s = await self.request("status")
+        self.assertEqual((s["phase"], s["pendingPrevious"]), ("seeking", 1))
+        self.assertNotIn("original", str(s))
+        self.assertFalse(await trials.reserve("bot:alias", 11))
+        self.assertFalse(await trials.reserve("bot:current", 12))
+        self.assertTrue(await trials.reserve("bot:second", 12))
+        await trials.load()
+        self.assertFalse(await trials.reserve("bot:third", 13))
+        await trials.finish(
+            2, phase="held", reports=[dict(id="replacement", checked=time.time())]
+        )
+        await trials.load()
+        self.assertNotIn("previous", trials.state)
+        self.assertEqual((await self.request())["servers"][0]["id"], "replacement")
+        with self.assertRaises(HTTPException):
+            await trials.device(self.key, body, True)
+
+    async def test_extra_rollback_preserves_history(self):
+        body = await self.held_offer()
+        await trials.device(self.key, body, True)
+        self.assertTrue(await trials.reserve("bot:second", 12))
+        await trials.load()
+        await trials.finish(2, phase="paused", reason="captcha")
+        await trials.finish(2, phase="expired", reports=[])
+        await trials.load()
+        s = await self.request()
+        self.assertTrue(s["restored"])
+        self.assertEqual(s["servers"][0]["id"], "original")
+        self.assertEqual(set(trials.state["used"].values()), {11, 12})
+        self.assertEqual(trials.state["remaining"], 500)
+        self.assertNotIn(b"original", await secure.remote.get(trials.KEY))
+
+    async def test_extra_confirmation_and_permissions(self):
+        from fastapi import HTTPException
+
+        body = await self.held_offer()
+        for key, params, connected in [
+            (self.key, dict(body, confirmExtra=False), True),
+            (self.key, dict(body, confirmExtra="true"), True),
+            (self.key, dict(body, generation=0), True),
+            (self.key, body, False),
+            ("f" * 72, body, True),
+            (self.key, dict(body, country="??"), True),
+        ]:
+            with self.assertRaises(HTTPException):
+                await trials.device(key, params, connected)
+        with patch.object(secure, "cooldown", time.time() + 60), self.assertRaises(
+            HTTPException
+        ):
+            await trials.device(self.key, body, True)
+        await trials.setting("enable", False)
+        with self.assertRaises(HTTPException):
+            await trials.device(self.key, body, True)
+        self.assertEqual(trials.state["generation"], 1)
+
+    async def test_extra_no_matching_exit(self):
+        from backend import subscription as sub
+        from unittest.mock import AsyncMock
+
+        body = await self.held_offer()
+        await trials.device(self.key, body, True)
+        await trials.reserve("bot:second", 12)
+        await trials.finish(2, nodes=[dict(id="candidate")])
+        with patch.object(sub, "identity", return_value="candidate"), patch.object(
+            sub, "trace", AsyncMock(return_value=("direct", "DE"))
+        ), patch.object(
+            sub,
+            "probe",
+            AsyncMock(return_value=dict(checked=time.time(), country="US")),
+        ):
+            await sub.validate(2)
+        self.assertTrue(trials.state["restored"])
+        self.assertEqual((await self.request())["servers"][0]["id"], "original")
+
+    async def test_extra_revoke_during_search(self):
+        from fastapi import HTTPException
+
+        await trials.device(self.key, await self.held_offer(), True)
+        await trials.setting("unpair")
+        await trials.load()
+        with self.assertRaises(HTTPException):
+            await self.request("status")
+        self.assertFalse(trials.state.get("owner"))
+        self.assertFalse(await trials.reserve("bot:another", 12))
+
+    async def test_extra_expired_previous_never_restored(self):
+        body = await self.held_offer()
+        await trials.device(self.key, body, True)
+        with patch.object(time, "time", return_value=time.time() + 1024):
+            await trials.finish(2, phase="paused")
+            self.assertFalse((await self.request("status"))["servers"])
+            self.assertNotIn("previous", trials.state)
+
     async def test_stale_worker(self):
         await self.request()
         previous = trials.state

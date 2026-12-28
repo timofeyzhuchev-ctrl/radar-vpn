@@ -3,7 +3,7 @@
 import asyncio, re, time, os, ssl, html, json
 from urllib.parse import urlsplit, urljoin
 import httpx
-from . import secure, trials, forge
+from . import secure, trials, forge, search_terms
 from .telegram_source import rules
 
 RAW = "https://raw.githubusercontent.com/"
@@ -27,6 +27,7 @@ searches = [
     "vpn trial",
     "впн бесплатно",
 ]
+custom_terms = []
 queue = {}
 blocked = set()
 failures = {}
@@ -150,18 +151,13 @@ async def search(sources, log, force=False):
                     log("index " + type(e).__name__)
 
             async def github():
+                terms = tuple(dict.fromkeys((*search_terms.DEFAULT, *custom_terms)))
                 try:
                     doc = await load(
                         c,
                         "https://api.github.com/search/repositories",
                         params={
-                            "q": (
-                                "free vless subscription",
-                                "free sing-box subscription",
-                                "free xray configs",
-                                "free clash subscription",
-                                "public hysteria2 subscription",
-                            )[(cursor - 1) % 5]
+                            "q": terms[(cursor - 1) % len(terms)]
                             + " in:name,description,readme archived:false",
                             "sort": "updated",
                             "per_page": 12,

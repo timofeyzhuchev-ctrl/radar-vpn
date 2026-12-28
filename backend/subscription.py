@@ -218,6 +218,9 @@ async def validate(gen, log=None):
             expires=snapshot.get("expires", 0),
             remaining=snapshot.get("remaining", -1),
         )
+        # A requested replacement must match the chosen exit before committing.
+        if snapshot.get("extra") and want and report.get("country") != want:
+            continue
         reports.append(report)
         # A working server freezes the trial. More nodes from this subscription can still be tested.
         await trials.finish(gen, phase="held", reports=reports.copy(), tested=tested)

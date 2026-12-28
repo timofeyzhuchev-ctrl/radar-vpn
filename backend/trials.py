@@ -52,8 +52,41 @@ async def load():
         state = {"phase": "unavailable"}
 
 
+def settle(new):
+    """Keep one rollback snapshot until the first usable result, under the same CAS."""
+    previous = new.get("previous")
+    if new["phase"] == "held" and new.get("reports") and new.get("extra"):
+        new = dict(new)
+        new.pop("previous", None)
+        new.pop("extra", None)
+        return new
+    if not previous or new["phase"] not in ("paused", "expired"):
+        return new
+    if expired(previous):
+        new = dict(new)
+        new.pop("previous", None)
+        return new
+    # Never roll back ownership, used offers, pairing attempts or the generation.
+    restored = dict(
+        previous,
+        generation=new["generation"] + 1,
+        restoredFrom=previous["generation"],
+        restored=True,
+        used=new["used"],
+        enabled=new["enabled"],
+        lastExtra=new["lastExtra"],
+    )
+    for name in ("pin", "until", "tries", "owner"):
+        restored.pop(name, None)
+        if name in new:
+            restored[name] = new[name]
+    wake.set()
+    return restored
+
+
 async def commit(new):
     global state
+    new = settle(new)
     # Compare the encrypted record under WATCH. No Telegram action on contention or failure.
     try:
         async with secure.remote.pipeline() as tx:
@@ -73,6 +106,13 @@ async def commit(new):
 def status():
     return dict(
         phase=state["phase"],
+        restored=bool(state.get("restored")),
+        restoredFrom=state.get("restoredFrom", -2),
+        pendingPrevious=(
+            state["previous"]["generation"]
+            if state.get("previous") and not expired(state["previous"])
+            else -2
+        ),
         reason=state.get("reason", ""),
         source=state.get("source"),
         since=state.get("since"),
@@ -171,7 +211,7 @@ async def device(key, body, connected):
             await commit(new)
         elif not hmac.compare_digest(state.get("owner", ""), owner):
             raise HTTPException(401)
-        elif action == "renew" and state.get("source") == "personal":
+        elif action in ("renew", "extra") and state.get("source") == "personal":
             raise HTTPException(409)
         elif action == "renew" and state["phase"] == "held" and not expired(state):
             # Preserve a working subscription, even when an old client retries renew.
@@ -188,7 +228,17 @@ async def device(key, body, connected):
                     dict(state, phase="checking", retry_at=int(time.time()), reports=[])
                 )
                 wake.set()
-        elif action == "renew" or (action == "connect" and state["phase"] == "idle"):
+        elif action in ("renew", "extra") or (
+            action == "connect" and state["phase"] == "idle"
+        ):
+            extra = action == "extra"
+            if extra and body.get("confirmExtra") is not True:
+                raise HTTPException(400)
+            if extra and (
+                time.time() < secure.cooldown
+                or time.time() - state.get("lastExtra", 0) < 60
+            ):
+                raise HTTPException(429)
             if (
                 not state.get("enabled")
                 or not connected
@@ -199,8 +249,28 @@ async def device(key, body, connected):
             country = str(body.get("country", ""))
             if not re.fullmatch("[A-Z]{2}|", country):
                 raise HTTPException(400)
+            previous = {}
+            if extra and state["phase"] == "held" and not expired(state):
+                previous = {
+                    k: v
+                    for k, v in state.items()
+                    if k
+                    not in (
+                        "previous",
+                        "restored",
+                        "restoredFrom",
+                        "owner",
+                        "used",
+                        "pin",
+                        "until",
+                        "tries",
+                    )
+                }
             await commit(
                 dict(
+                    previous=previous,
+                    lastExtra=int(time.time()) if extra else state.get("lastExtra", 0),
+                    extra=extra,
                     phase="seeking",
                     used=state["used"],
                     owner=owner,
@@ -217,7 +287,11 @@ async def device(key, body, connected):
         if expired(state):
             data["phase"] = "expired"
         data["servers"] = (
-            [x for x in state.get("reports", []) if time.time() - x["checked"] < 360]
+            [
+                x
+                for x in state.get("reports", [])
+                if 0 <= time.time() - x["checked"] < 360 and not expired(x)
+            ]
             if data["phase"] == "held"
             else []
         )

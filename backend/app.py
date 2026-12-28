@@ -8,7 +8,7 @@ import httpx
 from .protocols import parse, rows, identity, resolve
 from .probe import probe, trace, XR
 from .telegram_source import box, messages, rules
-from . import bot_formats, ios
+from . import bot_formats, ios, search_terms
 from . import (
     forge,
     secure,
@@ -241,6 +241,7 @@ async def persist():
             autofind=autofind,
             checks=list(checks),
             cursor=discover.cursor,
+            custom_terms=discover.custom_terms,
             public_cache=[
                 [owners[row["id"]], row]
                 for row in live()
@@ -425,6 +426,12 @@ async def life(_):
         settings.update(saved["settings"])
         rules.update(saved["rules"])
         discover.cursor = saved.get("cursor", 0)
+        try:
+            discover.custom_terms[:] = search_terms.validated(
+                saved.get("custom_terms", [])
+            )
+        except ValueError:
+            log("invalid_search_terms")
         discover.blocked.update(saved["blocked"])
         discover.roots.update(saved["roots"])
         discover.history.update(saved["history"])
@@ -550,7 +557,7 @@ def admin(req: Request):
 @app.get("/health")
 async def health():
     return dict(
-        version="7.0.14",
+        version="7.1.15",
         openvpn=bool(shutil.which(os.getenv("RADAR_OPENVPN", "./radar-openvpn"))),
         stage=stage,
         last=last,
@@ -857,6 +864,7 @@ async def status():
     return dict(
         api=await health(),
         intervals=settings,
+        customTerms=discover.custom_terms,
         autofind=autofind,
         telegram=secure.status(),
         trial=trials.status(),
@@ -935,6 +943,11 @@ async def action(body: dict):
             type(body.get(k)) != int or not 120 <= body[k] <= 86400 for k in settings
         ):
             raise HTTPException(400)
+        if "customTerms" in body:
+            try:
+                discover.custom_terms[:] = search_terms.validated(body["customTerms"])
+            except ValueError:
+                raise HTTPException(400, "terms") from None
         settings.update({k: body[k] for k in settings})
         autofind = body.get("autofind", True) is True
         mode = "discover"
@@ -968,7 +981,10 @@ async def action(body: dict):
                 ):
                     raise HTTPException(409)
                 prior = rules.get(s, {})
-                if prior.get("adapter") or s == trials.state.get("source"):
+                if prior.get("adapter") or s in (
+                    trials.state.get("source"),
+                    trials.state.get("previous", {}).get("source"),
+                ):
                     raise HTTPException(409)
                 rules[s] = dict(
                     feedPrefix=prefix,
@@ -983,6 +999,9 @@ async def action(body: dict):
             discover.history.pop(s, None)
             mode = "discover"
     if mode == "remove" and s:
+        async with trials.guard:
+            if trials.state.get("previous", {}).get("source") == s:
+                await trials.commit(dict(trials.state, previous={}))
         if trials.state.get("source") == s:
             async with trials.guard:
                 if trials.state.get("source") == s:
