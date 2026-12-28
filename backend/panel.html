@@ -33,10 +33,14 @@ input:not([type=checkbox]),select{width:100%;margin:5px 0 10px}input[type=checkb
 <section><h2>Кандидаты на проверку</h2><button data-a="search">Искать ещё</button><div class="list" id="suggestions"></div></section></div>
 <div id="history" hidden><h1>Проверки</h1><section><h2>Отклонено за цикл</h2><div id="failed"></div></section><section><h2>История узлов</h2><div id="recent" class="list"></div></section><section><h2>Журнал событий</h2><div class="list" id="logs"></div></section></div>
 <div id="settings" hidden><h1>Автоматический поиск</h1><section><form id="edit"><label>Интервал сбора, с<input type="number" min="120" max="86400" id="discover" required></label><label>Интервал проверки, с<input type="number" min="120" max="86400" id="recheck" required></label><label><input id="autofind" type="checkbox"> Искать новые источники на GitHub, в каталогах и Telegram</label>
+<article><h2>Gemini · фразы для GitHub</h2>
+<p id="aiStatus" role="status">Проверяем настройки…</p>
+<button type="button" id="aiSuggest" disabled>Предложить фразы</button>
+<p id="aiResult" role="status"></p></article>
 <label>Дополнительные запросы GitHub<textarea style="width:100%;box-sizing:border-box;padding:12px;background:#080b12;color:white;border:1px solid #345;border-radius:12px" id="customTerms" rows="5" maxlength="780" placeholder="free vless verified nodes"></textarea></label>
 <p>До 12 фраз, каждая с новой строки. Например, free vpn servers или public clash yaml. Только общие поисковые слова. Ключи API, ссылки и команды сюда вставлять нельзя.</p><button class="accent">Сохранить</button></form></section></div>
 <section id="telegram" hidden><em>TELEGRAM　/　АДМИНИСТРАТОР</em><h1>Подключение Telegram</h1><div id="tg" class="badge"></div><p id="store"></p><p id="tgmsg" role="status"></p>
-<article id="trialCard" hidden><h2>Личный доступ и привязка</h2><p id="trialState"></p><button id="reread" hidden>Проверить ответ без новой активации</button><p id="scan"></p><label><input id="permission" type="checkbox"> Разрешить одну бесплатную активацию по запросу привязанного устройства</label><p>Следующий пробник можно запросить только на устройстве через «Обновить поиск». Личные конфигурации не публикуются.</p><button id="pair" type="button">Получить код привязки</button><button id="unpair" type="button" hidden>Отвязать устройство</button><p id="pin" role="status"></p></article>
+<article id="trialCard" hidden><h2>Личный доступ и привязка</h2><p id="trialState"></p><button id="reread" hidden>Проверить ответ без новой активации</button><p id="scan"></p><label><input id="permission" type="checkbox"> Разрешить одну бесплатную активацию по запросу привязанного устройства</label><p>Следующий пробник можно запросить только на устройстве через «Найти новые серверы». Личные конфигурации не публикуются.</p><button id="pair" type="button">Получить код привязки</button><button id="unpair" type="button" hidden>Отвязать устройство</button><p id="pin" role="status"></p></article>
 <form id="tgform" autocomplete="off">
 <div id="preset" hidden><p>Данные аккаунта подготовлены на сервере. Нажми «Получить код», когда у тебя будет доступ к Telegram. После подтверждения Radar сможет использовать этот аккаунт для поиска.</p><button id="manual" type="button">Ввести другие данные</button></div>
 <div id="send"><p>Используй отдельный аккаунт. Получи свои реквизиты в <a href="https://my.telegram.org/apps" target="_blank" rel="noreferrer">my.telegram.org</a>. Вход даст серверу доступ к этому аккаунту. Проверь адрес страницы перед вводом.</p>
@@ -69,6 +73,8 @@ async function request(path,data,token){
  return r.json()
 }
 function paint(d){
+ label('aiStatus',d.geminiConfigured?'Ключ задан на сервере. Запросы только вручную.':'Ключ не задан на сервере.')
+ $('aiSuggest').disabled=!d.geminiConfigured||aiBusy
  visible('app',true);visible('login',false);visible('exit',true)
  label('api','API '+d.api.version+'   ·   '+({idle:'Ожидание',testing:'Проверка',sources:'Сбор',error:'Ошибка',startup:'Запуск'}[d.api.stage]||d.api.stage)+'   ·   '+fmt(d.api.last))
  $('cards').replaceChildren()
@@ -127,6 +133,21 @@ $('source').oninput=bot
 $('auth').onsubmit=async e=>{e.preventDefault();let t=$('token').value.trim();$('token').value='';try{await request('auth',{},t);label('msg','');await refresh()}catch(e){label('msg',e.message)}}
 $('exit').onclick=async()=>{await request('end',{});location.reload()}
 $('add').onsubmit=e=>{e.preventDefault();action($('index').checked?'index':'add',{source:$('source').value,authorized:$('approved').checked,activate:$('activate').checked,command:$('command').value,feedPrefix:$('source').value.trim().startsWith('bot:')?$('feedPrefix').value:'',button:$('button').value});$('approved').checked=$('activate').checked=false}
+let aiBusy=false
+$('aiSuggest').onclick=async()=>{
+ if(aiBusy||!confirm('Только для администраторов от 18 лет. Подтверждаю, что мне есть 18 лет и оплата в проекте Google отключена. Отправить один запрос со словарём поисковых слов без данных Telegram и VPN?'))return
+ aiBusy=true;$('aiSuggest').disabled=true;label('aiResult','Подбираем фразы…')
+ try{
+  const {terms}=await request('gemini',{adultFreeProject:true})
+  const input=$('customTerms'),before=input.value.split('\n').map(v=>v.trim()).filter(Boolean)
+  const merged=[...new Set([...before,...terms])].slice(0,12)
+  if(merged.length>before.length){
+   input.value=merged.join('\n')
+   label('aiResult','Проверь новые строки ниже и нажми «Сохранить».')
+  }else label('aiResult','Новых фраз нет или все 12 строк заняты.')
+ }catch(e){label('aiResult',e.message.includes('502')?'Gemini не ответил. Проверь ключ и квоту Google.':e.message)}
+ finally{aiBusy=false;$('aiSuggest').disabled=false}
+}
 $('edit').onsubmit=e=>{e.preventDefault();action('settings',{discover:+$('discover').value,recheck:+$('recheck').value,autofind:$('autofind').checked,customTerms:$('customTerms').value.split('\n').map(v=>v.trim()).filter(Boolean)})}
 for(let b of document.querySelectorAll('[data-a]'))b.onclick=()=>{if(b.dataset.a!=='all'||confirm('Полный проход может занять много часов и израсходовать трафик. Запустить?'))action(b.dataset.a)}
 $('manual').onclick=()=>{manual=true;prepared=false;change('send');$('phone').focus()}

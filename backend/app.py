@@ -23,6 +23,8 @@ from starlette.responses import Response
 import secrets
 
 edge = os.getenv("RADAR_EDGE") == "1"
+gemini_key = os.environ.pop("GEMINI_API_KEY", "").strip() if not edge else ""
+gemini_next = 0.0
 full = collections.deque()
 progress = {"done": 0, "total": 0}
 owners = {}
@@ -869,6 +871,7 @@ async def status():
         api=await health(),
         intervals=settings,
         customTerms=discover.custom_terms,
+        geminiConfigured=bool(gemini_key),
         autofind=autofind,
         telegram=secure.status(),
         trial=trials.status(),
@@ -930,6 +933,32 @@ async def private_import(body: dict):
             raise HTTPException(503) from None
         trials.wake.set()
         return {"count": len(new.get("nodes", []))}
+
+
+def query_suggestions():
+    from tools.gemini_queries import suggest
+
+    with httpx.Client(timeout=18, trust_env=False, follow_redirects=False) as client:
+        return suggest(client, gemini_key)
+
+
+@app.post("/admin/gemini", dependencies=[Depends(admin)])
+async def gemini_preview(body: dict):
+    global gemini_next
+    if edge or not gemini_key:
+        raise HTTPException(503)
+    if body != {"adultFreeProject": True} or body.get("adultFreeProject") is not True:
+        raise HTTPException(400)
+    now = time.monotonic()
+    if now < gemini_next:
+        raise HTTPException(429)
+    gemini_next = now + 60
+    try:
+        async with asyncio.timeout(25):
+            result = await asyncio.to_thread(query_suggestions)
+        return {"terms": search_terms.validated(result)}
+    except Exception:
+        raise HTTPException(502, "provider_unavailable") from None
 
 
 @app.post("/admin/action", dependencies=[Depends(admin)])

@@ -14,6 +14,7 @@ env = dict(
     XRAY=os.environ.get("XRAY", "./xray"),
     RADAR_REDIS="redis://127.0.0.1:19146",
     RADAR_EDGE="0",
+    GEMINI_API_KEY="test-only",
 )
 with tempfile.TemporaryDirectory() as folder:
     r = subprocess.Popen(
@@ -72,13 +73,33 @@ with tempfile.TemporaryDirectory() as folder:
                 assert page.locator("#title").text_content() == "Find.Verify.Connect."
                 page.locator("#lang").click()
                 page.locator("html[lang=ru]").wait_for()
-                print(
-                    "RU/EN, globe toggle, screenshot views and small-screen width OK"
-                )
+                print("RU/EN, globe toggle, screenshot views and small-screen width OK")
                 page.goto("http://127.0.0.1:18672/admin/telegram")
                 page.locator("#token").fill(token)
                 page.locator("#login button").click()
                 page.wait_for_selector("#pair")
+                page.get_by_role("button", name="Настройки", exact=True).click()
+                generated = []
+
+                def mock_preview(route):
+                    generated.append(route.request.post_data_json)
+                    route.fulfill(json={"terms": ["free vpn servers"]})
+
+                page.route("**/admin/gemini", mock_preview)
+                page.once("dialog", lambda dialog: dialog.dismiss())
+                page.locator("#aiSuggest").click()
+                assert not generated
+                page.once("dialog", lambda dialog: dialog.accept())
+                page.locator("#aiSuggest").click()
+                page.locator("#aiResult").filter(
+                    has_text="Проверь новые строки"
+                ).wait_for()
+                assert page.locator("#customTerms").input_value() == "free vpn servers"
+                assert generated == [{"adultFreeProject": True}]
+                print(
+                    "Gemini: cancellation, preview only and no credentials in request OK"
+                )
+                page.locator("#menu button").filter(has_text="Telegram").click()
                 page.locator("#pair").click()
                 page.locator("#pin").filter(has_text="Код на").wait_for()
                 pin = page.locator("#pin").text_content().split()[-1]
