@@ -615,6 +615,17 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
                     } catch (IOException outage) {
                       continue;
                     }
+                    if (current.optLong("pendingPrevious", -2)
+                        == prefs.getLong("activeGeneration", -1)) continue;
+                    if (current.optBoolean("restored")
+                        && "held".equals(current.optString("phase"))
+                        && current.optLong("restoredFrom", -2)
+                            == prefs.getLong("activeGeneration", -1)) {
+                      prefs
+                          .edit()
+                          .putLong("activeGeneration", current.optLong("generation"))
+                          .apply();
+                    }
                     if (current.optLong("generation") != prefs.getLong("activeGeneration", -1)
                         || !"held".equals(current.optString("phase"))
                         || current.optLong("remaining", -1) == 0)

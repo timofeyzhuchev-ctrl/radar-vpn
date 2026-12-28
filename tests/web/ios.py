@@ -13,8 +13,14 @@ with sync_playwright() as p:
         context = browser.new_context(**p.devices[device], locale="ru-RU")
         page = context.new_page()
         page.set_default_timeout(25000)
-        response = page.goto(origin + "/iphone", timeout=70000)
-        assert response.ok and response.headers.get("x-radar-shell") == "1"
+        for attempt in range(4):
+            response = page.goto(origin + "/iphone", timeout=70000)
+            if response.ok and response.headers.get("x-radar-shell") == "1":
+                break
+            print("Waiting for RADAR service", response.status, flush=True)
+            time.sleep(6)
+        else:
+            raise AssertionError("Deployed shell unavailable")
         page.locator("#lookup:enabled").wait_for()
         assert "недоступен" not in page.locator("#state").inner_text()
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")

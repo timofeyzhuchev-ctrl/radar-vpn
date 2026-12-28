@@ -55,6 +55,44 @@ public class Main extends Activity {
   Thread scanner;
   boolean autoLaunch;
   TextView trialLine;
+  boolean sending, polling;
+  long nextPoll, stopPoll;
+
+  boolean pending() {
+    String phase = p.getString("phase", "");
+    return "seeking".equals(phase) || "checking".equals(phase);
+  }
+
+  void pollTrial() {
+    long now = SystemClock.elapsedRealtime();
+    if (!Access.paired(p) || sending || polling || !pending() || now < nextPoll || now >= stopPoll)
+      return;
+    nextPoll = now + 8000;
+    polling = true;
+    new Thread(
+            () -> {
+              boolean ok = false;
+              try {
+                Access.call(p, "status", "");
+                ok = true;
+              } catch (Exception ignored) {
+              }
+              final boolean success = ok;
+              runOnUiThread(
+                  () -> {
+                    polling = false;
+                    if (isDestroyed() || isFinishing()) return;
+                    if (success && !pending()) {
+                      notice(Access.summary(p));
+                      if (Tunnel.active
+                          && "held".equals(p.getString("phase", ""))
+                          && !p.getBoolean("restored", false)) Tunnel.requestAction(false);
+                      refresh();
+                    }
+                  });
+            })
+        .start();
+  }
 
   void cancelScan() {
     if (scanner != null) scanner.interrupt();
@@ -439,29 +477,41 @@ public class Main extends Activity {
   }
 
   void account(String action, String code) {
-    if (Tunnel.busy) {
-      notice("Сначала отключи VPN");
+    if (sending) return;
+    if (Tunnel.busy && action.equals("pair")) {
+      notice("Для привязки отключи VPN");
       return;
     }
+    sending = true;
+    refresh();
     new Thread(
             () -> {
+              String message;
               try {
                 Access.call(p, action, code);
-                runOnUiThread(
-                    () -> {
-                      if (!isDestroyed()) {
-                        home();
-                        notice(Access.summary(p));
-                      }
-                    });
+                message = Access.summary(p);
               } catch (Exception e) {
-                runOnUiThread(
-                    () ->
-                        notice(
-                            e instanceof Net.Failure
-                                ? e.getMessage()
-                                : "Нет связи с сервисом подписок"));
+                message =
+                    e instanceof Net.Failure
+                        ? e.getMessage()
+                        : "Нет ответа. Проверь статус перед повторным запросом.";
+                if ("extra".equals(action))
+                  try {
+                    Access.call(p, "status", "");
+                  } catch (Exception ignored) {
+                  }
               }
+              final String result = message;
+              runOnUiThread(
+                  () -> {
+                    sending = false;
+                    if (isDestroyed() || isFinishing()) return;
+                    stopPoll = SystemClock.elapsedRealtime() + 300000;
+                    nextPoll = SystemClock.elapsedRealtime() + 5000;
+                    if (action.equals("pair") && Access.paired(p)) home();
+                    else refresh();
+                    notice(result);
+                  });
             })
         .start();
   }
@@ -480,34 +530,44 @@ public class Main extends Activity {
   }
 
   void update() {
-    if (Tunnel.active) {
-      new AlertDialog.Builder(this)
-          .setTitle("Подобрать замену")
-          .setMessage(
-              "Текущий VPN останется включённым во время проверки. При переключении возможен"
-                  + " перерыв. Пробники не расходуются.")
-          .setPositiveButton("Подобрать", (d, i) -> Tunnel.requestAction(false))
-          .setNegativeButton("Назад", null)
-          .show();
-      return;
-    }
-    if (Tunnel.busy) {
-      notice("Сначала отключи VPN");
-      return;
-    }
-
-    if (!Access.paired(p)) {
-      catalog();
-      return;
-    }
+    if (sending) return;
+    boolean paired = Access.paired(p);
+    String first =
+        Tunnel.active ? "Сменить сервер без нового пробника" : "Проверить доступные серверы";
+    String second =
+        !paired
+            ? "Привязать подписку"
+            : pending() || p.getBoolean("personal", false)
+                ? "Статус подписки"
+                : "Получить ещё один пробник";
     new AlertDialog.Builder(this)
-        .setTitle("Обновить поиск")
+        .setTitle("Найти новые серверы")
+        .setItems(
+            paired && !pending() && !p.getBoolean("personal", false)
+                ? new String[] {first, second, "Статус подписки"}
+                : new String[] {first, second},
+            (d, i) -> {
+              if (i == 0) {
+                if (Tunnel.active) Tunnel.requestAction(false);
+                else catalog();
+              } else if (!paired) pairing();
+              else if (i == 2 || pending() || p.getBoolean("personal", false))
+                account("status", "");
+              else confirmExtra();
+            })
+        .setNegativeButton("Назад", null)
+        .show();
+  }
+
+  void confirmExtra() {
+    new AlertDialog.Builder(this)
+        .setTitle("Активировать один пробник?")
         .setMessage(
-            "Сначала проверь текущие серверы. Пока есть рабочая подписка, новый пробник"
-                + " недоступен.")
-        .setPositiveButton("Проверить", (d, i) -> catalog())
-        .setNeutralButton("Новый пробник", (d, i) -> account("renew", ""))
+            "RADAR запросит один бесплатный пробный период у другого доступного провайдера. Срок"
+                + " может начаться сразу. Если проверка пройдёт, новая подписка заменит текущую."
+                + " Если нет, сохраним прежнюю, пока она действует.")
         .setNegativeButton("Отмена", null)
+        .setPositiveButton("Активировать", (d, i) -> account("extra", ""))
         .show();
   }
 
@@ -519,7 +579,7 @@ public class Main extends Activity {
     TextView logo = label("◉    R A D A R     /     V P N", tv ? 21 : 17, WHITE);
     logo.setTypeface(Typeface.DEFAULT_BOLD);
     page.addView(logo);
-    if (!tv || getResources().getDisplayMetrics().heightPixels > d(400))
+    if (getResources().getDisplayMetrics().heightPixels > d(tv ? 460 : 820))
       page.addView(label("Найдёт. Проверит. Подключит.", tv ? 15 : 13, MUTED));
     if (tv) {
       layout.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
@@ -530,7 +590,7 @@ public class Main extends Activity {
     }
     page.addView(layout, -1, -2);
     radar = new Radar();
-    int side = Math.min(d(tv ? 306 : 278), getResources().getDisplayMetrics().widthPixels - d(38));
+    int side = Math.min(d(tv ? 306 : 232), getResources().getDisplayMetrics().widthPixels - d(38));
     if (tv)
       side =
           Math.min(
@@ -574,8 +634,18 @@ public class Main extends Activity {
     add(right, chooseCountry);
     add(right, action);
 
-    recheck = key("Обновить поиск", v -> update());
+    recheck = key("Найти новые серверы", v -> update());
+    recheck.setTextColor(ICE);
+    recheck.setBackground(card(light ? 0xffe0f6fa : 0xff102936, ICE, 22));
+    recheck.setOnFocusChangeListener(
+        (v, f) -> {
+          recheck.setBackground(
+              card(f ? ICE : light ? 0xffe0f6fa : 0xff102936, f ? WHITE : ICE, 22));
+          recheck.setTextColor(f ? (light ? Color.WHITE : 0xff07121c) : ICE);
+        });
     add(right, recheck);
+    trialLine = label("", tv ? 16 : 14, ICE);
+    right.addView(trialLine);
     if (!tv || p.getBoolean("expert", false)) {
       if (!Tunnel.busy && mode != 3)
         add(
@@ -597,8 +667,7 @@ public class Main extends Activity {
         b.setNextFocusLeftId(radar.getId());
     }
     if (Build.VERSION.SDK_INT >= 26) radar.setFocusedByDefault(true);
-    trialLine = label("", 14, ICE);
-    right.addView(trialLine);
+
     if (tv) radar.setFocusableInTouchMode(true);
     radar.requestFocus();
     radar.post(
@@ -1098,6 +1167,10 @@ public class Main extends Activity {
   }
 
   void begin(String id) {
+    if (sending && !Tunnel.busy) {
+      notice("Дождись ответа на запрос");
+      return;
+    }
     if (Tunnel.busy) {
       Tunnel.state = "Готов к поиску";
       Tunnel.details = "";
@@ -1142,7 +1215,18 @@ public class Main extends Activity {
 
   void refresh() {
     if (servers) return;
-    String sub = Access.summary(p);
+    pollTrial();
+    stats.setVisibility(
+        Tunnel.busy
+                || !Tunnel.details.isEmpty()
+                || !p.getStringSet("allowedApps", Collections.emptySet()).isEmpty()
+            ? View.VISIBLE
+            : View.GONE);
+    String sub = sending ? "Отправляем запрос…" : Access.summary(p);
+    if (!sending && pending() && SystemClock.elapsedRealtime() >= stopPoll)
+      sub = "Проверка затянулась · открой статус подписки";
+    if (!sending && !Access.paired(p)) sub = "Без регистрации · для пробника нужна привязка";
+    recheck.setEnabled(!sending && (!Tunnel.busy || Tunnel.active));
     if (!sub.contentEquals(trialLine.getText())) trialLine.setText(sub);
     trialLine.setVisibility(sub.isEmpty() ? View.GONE : View.VISIBLE);
     if (!Tunnel.state.contentEquals(status.getText())) status.setText(Tunnel.state);
@@ -1208,6 +1292,7 @@ public class Main extends Activity {
 
   public void onResume() {
     super.onResume();
+    stopPoll = SystemClock.elapsedRealtime() + 300000;
     h.post(tick);
   }
 

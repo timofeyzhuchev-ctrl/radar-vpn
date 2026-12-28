@@ -23,6 +23,12 @@ def screen(label, capture=None, tap=False):
         time.sleep(1)
 
 
+screen("Найти новые серверы", tap=True)
+screen("Проверить доступные серверы","find")
+screen("Привязать подписку", tap=True)
+screen("Привязка устройства")
+shell("input","keyevent","KEYCODE_BACK")
+time.sleep(1)
 screen("Статистика",tap=True)
 screen("Последние подключения","stats")
 screen("Настройки",tap=True)

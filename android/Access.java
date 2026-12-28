@@ -12,7 +12,8 @@ final class Access {
     return p.contains("enc.device") || p.contains("device");
   }
 
-  static JSONObject call(SharedPreferences p, String action, String code) throws Exception {
+  static synchronized JSONObject call(SharedPreferences p, String action, String code)
+      throws Exception {
     String key = "";
     if ("pair".equals(action)) key = UUID.randomUUID().toString() + UUID.randomUUID().toString();
     else if (paired(p)) key = Vault.open(p, "device");
@@ -31,6 +32,7 @@ final class Access {
       byte[] data =
           new JSONObject()
               .put("action", action)
+              .put("confirmExtra", action.equals("extra"))
               .put("code", code)
               .put("generation", p.getLong("generation", 0))
               .put("country", p.getString("country", ""))
@@ -42,6 +44,10 @@ final class Access {
       }
       int rc = c.getResponseCode();
       if (rc == 401) throw new Net.Failure("Проверь код привязки или доступ устройства");
+      if (rc == 429) throw new Net.Failure("Слишком часто. Подожди минуту и повтори.");
+      if (rc == 409 && action.equals("extra"))
+        throw new Net.Failure(
+            "Запрос не принят. Проверь статус подписки и доступ Telegram в панели.");
       if (rc == 409) throw new Net.Failure("Подписка уже есть, идёт проверка или поиск отключён");
       if (rc != 200) throw new Net.Failure("Сервис подписок временно недоступен");
       try (InputStream in = c.getInputStream()) {
@@ -57,6 +63,13 @@ final class Access {
             p.edit()
                 .putLong("generation", result.getLong("generation"))
                 .putString("phase", result.getString("phase"))
+                .putBoolean("restored", result.optBoolean("restored"))
+                .putBoolean("personal", "personal".equals(result.optString("source")))
+                .putInt(
+                    "available",
+                    result.optJSONArray("servers") == null
+                        ? 0
+                        : result.getJSONArray("servers").length())
                 .putLong("expires", result.optLong("expires"))
                 .putLong("remaining", result.optLong("remaining", -1));
         if (action.equals("pair")) {
@@ -77,11 +90,21 @@ final class Access {
     if ((ttl > 0 && ttl <= Net.now())
         || left == 0
         || phase.equals("paused")
-        || phase.equals("expired")) return "Подписка недоступна · Обновить поиск";
+        || phase.equals("expired"))
+      return left == 0
+          ? "Трафик закончился"
+          : phase.equals("expired") || ttl > 0 && ttl <= Net.now()
+              ? "Срок подписки истёк"
+              : "Рабочих серверов подписки пока нет";
     if (phase.equals("seeking")) return "Поиск бесплатного предложения";
     if (phase.equals("checking")) return "Проверка подписки";
     if (!phase.equals("held")) return "Устройство связано";
-    return "Подписка · "
+    return (p.getBoolean("restored", false)
+            ? "Новая не подошла. Сохранена прежняя · "
+            : "Подписка · ")
+        + "серверов: "
+        + p.getInt("available", 0)
+        + " · "
         + (ttl > 0 ? (ttl - Net.now() + 59) / 60 + " мин" : "срок неизвестен")
         + (left < 0 ? "" : String.format(Locale.US, " · %.1f МБ", left / 1048576.0));
   }
