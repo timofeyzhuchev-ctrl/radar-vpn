@@ -63,6 +63,7 @@ with tempfile.TemporaryDirectory() as folder:
                     page.set_viewport_size({"width": 1440, "height": 910})
                     page.screenshot(path=os.environ["SITE_SCREEN"])
                     page.set_viewport_size({"width": 390, "height": 844})
+                assert page.locator("#views button").count() == 9
                 for button in page.locator("#views button").all():
                     button.click()
                     page.evaluate("document.querySelector('#shot').decode()")
@@ -72,7 +73,7 @@ with tempfile.TemporaryDirectory() as folder:
                 page.locator("#lang").click()
                 page.locator("html[lang=ru]").wait_for()
                 print(
-                    "RU/EN, globe toggle, eight screenshot views and small-screen width OK"
+                    "RU/EN, globe toggle, screenshot views and small-screen width OK"
                 )
                 page.goto("http://127.0.0.1:18672/admin/telegram")
                 page.locator("#token").fill(token)

@@ -653,6 +653,7 @@ async def earth():
 async def screens(name: str):
     if name not in {
         "phone",
+        "find",
         "tv",
         "settings",
         "stats",
@@ -662,7 +663,10 @@ async def screens(name: str):
         "windows",
     }:
         raise HTTPException(404)
-    file = Path(__file__).resolve().parents[1] / "docs" / "7.0.14" / (name + ".png")
+    root = Path(__file__).resolve().parents[1] / "docs"
+    file = root / "7.1.15" / (name + ".png")
+    if not file.is_file():
+        file = root / "7.0.14" / (name + ".png")
     if not file.is_file():
         raise HTTPException(404)
     return FileResponse(file)
@@ -696,7 +700,7 @@ async def index():
 
 REPO = "timofeyzhuchev-ctrl/radar-vpn"
 release_base = f"https://github.com/{REPO}/releases/download/"
-release_url = release_base + "v7.0.14/RadarVPN.apk"
+release_url = release_base + "v7.1.15/RadarVPN.apk"
 release_lock = asyncio.Lock()
 release_until = 0
 

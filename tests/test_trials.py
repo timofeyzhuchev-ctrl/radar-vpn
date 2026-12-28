@@ -552,9 +552,9 @@ class Distribution(unittest.TestCase):
     def test_approved_release(self):
         from backend import app
 
-        url = app.release_base + "v7.0.100/RadarVPN.apk"
+        url = app.release_base + "v7.1.100/RadarVPN.apk"
         release = dict(
-            tag_name="v7.0.100",
+            tag_name="v7.1.100",
             assets=[dict(state="uploaded", browser_download_url=url)],
         )
         self.assertEqual(app.newest([release], app.release_url), url)

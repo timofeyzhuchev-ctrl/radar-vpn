@@ -20,7 +20,7 @@ if(apple){
 }else{
  cta.textContent=/Android TV|GoogleTV|SMART-TV/.test(ua)?t('Скачать для ТВ','Download for TV'):t('Скачать для Android','Download for Android');
 }
-const shots={phone:'Android',tv:'Android TV',countries:t('Страны','Countries'),settings:t('Настройки','Settings'),themes:t('Темы','Themes'),stats:t('История','History'),ios:'Web',windows:'Windows'};
+const shots={phone:'Android',find:t('Новые серверы','Find servers'),tv:'Android TV',countries:t('Страны','Countries'),settings:t('Настройки','Settings'),themes:t('Темы','Themes'),stats:t('История','History'),ios:'Web',windows:'Windows'};
 function option(parent,label,fn){
  const b=document.createElement('button');b.className='opt';b.textContent=label;
  b.onclick=()=>{for(const a of parent.children)a.setAttribute('aria-pressed',String(a===b));fn()};
