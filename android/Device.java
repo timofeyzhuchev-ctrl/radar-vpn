@@ -54,17 +54,20 @@ final class Device implements CoreCallbackHandler {
     return rate;
   }
 
-  static double ultra(int port, String password, double first) throws Exception {
-    if (first < 30) throw new Net.Failure("Для 4K нужно от 30 Мбит/с");
-    double min = first, max = first;
-    for (int i = 1; i < 3; i++) {
-      Thread.sleep(350);
-      double v = speed(port, password);
-      min = Math.min(v, min);
-      max = Math.max(v, max);
+  static double ultra(int port, String password) throws Exception {
+    Response.Windows windows = new Response.Windows();
+    Tunnel.request(
+        port,
+        password,
+        "https://speed.cloudflare.com/__down?bytes=" + Response.Windows.SIZE,
+        200,
+        0,
+        windows);
+    try {
+      return windows.rate();
+    } catch (IOException e) {
+      throw new Net.Failure("Нет устойчивых 30 Мбит/с для 4K");
     }
-    if (min < 30 || min / max < .68) throw new Net.Failure("Скорость для 4K нестабильна");
-    return min;
   }
 
   static final Object mutex = new Object();
@@ -177,8 +180,9 @@ final class Device implements CoreCallbackHandler {
         total += elapsed;
       }
       checkCancelled();
-      double mbps = speed(port, password, mode == 7 ? 65536 : 524288);
-      if (mode == 3) mbps = ultra(port, password, mbps);
+      double mbps =
+          mode == 3 ? ultra(port, password) : speed(port, password, mode == 7 ? 65536 : 524288);
+      x.put("videoMeasured", mode == 3);
       x.put("tested", Net.now())
           .put("probeExit", ip)
           .put("mbps", mbps)

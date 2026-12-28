@@ -272,6 +272,12 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
 
   static String request(int port, String password, String address, int code, int upload)
       throws Exception {
+    return request(port, password, address, code, upload, null);
+  }
+
+  static String request(
+      int port, String password, String address, int code, int upload, Response.Windows probe)
+      throws Exception {
     URL url = new URL(address);
     String host = url.getHost();
     try (Socket sock = new Socket()) {
@@ -322,13 +328,14 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
                 .getBytes("US-ASCII"));
         if (upload > 0) o.write(new byte[upload]);
         o.flush();
-        return Response.read(ssl.getInputStream(), code);
+        return Response.read(ssl.getInputStream(), code, probe);
       }
     }
   }
 
   void verify(String direct, int mode, JSONObject x) throws Exception {
     if (!direct.equals(x.optString("probeExit"))
+        && (mode != 3 || x.optBoolean("videoMeasured"))
         && x.has("tested")
         && Net.now() >= x.optLong("tested")
         && Net.now() - x.optLong("tested") < 25
@@ -357,13 +364,11 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
     x.put("jitter", Math.abs(2 * half - t - SystemClock.elapsedRealtime()));
     latency = (int) ((SystemClock.elapsedRealtime() - t) / 2);
     state = "Тестирование скорости";
-    t = SystemClock.elapsedRealtime();
-    int size = mode == 7 ? 65536 : 524288;
-    int bytes = test("https://speed.cloudflare.com/__down?bytes=" + size, 200, 0).length();
-    if (bytes != size) throw new Net.Failure("Загрузка прервана");
-    down = bytes * .008 / Math.max(1, SystemClock.elapsedRealtime() - t);
+    down =
+        mode == 3
+            ? Device.ultra(port, password)
+            : Device.speed(port, password, mode == 7 ? 65536 : 524288);
     Device.record(down);
-    if (mode == 3) down = Device.ultra(port, password, down);
     x.put("mbps", down).put("latency", latency);
     up = -1;
   }

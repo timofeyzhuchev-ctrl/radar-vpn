@@ -45,9 +45,10 @@ final class Access {
       int rc = c.getResponseCode();
       if (rc == 401) throw new Net.Failure("Проверь код привязки или доступ устройства");
       if (rc == 429) throw new Net.Failure("Слишком часто. Подожди минуту и повтори.");
+      if (rc == 409 && action.equals("switch"))
+        throw new Net.Failure("Подписка недоступна. Обнови список сохранённых.");
       if (rc == 409 && action.equals("extra"))
-        throw new Net.Failure(
-            "Запрос не принят. Проверь статус подписки и доступ Telegram в панели.");
+        throw new Net.Failure("Запрос не принят. Проверь лимит в 4 подписки и доступ Telegram.");
       if (rc == 409) throw new Net.Failure("Подписка уже есть, идёт проверка или поиск отключён");
       if (rc != 200) throw new Net.Failure("Сервис подписок временно недоступен");
       try (InputStream in = c.getInputStream()) {

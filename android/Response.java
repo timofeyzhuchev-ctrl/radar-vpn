@@ -7,6 +7,45 @@ import java.util.Locale;
 final class Response {
   private static final int MAX = 700000;
 
+  /** Exclude TLS, first byte and slow start. Keep only byte counts, never the video probe body. */
+  static final class Windows extends ByteArrayOutputStream {
+    static final int MIB = 1 << 20, WARM = MIB / 2, SIZE = WARM + 3 * MIB;
+    final long[] marks = new long[4];
+    final long start = System.nanoTime();
+    int filled;
+
+    @Override
+    public void write(byte[] data, int off, int len) {
+      count += len;
+      if (filled < 4 && count >= WARM + filled * MIB) marks[filled++] = System.nanoTime();
+    }
+
+    double rate() throws IOException {
+      if (count != SIZE || filled != 4) throw new EOFException();
+      double slow = Double.POSITIVE_INFINITY, fast = 0;
+      for (int i = 1; i <= 3; i++) {
+        long nanos = marks[i] - marks[i - 1];
+        if (nanos <= 0) throw new IOException("timing");
+        double v = MIB * 8000.0 / nanos;
+        slow = Math.min(slow, v);
+        fast = Math.max(fast, v);
+      }
+      if (slow < 30 || slow / fast < .68) throw new IOException("unstable");
+      return slow;
+    }
+  }
+
+  private static int limit(ByteArrayOutputStream out) {
+    return out instanceof Windows ? Windows.SIZE : MAX;
+  }
+
+  private static void check(ByteArrayOutputStream out) throws IOException {
+    if (out instanceof Windows
+        && (Thread.currentThread().isInterrupted()
+            || System.nanoTime() - ((Windows) out).start > 12000000000L))
+      throw new InterruptedIOException();
+  }
+
   private static String line(InputStream input) throws IOException {
     StringBuilder b = new StringBuilder();
     while (b.length() <= 8192) {
@@ -24,9 +63,10 @@ final class Response {
 
   private static void copy(InputStream in, ByteArrayOutputStream out, int amount)
       throws IOException {
-    if (amount < 0 || amount > MAX - out.size()) throw new IOException("size");
+    if (amount < 0 || amount > limit(out) - out.size()) throw new IOException("size");
     byte[] buf = new byte[Math.min(8192, amount)];
     while (amount > 0) {
+      check(out);
       int n = in.read(buf, 0, Math.min(buf.length, amount));
       if (n < 0) throw new EOFException();
       out.write(buf, 0, n);
@@ -35,6 +75,10 @@ final class Response {
   }
 
   static String read(InputStream in, int code) throws IOException {
+    return read(in, code, null);
+  }
+
+  static String read(InputStream in, int code, Windows probe) throws IOException {
     in = new BufferedInputStream(in);
     String status = line(in);
     if (!status.startsWith("HTTP/1.1 " + code + " ")) throw new IOException("http status");
@@ -57,7 +101,7 @@ final class Response {
       }
     }
     if (code == 204) return "";
-    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    ByteArrayOutputStream out = probe == null ? new ByteArrayOutputStream() : probe;
     if (chunks) {
       if (length != -1) throw new IOException("ambiguous response");
       for (; ; ) {
@@ -81,9 +125,14 @@ final class Response {
       byte[] buf = new byte[8192];
       int count;
       while ((count = in.read(buf)) != -1) {
-        if (count > MAX - out.size()) throw new IOException("size");
+        check(out);
+        if (count > limit(out) - out.size()) throw new IOException("size");
         out.write(buf, 0, count);
       }
+    }
+    if (probe != null) {
+      check(out);
+      return "";
     }
     return out.toString("ISO-8859-1");
   }

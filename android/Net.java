@@ -2,9 +2,11 @@ package net.radarvpn.tv;
 
 import android.content.*;
 import android.net.*;
+import android.os.SystemClock;
 import java.io.*;
 import java.net.*;
 import java.util.*;
+import java.util.concurrent.*;
 import javax.net.ssl.*;
 import org.json.*;
 
@@ -112,57 +114,77 @@ final class Net {
 
   static List<JSONObject> publicList(Context ctx, String filter) throws Exception {
     SharedPreferences p = ctx.getSharedPreferences("radar", 0);
+    ExecutorService workers = Executors.newFixedThreadPool(2);
+    CompletionService<List<JSONObject>> jobs = new ExecutorCompletionService<>(workers);
+    Map<String, JSONObject> nodes = new LinkedHashMap<>();
+    long deadline = SystemClock.elapsedRealtime() + 16000;
     Failure error = null;
-    boolean answered = false;
-    List<JSONObject> other = null;
-    for (String url : new String[] {PRIMARY, ALT, PRIMARY}) {
-      if (Thread.interrupted()) throw new InterruptedException();
-      try {
-        String data = read(url + "/v1/servers", 1000000);
-        List<JSONObject> list = decode(data, url);
-        if (!filter.isEmpty()) {
-          boolean match = false;
-          for (JSONObject item : list) if (filter.equals(item.optString("country"))) match = true;
-          if (!match) {
-            other = list;
-            continue;
-          }
-        }
+    try {
+      for (String api : new String[] {PRIMARY, ALT})
+        jobs.submit(() -> decode(read(api + "/v1/servers", 1000000), api));
+      for (int i = 0; i < 2; i++) {
+        Future<List<JSONObject>> job =
+            jobs.poll(Math.max(0, deadline - SystemClock.elapsedRealtime()), TimeUnit.MILLISECONDS);
+        if (job == null) break;
         try {
-          p.edit()
-              .remove("cache")
-              .putString("enc.cache", Vault.seal("cache", data))
-              .putString("origin", url)
-              .apply();
-        } catch (Exception ignored) {
-          p.edit().remove("cache").remove("enc.cache").apply();
+          for (JSONObject row : job.get()) {
+            String id = row.getString("id");
+            JSONObject old = nodes.get(id);
+            if (old == null || row.optLong("checked") > old.optLong("checked")) nodes.put(id, row);
+            if (filter.isEmpty() || filter.equals(row.optString("country")))
+              deadline = Math.min(deadline, SystemClock.elapsedRealtime() + 350);
+          }
+        } catch (ExecutionException e) {
+          if (e.getCause() instanceof Failure) error = (Failure) e.getCause();
         }
-        return list;
-      } catch (Failure e) {
-        answered = true;
-        if (error == null || e.getMessage().startsWith("Идёт")) error = e;
-      } catch (IOException | JSONException e) {
       }
+    } finally {
+      workers.shutdownNow();
     }
-    if (other != null) return other;
-    if (!answered) {
-      String data = null;
+    if (nodes.isEmpty() && error == null) {
       try {
-        data = Vault.open(p, "cache");
-      } catch (Exception ignored) {
+        for (JSONObject row : decode(read(PRIMARY + "/v1/servers", 1000000), PRIMARY))
+          nodes.put(row.getString("id"), row);
+      } catch (Failure e) {
+        error = e;
+      } catch (IOException | JSONException ignored) {
       }
-      if (data != null) return decode(data, p.getString("origin", PRIMARY));
-      throw new Failure("Недоступны оба API · проверь сеть");
     }
-    throw error;
+    if (!nodes.isEmpty()) {
+      try {
+        String data = new JSONObject().put("servers", new JSONArray(nodes.values())).toString();
+        p.edit()
+            .remove("cache")
+            .putString("enc.cache", Vault.seal("cache", data))
+            .putString("origin", "merged")
+            .apply();
+      } catch (Exception ignored) {
+        p.edit().remove("cache").remove("enc.cache").apply();
+      }
+      return new ArrayList<>(nodes.values());
+    }
+    if (error != null) throw error;
+    String data = null;
+    try {
+      data = Vault.open(p, "cache");
+    } catch (Exception ignored) {
+    }
+    if (data != null) return decode(data, p.getString("origin", PRIMARY));
+    throw new Failure("Недоступны оба API · проверь сеть");
   }
 
   static List<JSONObject> decode(String data, String origin) throws Exception {
     JSONObject r = new JSONObject(data);
     JSONArray a = r.getJSONArray("servers");
     List<JSONObject> list = new ArrayList<>();
-    for (int i = 0; i < a.length(); i++)
-      if (valid(a.getJSONObject(i))) list.add(a.getJSONObject(i).put("origin", origin));
+    for (int i = 0; i < a.length(); i++) {
+      JSONObject row = a.getJSONObject(i);
+      String source = "merged".equals(origin) ? row.optString("origin") : origin;
+      if ((source.equals(PRIMARY) || source.equals(ALT))
+          && valid(row)
+          && !row.optBoolean("trial")
+          && !row.optString("id").isEmpty()) list.add(row.put("origin", source));
+    }
     if (list.isEmpty()) {
       if (a.length() > 0) throw new Failure("Срок подписки или проверки истёк");
       if (r.optString("stage").equals("sources") || r.optString("stage").equals("testing"))

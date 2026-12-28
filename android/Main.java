@@ -488,7 +488,18 @@ public class Main extends Activity {
             () -> {
               String message;
               try {
-                Access.call(p, action, code);
+                JSONObject reply = Access.call(p, action.equals("saved") ? "status" : action, code);
+                if (action.equals("saved")) {
+                  runOnUiThread(
+                      () -> {
+                        sending = false;
+                        if (!isDestroyed() && !isFinishing()) {
+                          refresh();
+                          subscriptions(reply);
+                        }
+                      });
+                  return;
+                }
                 message = Access.summary(p);
               } catch (Exception e) {
                 message =
@@ -514,6 +525,38 @@ public class Main extends Activity {
                   });
             })
         .start();
+  }
+
+  void subscriptions(JSONObject reply) {
+    JSONArray options = reply.optJSONArray("subscriptions");
+    if (options == null || options.length() == 0) {
+      notice("Других сохранённых подписок пока нет");
+      return;
+    }
+    String[] names = new String[options.length()];
+    for (int i = 0; i < names.length; i++) {
+      JSONObject row = options.optJSONObject(i);
+      long end = row.optLong("expires"), left = row.optLong("remaining", -1);
+      String date =
+          DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+              .format(new Date(1000L * row.optLong("since")));
+      names[i] =
+          "От "
+              + date
+              + " · конфигураций "
+              + row.optInt("count")
+              + "\n"
+              + (end > 0
+                  ? "Осталось " + Math.max(0, (end - Net.now() + 59) / 60) + " мин"
+                  : "Срок неизвестен")
+              + (left >= 0 ? String.format(Locale.US, " · %.1f МБ", left / 1048576.0) : "");
+    }
+    new AlertDialog.Builder(this)
+        .setTitle("Проверить и выбрать подписку")
+        .setItems(
+            names, (dialog, i) -> account("switch", options.optJSONObject(i).optString("slot")))
+        .setNegativeButton("Назад", null)
+        .show();
   }
 
   void pairing() {
@@ -544,7 +587,7 @@ public class Main extends Activity {
         .setTitle("Найти новые серверы")
         .setItems(
             paired && !pending() && !p.getBoolean("personal", false)
-                ? new String[] {first, second, "Статус подписки"}
+                ? new String[] {first, "Сохранённые подписки", "Статус подписки", second}
                 : new String[] {first, second},
             (d, i) -> {
               if (i == 0) {
@@ -553,6 +596,7 @@ public class Main extends Activity {
               } else if (!paired) pairing();
               else if (i == 2 || pending() || p.getBoolean("personal", false))
                 account("status", "");
+              else if (i == 1) account("saved", "");
               else confirmExtra();
             })
         .setNegativeButton("Назад", null)
@@ -564,8 +608,8 @@ public class Main extends Activity {
         .setTitle("Активировать один пробник?")
         .setMessage(
             "RADAR запросит один бесплатный пробный период у другого доступного провайдера. Срок"
-                + " может начаться сразу. Если проверка пройдёт, новая подписка заменит текущую."
-                + " Если нет, сохраним прежнюю, пока она действует.")
+                + " может начаться сразу. После проверки прежняя останется в сохранённых, пока"
+                + " действует. Доступно до четырёх подписок.")
         .setNegativeButton("Отмена", null)
         .setPositiveButton("Активировать", (d, i) -> account("extra", ""))
         .show();
@@ -656,7 +700,7 @@ public class Main extends Activity {
                   mode = 3;
                   p.edit().putInt("mode", mode).apply();
                   home();
-                  notice("Проверим 3 загрузки от 30 Мбит/с при подключении");
+                  notice("Три замера от 30 Мбит/с · 3,5 МБ на проверяемый сервер");
                 }));
     }
     if (tv) {
@@ -1006,7 +1050,7 @@ public class Main extends Activity {
                 new AlertDialog.Builder(this)
                     .setTitle("Моя подписка")
                     .setMessage(Access.summary(p))
-                    .setPositiveButton("Статус", (d, i) -> account("status", ""))
+                    .setPositiveButton("Подписки", (d, i) -> account("saved", ""))
                     .setNeutralButton("Привязать заново", (d, i) -> pairing())
                     .setNegativeButton("Назад", null)
                     .show();
