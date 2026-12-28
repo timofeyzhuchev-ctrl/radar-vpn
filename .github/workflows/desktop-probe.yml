@@ -1,0 +1,30 @@
+name: Windows outbound verification
+on:
+  push:
+    branches: [main]
+    paths: ['tests/windows/**','.github/workflows/desktop-probe.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  live:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Network probe with clean desktop code and no system route changes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          dotnet publish tests/windows/Probe.csproj -c Release -o probe
+          if ($LASTEXITCODE) {throw 'build failed'}
+          Invoke-WebRequest 'https://github.com/SagerNet/sing-box/releases/download/v1.14.11/sing-box-1.14.11-windows-amd64.zip' -OutFile core.zip
+          if ((Get-FileHash core.zip).Hash -ne '8cccfc8e6c8f1fe5c52095f62140b86c0b507a94b94010db4281b7dec7c27405') {throw 'checksum mismatch'}
+          Expand-Archive core.zip core
+          Copy-Item core/sing-box-1.14.11-windows-amd64/* probe
+          dotnet probe/Probe.dll
