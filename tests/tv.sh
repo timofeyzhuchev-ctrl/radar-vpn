@@ -64,7 +64,7 @@ adb shell input keyevent KEYCODE_DPAD_DOWN
 sleep 1
 adb exec-out screencap -p > screen-direct.png
 adb shell uiautomator dump /sdcard/direct.xml >/dev/null
-adb shell cat /sdcard/direct.xml | python -c 'import sys,xml.etree.ElementTree as ET; assert any(n.get("selected")=="true" and n.get("text")=="Бесплатная подписка напрямую" for n in ET.fromstring(sys.stdin.read()).iter("node"))' || motion_result=1
+adb shell cat /sdcard/direct.xml | python -c 'import sys,xml.etree.ElementTree as ET; assert any(n.get("focused")=="true" and n.get("text")=="Бесплатная подписка напрямую" for n in ET.fromstring(sys.stdin.read()).iter("node"))' || motion_result=1
 if [ "$motion_result" = 0 ]; then echo 'new_servers_menu_verified'; else echo '::error::Radar motion or D-pad selection failed'; fi
 adb shell input keyevent KEYCODE_BACK
 sleep 1

@@ -7,7 +7,7 @@ on:
     inputs:
       version:
         description: 'GitHub release tag'
-        default: 'v7.1.18'
+        default: 'v7.1.19'
 permissions:
   contents: read
   actions: read
@@ -43,18 +43,18 @@ jobs:
         if: github.event_name == 'push'
         with:
           github-token: ${{ github.token }}
-          run-id: 52301945170
+          run-id: 52303364224
           name: radar-apk
       - name: Fetch signed universal release
         env:
-          TAG: ${{ inputs.version || 'v7.1.18' }}
+          TAG: ${{ inputs.version || 'v7.1.19' }}
         run: |
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           if [ -f RadarVPN.apk ]; then mv RadarVPN.apk radar.apk; else curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/RadarVPN.apk" -o radar.apk; fi
-          if [ "$TAG" = "v7.1.18" ]; then
+          if [ "$TAG" = "v7.1.19" ]; then
             if [ -f RadarCheck.apk ]; then mv RadarCheck.apk check.apk; else curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/RadarCheck.apk" -o check.apk; fi
-            echo '0499867305dcf54aeabe72d40d8380646f833bec19b419f6f41abc40cb96d686  check.apk' | sha256sum -c -
-            echo '5778a539600fb49404cb65c003222bb16d12a89c49dba9bc96b8710a60e63f01  radar.apk' | sha256sum -c -
+            echo '57b3416c8e01546439b0d7d4b2ab1c9b15646a6f6e326c3dc1abe88adeba9faa  check.apk' | sha256sum -c -
+            echo 'd216f965089baa7a1faa364f08467e6ac77d4600958f2ff7df07e506afc4046d  radar.apk' | sha256sum -c -
           fi
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
