@@ -47,7 +47,7 @@ adb shell pm grant net.radarvpn.tv android.permission.POST_NOTIFICATIONS
 adb logcat -c
 # The first key event on a touch AVD may enter focus mode without clicking.
 python - <<'PYTEST'
-import subprocess, time, re
+import os, subprocess, time, re
 from xml.etree import ElementTree as ET
 def shell(*args):
     return subprocess.check_output(["adb","shell",*args],text=True,timeout=30)
@@ -71,6 +71,21 @@ probe(True)
 shell("am","start","-W","-n","net.radarvpn.tv/.Main")
 time.sleep(4)
 screen=ui()
+if os.environ.get("VIDEO_MODE", "true").lower() == "true":
+    def find(root, condition):
+        return next((n for n in root.iter("node") if condition(n.get("text",""))), None)
+    control=find(screen,lambda t:t.startswith("Режим"))
+    if control is None:raise RuntimeError("No mode selector")
+    click(control)
+    time.sleep(1)
+    video=find(ui(),lambda t:t=="Видео 4K")
+    if video is None:raise RuntimeError("Missing video mode")
+    click(video)
+    time.sleep(1)
+    screen=ui()
+    if find(screen,lambda t:t.startswith("Режим") and "Видео 4K" in t) is None:
+        raise RuntimeError("Video mode was not selected")
+    print("strict_video_mode_selected",flush=True)
 radar=screen.find(".//*[@content-desc='Найти и подключить']")
 if radar is None: raise RuntimeError("Missing radar control")
 click(radar)
@@ -89,8 +104,13 @@ for expected in ("net.radarvpn.tv","com.android.vpndialogs"):
 for _ in range(48):
     time.sleep(3)
     events=shell("logcat","-d","-s","RadarTest:I")
-    if "active" in events:break
-    if "stopped:" in events:raise RuntimeError("VPN stopped")
+    if "active connect_ms=" in events:
+        print("connected_ms",re.findall(r"active connect_ms=(\d+)",events)[-1],flush=True)
+        break
+    if "stopped:" in events:
+        if "4K" in events.split("stopped:")[-1]:
+            raise RuntimeError("Video mode rejected throughput or speed variation")
+        raise RuntimeError("VPN stopped before playback")
 else:raise RuntimeError("VPN timeout")
 probe(False)
 shell("am","start","-W","-n","net.radarvpn.probe/.Playback")

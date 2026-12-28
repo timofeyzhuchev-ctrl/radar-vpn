@@ -1,6 +1,12 @@
 name: Radar UHD network test
 on:
   workflow_dispatch:
+    inputs:
+      video:
+        description: 'Use the strict Video 4K server selection mode'
+        required: true
+        default: true
+        type: boolean
   push:
     branches: [main]
     paths: ['.github/workflows/uhd.yml','tests/uhd.sh']
@@ -25,6 +31,8 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - uses: reactivecircus/android-emulator-runner@v2
+        env:
+          VIDEO_MODE: ${{ github.event_name == 'push' || inputs.video }}
         with:
           api-level: 35
           target: google_apis
