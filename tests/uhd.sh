@@ -100,6 +100,8 @@ for _ in range(64):
     if "result_" in result:
         print(result,flush=True)
         if "result_done_" not in result:raise RuntimeError("No sustained video")
+        match=re.search(r"result_done_(\d+)x(\d+)_continuous4k_(\d+).*_frames_(\d+)",result)
+        if not match or int(match[1])<3840 or int(match[2])<2160 or int(match[3])<30 or int(match[4])<1:raise RuntimeError("No confirmed 4K playback")
         break
 else:raise RuntimeError("Video timeout")
 PYTEST
