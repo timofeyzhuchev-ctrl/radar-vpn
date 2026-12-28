@@ -143,8 +143,31 @@ async def download(url, private=False):
     )
 
 
+async def refresh_feed(snapshot, log):
+    """Retry a timed-out GET once. This path cannot reserve or activate an offer."""
+    link = snapshot["link"]
+    private = pinned_feed(snapshot["source"], link)
+    try:
+        return await download(link, private)
+    except (httpx.ConnectTimeout, httpx.ReadTimeout):
+        log("trial_feed_retry")
+        await asyncio.sleep(2)
+        current = trials.state
+        if (
+            current.get("generation") != snapshot["generation"]
+            or current.get("link") != link
+            or current.get("phase") not in ("held", "checking")
+            or not rules.get(snapshot["source"], {}).get("auto")
+            or trials.expired(current)
+        ):
+            return None
+        return await download(link, private)
+
+
 async def validate(gen, log=None):
     snapshot = trials.state
+    if snapshot.get("generation") != gen:
+        return
     if trials.expired(snapshot):
         await trials.finish(gen, phase="expired", reports=[], nodes=[])
         return
@@ -222,6 +245,7 @@ async def cycle(sources, allowed, log, persist):
         old = trials.state
         if (
             old["phase"] == "paused"
+            and old.get("reason") != "feed_denied"
             and old.get("nodes")
             and old.get("enabled")
             and not trials.expired(old)
@@ -335,7 +359,10 @@ async def cycle(sources, allowed, log, persist):
             await trials.finish(gen, phase="paused", reports=[])
             return
         try:
-            nodes, exp, left = await download(s["link"], pinned_feed(src, s["link"]))
+            result = await refresh_feed(s, log)
+            if result is None or trials.state.get("generation") != gen:
+                return
+            nodes, exp, left = result
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 410:
                 await trials.finish(
@@ -344,7 +371,7 @@ async def cycle(sources, allowed, log, persist):
                 return
             if exc.response.status_code in (401, 403, 404):
                 await trials.finish(
-                    gen, phase="paused", reports=[], reason="feed_denied"
+                    gen, phase="paused", nodes=[], reports=[], reason="feed_denied"
                 )
                 return
             raise
