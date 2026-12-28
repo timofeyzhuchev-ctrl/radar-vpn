@@ -10,15 +10,15 @@ h1{font-size:34px;line-height:1.1;margin:16px 0}p,li{color:#b4c5d7}section{margi
 label{font-size:14px}input,button{width:100%;font:inherit;border-radius:16px;padding:14px;border:1px solid #38516a;color:white;background:#080f19;margin:6px 0 16px}
 button{cursor:pointer;background:linear-gradient(120deg,#38bdf8,#52e6cf);font-weight:bold;color:#061720;border:0;margin-bottom:6px}input:focus,button:focus{outline:2px solid #38bdf8}ol{padding-left:22px}li{margin-bottom:10px}output{display:block;color:#77e4db;font-size:14px}
 </style>
-<main><header><img src="/radar.png" width="42" height="42" alt=""><b>RADAR</b><a href="/">На главную</a></header>
+<main><header><img src="/radar.png" width="42" height="42" alt=""><b>RADAR</b><a href="/iphone">К проверке</a></header>
 <section><small>iPHONE　/　IKEv2</small><h1>Профиль для своей сети</h1>
-<p>Проверенных бесплатных серверов IKEv2 в RADAR пока нет. Если у тебя уже есть доступ IKEv2 с логином и паролем, создай профиль для встроенного VPN iPhone.</p>
+<p>Нужен доступ IKEv2 с логином. Вводи пароль только в системных настройках iOS.</p>
 <form id="setup" autocomplete="off">
 <label>Домен сервера<input id="host" autocapitalize="off" spellcheck="false" required maxlength="253" placeholder="vpn.example.org"></label>
 <label>Удалённый идентификатор из сертификата<input id="remote" autocapitalize="off" required spellcheck="false" maxlength="253" placeholder="vpn.example.org"></label>
 <label>Локальный идентификатор от провайдера<input id="local" autocapitalize="off" spellcheck="false" required maxlength="180"></label>
 <label>Имя пользователя IKEv2<input id="user" required autocapitalize="off" spellcheck="false" maxlength="180"></label>
-<button>Скачать .mobileconfig</button><output id="status" role="status"></output></form>
+<label><input style="width:auto" type="checkbox" id="onDemand"> Подключать по запросу в Wi-Fi</label><br><button>Скачать .mobileconfig</button><output id="status" role="status"></output></form>
 <p>Профиль создаётся на устройстве. Пароль на сайте не нужен. Файл содержит логин и адрес сервера, не пересылай его другим.</p></section>
 <h2>Как установить</h2><ol><li>Открой профиль на iPhone. Он не подписан. Сверь указанные данные со своим провайдером.</li><li>В настройках iPhone открой загруженный профиль и подтверди установку.</li><li>Выбери RADAR в настройках VPN, введи пароль при запросе и проверь внешний IP после подключения.</li></ol>
 <p>Страница не проверяет сервер и не устанавливает соединение. Ссылки VLESS и других протоколов сюда не подходят.</p></main>
@@ -42,6 +42,7 @@ el("setup").onsubmit=e=>{
  function payload(type,id){return {PayloadDisplayName:name,PayloadIdentifier:"net.radarvpn.ikev2."+id,PayloadUUID:crypto.randomUUID().toUpperCase(),PayloadType:type,PayloadVersion:1}}
  const vpn={...payload("com.apple.vpn.managed","tunnel"),UserDefinedName:name,VPNType:"IKEv2",IPv4:{OverridePrimary:1},
    IKEv2:{RemoteAddress,RemoteIdentifier,LocalIdentifier,AuthName,AuthenticationMethod:"None",ExtendedAuthEnabled:1}};
+ if(el("onDemand").checked)Object.assign(vpn.IKEv2,{OnDemandEnabled:1,OnDemandRules:[{InterfaceTypeMatch:"WiFi",Action:"Connect"},{Action:"Ignore"}]});
  const profile={...payload("Configuration","profile"),PayloadContent:[vpn]};
  const data='<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">'+xml(profile)+'</plist>';
  const a=document.createElement("a");

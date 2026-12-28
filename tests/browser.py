@@ -74,7 +74,7 @@ with tempfile.TemporaryDirectory() as folder:
                 page.locator("#ownProfile").wait_for()
                 page.locator("#source").fill("bot:unitbot")
                 page.locator("#feedPrefix").wait_for()
-                assert page.locator("#command option").count() == 11
+                assert page.locator("#command option").count() == 16
                 page.locator("#ownFile").set_input_files(
                     {
                         "name": "invalid.txt",
@@ -98,6 +98,14 @@ with tempfile.TemporaryDirectory() as folder:
                     "admin UI (offline Telegram, invalid import, provider menu) / pairing / reject PIN replay / revoke: passed"
                 )
                 page.goto("http://127.0.0.1:18672/iphone")
+                page.locator("#state").filter(has_text="сейчас нет").wait_for()
+                page.locator("#lookup").click()
+                page.locator("#state").filter(has_text="сейчас нет").wait_for()
+                page.evaluate("navigator.serviceWorker.ready.then(x=>x.scope)")
+                assert page.evaluate("document.documentElement.scrollWidth<=390")
+                if os.environ.get("WEB_SCREEN"):
+                    page.screenshot(path=os.environ["WEB_SCREEN"], full_page=True)
+                page.goto("http://127.0.0.1:18672/profile")
                 calls = []
                 page.on("request", lambda req: calls.append(req.url))
                 for key, val in dict(
@@ -110,6 +118,7 @@ with tempfile.TemporaryDirectory() as folder:
                 page.locator("button").click()
                 assert "Проверь" in page.locator("#status").inner_text()
                 page.locator("#host").fill("vpn.invalid")
+                page.locator("#onDemand").check()
                 with page.expect_download(timeout=5000) as event:
                     page.locator("button").click()
                 with open(event.value.path(), "rb") as f:
@@ -118,6 +127,7 @@ with tempfile.TemporaryDirectory() as folder:
                 assert (
                     vpn["VPNType"] == "IKEv2"
                     and vpn["IKEv2"]["AuthName"] == "unit<&>"
+                    and vpn["IKEv2"]["OnDemandRules"][0]["InterfaceTypeMatch"] == "WiFi"
                     and "AuthPassword" not in vpn["IKEv2"]
                 )
                 assert not calls and page.evaluate(

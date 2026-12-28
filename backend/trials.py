@@ -26,7 +26,12 @@ def policy(text):
     )
     if not any(grant.fullmatch(line.strip()) for line in text.splitlines()):
         return
-    command = re.search(r"(?<!\S)/(free_trial|trial|get_free|free|start)\b", text)
+    command = re.search(
+        r"(?<!\S)(?:"
+        + "|".join(map(re.escape, bot_formats.COMMANDS))
+        + r")(?=\s|$|[.,!])",
+        text,
+    )
     return command[0] if command else None
 
 
@@ -256,6 +261,8 @@ def private_offer(text, name, commands):
     if not re.fullmatch(r"[a-z0-9_]{2,29}bot", name, re.I):
         return
     text = text.casefold()
+    if bot_formats.RISK.search(text):
+        return
     if not re.search(r"vpn|впн", name.casefold() + " " + text):
         return
     if re.search(

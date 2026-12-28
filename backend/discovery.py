@@ -14,6 +14,11 @@ FREE = re.compile("free|бесплат|пробн|public", re.I)
 PAID = re.compile("premium|paid[ -]|buy |оплат|купить|платный тариф|продажа|[₽$]", re.I)
 searches = [
     "vpn пробный",
+    "free test vpn",
+    "пробная подписка впн",
+    "vpn trial access",
+    "бесплатный тест vless",
+    "бесплатный доступ vpn",
     "free vpn configs",
     "бесплатные конфиги vpn",
     "free vless",

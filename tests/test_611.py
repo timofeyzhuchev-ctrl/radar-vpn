@@ -271,12 +271,12 @@ class IPhone(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app.app), base_url="https://localhost"
         ) as client:
-            page = await client.get("/iphone")
+            page = await client.get("/profile")
             self.assertEqual(page.status_code, 200)
             self.assertIn("connect-src 'none'", page.headers["content-security-policy"])
             self.assertIn("application/x-apple-aspen-config", page.text)
             self.assertNotIn("AuthPassword", page.text)
-            self.assertEqual((await client.post("/iphone", json={})).status_code, 405)
+            self.assertEqual((await client.post("/profile", json={})).status_code, 405)
 
 
 class SecondStep(unittest.IsolatedAsyncioTestCase):

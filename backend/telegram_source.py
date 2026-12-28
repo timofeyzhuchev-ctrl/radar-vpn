@@ -380,7 +380,14 @@ def menu_actions(m, config, recover=False):
         for b in row:
             if bot_formats.RISK.search(b.text):
                 continue
-            label = re.sub(r"^[^\w]+|[^\w]+$", "", b.text.lower())
+            import unicodedata
+
+            normalized = unicodedata.normalize("NFKC", b.text).casefold()
+            if bot_formats.RISK.search(normalized) or any(
+                unicodedata.category(ch) == "Cf" and ch != "\u200d" for ch in normalized
+            ):
+                continue
+            label = re.sub(r"^[^\w]+|[^\w]+$", "", normalized)
             kind = b.button.type
             if not (
                 isinstance(kind, types.ButtonTypeDefault)

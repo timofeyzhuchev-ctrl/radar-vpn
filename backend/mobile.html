@@ -1,0 +1,99 @@
+<!doctype html><html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#080b12"><link rel="apple-touch-icon" href="/radar.png"><link rel="icon" href="/favicon.png">
+<link rel="manifest" href="/iphone/manifest.webmanifest"><title>RADAR · iPhone и iPad</title>
+<style>
+:root{color-scheme:dark;--bg:#070c14;--ink:#f3fbff;--text:#a2b6ca;--line:#ffffff19;--glass:#111d2bdb;--a:#5ae4db;--halo:#103148}
+@media(prefers-color-scheme:light){:root{color-scheme:light;--bg:#edf6fb;--ink:#122234;--text:#455d70;--line:#2137581c;--glass:#ffffffde;--a:#00747d;--halo:#c5e9f4}}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 50% 18%,var(--halo),transparent 48%),var(--bg);color:var(--ink);font:16px/1.48 -apple-system,system-ui,sans-serif;min-height:100svh}
+main{width:min(100%,580px);margin:auto;padding:calc(18px + env(safe-area-inset-top)) max(18px,env(safe-area-inset-right)) calc(44px + env(safe-area-inset-bottom)) max(18px,env(safe-area-inset-left))}
+header,.row{display:flex;gap:10px;align-items:center}header{justify-content:space-between}header b{font-size:16px;letter-spacing:4px;display:flex;align-items:center;gap:10px}img{border-radius:12px}a{color:var(--a);text-decoration:none}h1{font-size:clamp(26px,6vw,34px);letter-spacing:-.9px;margin:32px 0 6px;line-height:1.1}h2{font-size:20px;margin:0 0 8px}
+section,details{background:var(--glass);border:1px solid var(--line);border-radius:24px;padding:18px;margin:14px 0;backdrop-filter:blur(18px)}p,li,small,output{color:var(--text);font-size:14px;margin:7px 0 12px}
+summary{cursor:pointer;font-weight:600}button,select,.link{padding:14px;border-radius:16px;min-height:48px;width:100%;min-width:0;cursor:pointer;color:var(--ink);font:600 15px -apple-system,system-ui,sans-serif;background:var(--glass);border:1px solid var(--line);display:block;text-align:center}
+button:active,.link:active{transform:scale(.98)}.go{border:none;background:linear-gradient(120deg,#54c1ff,#5ce4d4);color:#041827;font-weight:750}button:disabled{opacity:.6}output{display:block;overflow-wrap:anywhere}
+.c{text-align:center}.orb{position:relative;width:202px;aspect-ratio:1;margin:20px auto;display:grid;place-items:center;border:1px solid #49ceff40;border-radius:50%;background:repeating-radial-gradient(circle,#55dcff00 0 14px,#4abdec2b 15px 16px);box-shadow:0 0 60px #19d9f111,inset 0 0 22px #55c4ff22}
+.orb:before{content:"";position:absolute;inset:7px;border:2px dotted #45ccec7a;border-radius:50%;pointer-events:none}.orb[aria-busy=true]:before{background:conic-gradient(transparent 60%,#49eeff77);animation:run 1.25s linear infinite}
+.orb button{position:relative;width:136px;height:136px;border-radius:50%;box-shadow:0 0 45px #22deff24;font-size:17px;letter-spacing:-.4px}
+@keyframes run{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){*,:before{animation:none!important;transition:none!important}}
+ol{padding-left:24px}li::marker{color:var(--a);font-weight:bold}#found:not(:empty){margin:14px 0}#found a{margin-top:6px}
+</style></head>
+<body><main><header><b><img width="34" height="34" src="/radar.png" alt="">RADAR</b><a href="/">Все платформы ↗</a></header>
+<div class="c"><h1>VPN для iPhone и iPad</h1><small>Системное подключение по IKEv2</small>
+<div class="orb" aria-busy="false"><button id="lookup" class="go">Найти<br>сервер</button></div>
+<output id="state" aria-live="polite">Проверяем каталог…</output></div>
+<section><select aria-label="Страна" id="country"><option value="">Любая страна</option></select>
+<div id="found"></div>
+<p>Есть свой доступ IKEv2? Подготовь профиль прямо на устройстве. Пароль вводится только в настройках iOS.</p>
+<a href="/profile" class="link">Создать свой профиль →</a></section>
+<section><h2>Проверка сети</h2><p>Замерь IP до и после подключения. Изменение IP само по себе не подтверждает работу VPN.</p>
+<div class="row"><button id="ip">Мой IP</button><button id="speed">Скорость ↓</button></div>
+<output id="reading" aria-live="polite"></output><small>По запросу обращаемся к ipify или Cloudflare. Тест загрузки расходует около 2 МБ.</small></section>
+<details><summary>Установка и удаление</summary><ol>
+<li>Открой генератор в Safari. Укажи данные своего провайдера и скачай .mobileconfig.</li>
+<li>В настройках iPhone выбери «Профиль загружен». Проверь адрес и подтверди установку.</li>
+<li>Включи VPN в настройках и введи пароль, если система его запросит. Вернись сюда и сравни IP.</li></ol>
+<p>Для удаления открой «Основные» → «VPN и управление устройством» → профиль RADAR → «Удалить профиль».</p>
+<p>Провайдер VPN видит часть сведений о трафике. Не устанавливай профили из неизвестных источников.</p></details>
+<details><summary>Добавить RADAR на экран «Домой»</summary><p>Открой страницу в Safari, нажми «Поделиться» и выбери «На экран Домой». Приложение хранит только выбранную страну. Профиль устанавливается отдельно.</p></details>
+</main>
+<script>
+"use strict";
+const el=id=>document.getElementById(id), country=el('country'),find=el('lookup'),state=el('state'),field=el('reading');
+let before=null,servers=[];
+const names=new Intl.DisplayNames(['ru'],{type:'region'});
+async function get(url){
+ const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),13000);
+ try{
+  const r=await fetch(url,{cache:'no-store',credentials:'omit',redirect:'error',signal:ctl.signal});
+  if(!r.ok)throw Error();
+  return await r.arrayBuffer();
+ }finally{clearTimeout(timer)}
+}
+async function json(url){return JSON.parse(new TextDecoder().decode(await get(url)))}
+function show(){
+ const row=servers.find(x=>!country.value||country.value===x.country),box=el('found');
+ box.replaceChildren();
+ state.textContent=row?'Есть проверенный сервер IKEv2':country.value?'В выбранной стране нет проверенных узлов':'Бесплатных проверенных IKEv2 сейчас нет';
+ if(!row)return;
+ const a=document.createElement('a');
+ a.className='link go';a.textContent='Создать профиль · '+names.of(row.country);
+ a.href='/profile?gateway='+encodeURIComponent(row.id);
+ box.append('Замер сервера · '+row.latency+' мс · '+row.mbps+' Мбит/с'+(row.expires?' · до '+new Date(row.expires*1000).toLocaleString('ru'):'')+'. Нужен личный логин IKEv2.',a);
+}
+async function load(){
+ find.disabled=true;find.parentElement.setAttribute('aria-busy','true');state.textContent='Обновляем каталог…';
+ el('found').replaceChildren();
+ try{
+  let saved=country.value;
+  try{saved=localStorage.getItem('radar.country')||saved}catch{}
+  servers=(await json('/v1/ikev2')).servers;
+  country.replaceChildren(new Option('Любая страна',''));
+  const codes=new Set(servers.map(x=>x.country));
+  if(/^[A-Z]{2}$/.test(saved))codes.add(saved);
+  for(const c of codes)country.add(new Option(names.of(c)+' · '+servers.filter(x=>x.country===c).length,c));
+  country.value=saved;show();
+ }catch{servers=[];state.textContent='Каталог недоступен. Проверь интернет и повтори поиск.'}
+ finally{find.disabled=false;find.parentElement.setAttribute('aria-busy','false');find.textContent='Обновить поиск'}
+}
+country.onchange=()=>{try{localStorage.setItem('radar.country',country.value)}catch{}show()};
+find.onclick=load;load();
+async function measure(ip){
+ field.textContent='Проверяем…';el('ip').disabled=el('speed').disabled=true;
+ try{
+ if(ip){
+  const value=(await json('https://api.ipify.org?format=json')).ip;
+  if(!/^[a-fA-F0-9:.]{3,45}$/.test(value))throw Error();
+  field.textContent='Внешний IP · '+value+(before?(value===before?' · не изменился':' · изменился'):'');
+  before=value;
+ }else{
+  const start=performance.now(),body=await get("https://speed.cloudflare.com/__down?bytes=2097152");
+  if(body.byteLength!==2097152)throw Error();
+  field.textContent='Загрузка · '+(body.byteLength*.008/(performance.now()-start)).toFixed(1)+' Мбит/с';
+ }
+ }catch{field.textContent='Не удалось выполнить замер. Проверь интернет или повтори позже.'}
+ finally{el('ip').disabled=el('speed').disabled=false}
+}
+el('ip').onclick=()=>measure(true);el('speed').onclick=()=>measure(false);
+if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js',{scope:'/iphone'}).catch(()=>{});
+</script></body></html>

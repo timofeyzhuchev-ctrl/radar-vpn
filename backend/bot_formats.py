@@ -14,6 +14,11 @@ COMMANDS = (
     "/free_vpn",
     "/test_vpn",
     "/get_test",
+    "/free_test",
+    "/test_free",
+    "/trial_access",
+    "/get_free_trial",
+    "/start_free_trial",
     "/start",
 )
 
@@ -24,11 +29,13 @@ LABEL = re.compile(
     r"[1-9]\d? (?:день|дня|дней|суток|часа|часов) бесплатно|"
     r"(?:пробный|тестовый) (?:доступ|период) бесплатно)"
     r"|(?:try (?:vpn )?for free|(?:get |activate |start |claim )?(?:[1-9]\d?[- ]days? )?free (?:vpn|access|test|trial|vpn trial))"
+    r"|(?:(?:включить|получить|активировать|запустить|попробовать) )?(?:тест|vpn|впн|пробник|пробный доступ) (?:на )?[1-9][0-9]? (?:час|часа|часов|день|дня|дней|суток) бесплатно"
+    r"|(?:try|activate|claim|get|start) (?:a )?(?:free (?:vpn )?trial (?:for )?[1-9][0-9]? (?:hours?|days?)|[1-9][0-9]?[- ](?:hour|day)s? free (?:vpn )?trial)"
     r"|(?:ücretsiz deneme|kostenlos testen|prueba gratis|essai gratuit|безкоштовний пробний період|спробувати безкоштовно)"
 )
 RISK = re.compile(
     r"(?:\b(?:pay|paid|payment|buy|renew|card|invoice|price|order|premium|subscribe|checkout|login|captcha|stars|usd|rub|eur|confirm|verify|join)\b|"
-    r"оплат|покуп|купить|автопрод|продлить|подтвер|капч|подпиш|приглас|банковск|тариф|авториз|рубл|(?:^|\W)платн|[₽$€⭐])",
+    r"автоспис|платёж|введи карту|[₺£¥]|\b(?:billing|autor(enew|enewal)|payment|deposit|bank|purchase|verification|debit|charge|credit|iban|kostenpflichtig|ödeme|pago|paiement)\b|оплат|покуп|купить|автопрод|продлить|подтвер|капч|подпиш|приглас|банковск|тариф|авториз|рубл|(?:^|\W)платн|[₽$€⭐])",
     re.I,
 )
 SCHEMES = (

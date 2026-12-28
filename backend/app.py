@@ -8,7 +8,7 @@ import httpx
 from .protocols import parse, rows, identity, resolve
 from .probe import probe, trace, XR
 from .telegram_source import box, messages, rules
-from . import bot_formats
+from . import bot_formats, ios
 from . import (
     forge,
     secure,
@@ -568,10 +568,62 @@ async def servers():
     return dict(servers=entries, ttl=settings["recheck"] + 60, **state)
 
 
+@app.post("/admin/ikev2/report")
+async def report_ike(req: Request, body: dict):
+    return ios.accept(body, req.headers.get("authorization", ""))
+
+
+@app.get("/v1/ikev2")
+async def verified_ike():
+    return {"servers": ios.inventory()}
+
+
 @app.get("/iphone")
-async def iphone():
+async def mobile():
     return FileResponse(
-        Path(__file__).with_name("iphone.html"),
+        Path(__file__).with_name("mobile.html"),
+        headers={
+            "X-Radar-Shell": "1",
+            "Content-Security-Policy": "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; worker-src 'self'; connect-src 'self' https://api.ipify.org https://speed.cloudflare.com; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'",
+        },
+    )
+
+
+@app.get("/iphone/sw.js")
+async def sw():
+    return FileResponse(
+        Path(__file__).with_name("sw.js"),
+        media_type="text/javascript",
+        headers={"Service-Worker-Allowed": "/iphone"},
+    )
+
+
+@app.get("/iphone/manifest.webmanifest")
+async def manifest():
+    return FileResponse(
+        Path(__file__).with_name("manifest.webmanifest"),
+        media_type="application/manifest+json",
+    )
+
+
+@app.get("/profile")
+async def iphone(gateway: str = ""):
+    page = Path(__file__).with_name("iphone.html").read_text(encoding="utf-8")
+    if gateway:
+        match = next((n for n in ios.inventory() if n["id"] == gateway), None)
+        if not match:
+            return Response(
+                "Проверка устарела. Вернись в RADAR и повтори поиск.",
+                status_code=410,
+                media_type="text/plain",
+            )
+        for key in ("host", "remote"):
+            page = page.replace(
+                f'id="{key}"', f'id="{key}" readonly value="{match[key]}"'
+            )
+    return Response(
+        page,
+        media_type="text/html",
         headers={
             "Content-Security-Policy": "default-src 'none'; img-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
         },
