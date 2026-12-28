@@ -8,7 +8,7 @@ import httpx
 from .protocols import parse, rows, identity, resolve
 from .probe import probe, trace, XR
 from .telegram_source import box, messages, rules
-from . import bot_formats, ios, search_terms
+from . import ai_search, bot_formats, ios, search_terms
 from . import (
     forge,
     secure,
@@ -25,6 +25,8 @@ import secrets
 edge = os.getenv("RADAR_EDGE") == "1"
 gemini_key = os.environ.pop("GEMINI_API_KEY", "").strip() if not edge else ""
 gemini_next = 0.0
+gemini_allowed = bool(gemini_key and os.getenv("GEMINI_AUTO") == "1" and not edge)
+ai_search.enabled = gemini_allowed
 full = collections.deque()
 progress = {"done": 0, "total": 0}
 owners = {}
@@ -244,6 +246,7 @@ async def persist():
             checks=list(checks),
             cursor=discover.cursor,
             custom_terms=discover.custom_terms,
+            gemini_auto=ai_search.enabled if gemini_allowed else None,
             public_cache=[
                 [owners[row["id"]], row]
                 for row in live()
@@ -316,7 +319,16 @@ async def run():
             if clock() >= gather or actions.intersection({"discover", "search", "all"}):
                 stage = "sources"
                 if autofind or "search" in actions:
-                    await discover.search(sources, log, "search" in actions)
+                    await discover.search(
+                        sources,
+                        log,
+                        "search" in actions,
+                        generate=(
+                            query_suggestions
+                            if autofind and gemini_allowed and ai_search.enabled
+                            else None
+                        ),
+                    )
                 current = sorted(
                     (n for n in sources if not n.startswith("bot:")),
                     key=lambda n: discover.history.get(n, {}).get("strikes", 0),
@@ -439,6 +451,8 @@ async def life(_):
         discover.history.update(saved["history"])
         checks.extend(saved["checks"])
         autofind = saved["autofind"]
+        if saved.get("gemini_auto") is False:
+            ai_search.enabled = False
         with DB:
             for origin, report in saved.get("public_cache", []):
                 if (
@@ -872,6 +886,9 @@ async def status():
         intervals=settings,
         customTerms=discover.custom_terms,
         geminiConfigured=bool(gemini_key),
+        geminiAllowed=gemini_allowed,
+        geminiAuto=ai_search.enabled,
+        geminiState=ai_search.state,
         autofind=autofind,
         telegram=secure.status(),
         trial=trials.status(),
@@ -981,6 +998,8 @@ async def action(body: dict):
                 discover.custom_terms[:] = search_terms.validated(body["customTerms"])
             except ValueError:
                 raise HTTPException(400, "terms") from None
+        if gemini_allowed and "geminiAuto" in body:
+            ai_search.enabled = body["geminiAuto"] is True
         settings.update({k: body[k] for k in settings})
         autofind = body.get("autofind", True) is True
         mode = "discover"

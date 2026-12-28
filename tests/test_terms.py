@@ -98,3 +98,69 @@ class Terms(unittest.IsolatedAsyncioTestCase):
                 await app.gemini_preview({"adultFreeProject": True})
             self.assertEqual(caught.exception.status_code, 502)
             self.assertNotIn("fixture-private", str(caught.exception))
+
+
+class Daily(unittest.IsolatedAsyncioTestCase):
+    async def test_shared_limit_and_cache(self):
+        import asyncio
+        from unittest.mock import Mock
+        from backend import ai_search as ai, secure
+
+        remote = AsyncMock()
+        remote.set.side_effect = [True] + [False] * 9
+        generate = Mock(return_value=["public vless verified"])
+        with patch.object(ai, "enabled", True), patch.object(
+            ai, "state", {}
+        ), patch.object(secure, "remote", remote), patch.object(
+            secure, "read", AsyncMock(return_value=None)
+        ) as read, patch.object(
+            secure, "save", AsyncMock()
+        ) as save:
+            await asyncio.gather(
+                *(ai.refresh(generate, lambda s: None) for _ in range(10))
+            )
+            remote.set.assert_called_with(ai.LEASE, "1", nx=True, ex=86400)
+            read.return_value = save.await_args.args[1]
+            self.assertEqual(
+                await ai.refresh(generate, lambda s: None), ["public vless verified"]
+            )
+            generate.assert_called_once()
+            self.assertEqual(
+                ai.select(1, [], ai.state["terms"]), "public vless verified"
+            )
+            self.assertEqual(
+                ai.select(2, [], ai.state["terms"]), search_terms.DEFAULT[0]
+            )
+
+    async def test_error_does_not_leak(self):
+        from unittest.mock import Mock
+        from backend import ai_search as ai, secure
+
+        remote = AsyncMock()
+        exc = httpx.HTTPStatusError(
+            "test-secret",
+            request=httpx.Request("POST", "https://example.invalid"),
+            response=httpx.Response(403, text="test-secret"),
+        )
+        logs = []
+        with patch.object(ai, "enabled", True), patch.object(
+            ai, "state", {}
+        ), patch.object(secure, "remote", remote), patch.object(
+            secure, "read", AsyncMock(return_value=None)
+        ), patch.object(
+            secure, "save", AsyncMock()
+        ):
+            self.assertFalse(await ai.refresh(Mock(side_effect=exc), logs.append))
+            self.assertEqual(logs, ["gemini_http_403_0"])
+            self.assertNotIn("test-secret", str(ai.state))
+
+    async def test_no_request_if_disabled_or_redis_missing(self):
+        from unittest.mock import Mock
+        from backend import ai_search as ai, secure
+
+        generate = Mock()
+        with patch.object(secure, "remote", None):
+            for enabled in [True, False]:
+                with patch.object(ai, "enabled", enabled):
+                    self.assertFalse(await ai.refresh(generate, print))
+        generate.assert_not_called()

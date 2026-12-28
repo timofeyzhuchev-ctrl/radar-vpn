@@ -35,6 +35,8 @@ input:not([type=checkbox]),select{width:100%;margin:5px 0 10px}input[type=checkb
 <div id="settings" hidden><h1>Автоматический поиск</h1><section><form id="edit"><label>Интервал сбора, с<input type="number" min="120" max="86400" id="discover" required></label><label>Интервал проверки, с<input type="number" min="120" max="86400" id="recheck" required></label><label><input id="autofind" type="checkbox"> Искать новые источники на GitHub, в каталогах и Telegram</label>
 <article><h2>Gemini · фразы для GitHub</h2>
 <p id="aiStatus" role="status">Проверяем настройки…</p>
+<label id="aiAutoRow" hidden><input type="checkbox" id="aiAuto"> Обновлять фразы раз в сутки при автоматическом поиске</label>
+<p id="aiTerms"></p>
 <button type="button" id="aiSuggest" disabled>Предложить фразы</button>
 <p id="aiResult" role="status"></p></article>
 <label>Дополнительные запросы GitHub<textarea style="width:100%;box-sizing:border-box;padding:12px;background:#080b12;color:white;border:1px solid #345;border-radius:12px" id="customTerms" rows="5" maxlength="780" placeholder="free vless verified nodes"></textarea></label>
@@ -73,7 +75,13 @@ async function request(path,data,token){
  return r.json()
 }
 function paint(d){
- label('aiStatus',d.geminiConfigured?'Ключ задан на сервере. Запросы только вручную.':'Ключ не задан на сервере.')
+ const ai=d.geminiState||{}
+ visible('aiAutoRow',d.geminiAllowed)
+ if(!init)$('aiAuto').checked=!!d.geminiAuto
+ const aiEnabled=d.geminiAuto&&d.autofind
+ const aiMsg=ai.status==='ok'?'Фразы обновлены '+fmt(ai.at):ai.status==='waiting'?'Ожидаем плановый поиск':'Запрос не выполнен ('+ai.status+'). Работает обычный поиск.'
+ label('aiStatus',!d.geminiConfigured?'Ключ не задан на сервере.':aiEnabled?aiMsg:'Автоматические запросы отключены.')
+ label('aiTerms',aiEnabled?(ai.terms||[]).join(' · '):'')
  $('aiSuggest').disabled=!d.geminiConfigured||aiBusy
  visible('app',true);visible('login',false);visible('exit',true)
  label('api','API '+d.api.version+'   ·   '+({idle:'Ожидание',testing:'Проверка',sources:'Сбор',error:'Ошибка',startup:'Запуск'}[d.api.stage]||d.api.stage)+'   ·   '+fmt(d.api.last))
@@ -148,7 +156,7 @@ $('aiSuggest').onclick=async()=>{
  }catch(e){label('aiResult',e.message.includes('502')?'Gemini не ответил. Проверь ключ и квоту Google.':e.message)}
  finally{aiBusy=false;$('aiSuggest').disabled=false}
 }
-$('edit').onsubmit=e=>{e.preventDefault();action('settings',{discover:+$('discover').value,recheck:+$('recheck').value,autofind:$('autofind').checked,customTerms:$('customTerms').value.split('\n').map(v=>v.trim()).filter(Boolean)})}
+$('edit').onsubmit=e=>{e.preventDefault();action('settings',{discover:+$('discover').value,recheck:+$('recheck').value,autofind:$('autofind').checked,geminiAuto:$('aiAuto').checked,customTerms:$('customTerms').value.split('\n').map(v=>v.trim()).filter(Boolean)})}
 for(let b of document.querySelectorAll('[data-a]'))b.onclick=()=>{if(b.dataset.a!=='all'||confirm('Полный проход может занять много часов и израсходовать трафик. Запустить?'))action(b.dataset.a)}
 $('manual').onclick=()=>{manual=true;prepared=false;change('send');$('phone').focus()}
 function change(s){step=s;visible('preset',s==='send'&&prepared);visible('send',s==='send'&&!prepared);visible('passBox',s==='password');visible('codeBox',s==='code');visible('cancel',s!=='send');label('go',s==='send'?'Получить код':s==='code'?'Подтвердить код':'Войти с паролем')}

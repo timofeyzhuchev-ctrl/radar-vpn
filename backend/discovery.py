@@ -3,7 +3,7 @@
 import asyncio, re, time, os, ssl, html, json
 from urllib.parse import urlsplit, urljoin
 import httpx
-from . import secure, trials, forge, search_terms
+from . import secure, trials, forge, ai_search
 from .telegram_source import rules
 
 RAW = "https://raw.githubusercontent.com/"
@@ -108,7 +108,7 @@ def suggest(link, origin):
         queue[link] = {"source": link, "from": origin, "seen": int(time.time())}
 
 
-async def search(sources, log, force=False):
+async def search(sources, log, force=False, *, generate=None):
     global last, cursor
     if lock.locked() or (not force and time.time() - last < 850):
         return
@@ -151,18 +151,29 @@ async def search(sources, log, force=False):
                     log("index " + type(e).__name__)
 
             async def github():
-                terms = tuple(dict.fromkeys((*search_terms.DEFAULT, *custom_terms)))
+                generated = (
+                    await ai_search.refresh(generate, log, cursor) if generate else []
+                )
+                position = (
+                    max(1, cursor - ai_search.state.get("first", 1) + 1)
+                    if generated
+                    else cursor
+                )
+                term = ai_search.select(position, custom_terms, generated)
+                if generated and term in generated:
+                    log("gemini_query_selected")
                 try:
                     doc = await load(
                         c,
                         "https://api.github.com/search/repositories",
                         params={
-                            "q": terms[(cursor - 1) % len(terms)]
-                            + " in:name,description,readme archived:false",
+                            "q": term + " in:name,description,readme archived:false",
                             "sort": "updated",
                             "per_page": 12,
                         },
                     )
+                    if generated and term in generated:
+                        log("gemini_github_ok")
                     repos = [
                         (x["full_name"], x["default_branch"])
                         for x in json.loads(doc)["items"]
