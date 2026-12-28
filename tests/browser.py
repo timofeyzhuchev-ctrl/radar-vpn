@@ -49,10 +49,31 @@ with tempfile.TemporaryDirectory() as folder:
                     executable_path=os.environ.get("CHROMIUM"),
                     args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
                 )
-                page = b.new_page(viewport={"width": 390, "height": 844})
+                page = b.new_page(
+                    locale="ru-RU", viewport={"width": 390, "height": 844}
+                )
                 page.set_default_timeout(6000)
                 page.on("pageerror", lambda e: print("browser error", e.name))
                 time.sleep(3)
+                page.goto("http://127.0.0.1:18672/")
+                page.locator("#api").filter(has_text="Доступен").wait_for()
+                assert page.evaluate("document.documentElement.scrollWidth<=390")
+                page.locator("#motion").click()
+                if os.environ.get("SITE_SCREEN"):
+                    page.set_viewport_size({"width": 1440, "height": 910})
+                    page.screenshot(path=os.environ["SITE_SCREEN"])
+                    page.set_viewport_size({"width": 390, "height": 844})
+                for button in page.locator("#views button").all():
+                    button.click()
+                    page.evaluate("document.querySelector('#shot').decode()")
+                page.locator("#lang").click()
+                page.locator("html[lang=en]").wait_for()
+                assert page.locator("#title").text_content() == "Find.Verify.Connect."
+                page.locator("#lang").click()
+                page.locator("html[lang=ru]").wait_for()
+                print(
+                    "RU/EN, globe toggle, eight screenshot views and small-screen width OK"
+                )
                 page.goto("http://127.0.0.1:18672/admin/telegram")
                 page.locator("#token").fill(token)
                 page.locator("#login button").click()

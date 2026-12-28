@@ -1,17 +1,73 @@
-<!doctype html>
-<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Radar VPN · Android и TV</title>
-<link rel="icon" type="image/png" href="/favicon.png">
+<!doctype html><html lang="ru"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#070c14"><link rel="icon" href="/favicon.png"><link rel="apple-touch-icon" href="/radar.png"><title>RADAR VPN · 7.0</title>
 <style>
-*{box-sizing:border-box}body{color:#f8fafc;background:#080b12 radial-gradient(ellipse at 70% 20%,#201943,transparent 60%);font:17px/1.55 system-ui,sans-serif;margin:0;min-height:100svh}main,header,footer{max-width:1040px;margin:auto;padding:28px 5vw}header,footer{display:flex;align-items:center;gap:24px}header b{margin-right:auto;letter-spacing:.26em}a{color:#b8d9ff;text-decoration:none}a:hover{text-decoration:underline}main{display:grid;grid-template-columns:1.2fr 1fr;align-items:center;padding-block:8vh;gap:5vw}h1{font-size:clamp(52px,7vw,90px);line-height:1;letter-spacing:-.065em;margin:20px 0}p,footer{color:#a4b5ca}small{letter-spacing:.09em;color:#38bdf8}#apk{display:inline-block;padding:16px 28px;border-radius:90px;background:#38bdf8;font-weight:700;color:#080b12;margin:14px 0}aside{display:grid;place-content:center;position:relative;aspect-ratio:1;border-radius:50%;background:repeating-radial-gradient(transparent 0 13%,#5275ac55 13.2% 13.6%,transparent 14% 16%),radial-gradient(#16335d,transparent 68%);text-align:center}aside:before{content:"";position:absolute;inset:9%;border-radius:50%;background:conic-gradient(transparent 44%,#38bdf85c,transparent 0);animation:s 7s linear infinite;border:2px dotted #8b5cf6}aside b{font-size:72px;line-height:1.15;color:#22f5a0;letter-spacing:-.055em}aside span{font-size:14px}footer{font-size:14px;border-top:1px solid #34415d;align-items:start}@keyframes s{to{transform:rotate(360deg)}}@media(max-width:660px){main{grid-template-columns:1fr;padding-block:22px}aside{width:235px;margin:auto}header{font-size:14px}aside b{font-size:48px}}@media(prefers-reduced-motion:reduce){aside:before{animation:none}}
-</style>
-<header><b style="display:flex;align-items:center;gap:10px"><img width="54" height="54" style="border-radius:50%" src="/radar.png" alt=""> RADAR</b><a href="https://github.com/timofeyzhuchev-ctrl/radar-vpn">GitHub</a><a href="/admin">Управление</a></header>
-<main><section><small>ANDROID 7+  /  ANDROID TV  /  GOOGLE TV</small>
-<h1>Radar VPN</h1><strong>Найдёт. Проверит. Подключит.</strong><p>Открой приложение и нажми «Найти и подключить». В первый раз подтверди системный запрос VPN. Для публичных серверов регистрация и Telegram не нужны. Выбрать отдельные приложения можно в настройках.</p>
-<a id="apk" href="/download">Скачать APK　↓</a><br><small>ВЕРСИЯ 6.1.13　·　БЕТА</small><p><a href="https://github.com/timofeyzhuchev-ctrl/radar-vpn/releases/download/v6.1.13/RadarCheck.apk">Radar Check · диагностика сети и YouTube ↗</a></p>
-<p><a href="/iphone">iPhone · создать профиль для своего IKEv2 ↗</a></p></section><aside><b id="count">—</b><span id="caption">Проверка API</span></aside></main>
-<footer>Для перехода с версии 6.1.10 потребуется удалить её и привязать подписку заново. Публичные серверы могут видеть адреса посещаемых сайтов. Не передавай через них чувствительные данные. Во время переподключения возможен выход в сеть без VPN. Проверка доступности YouTube не гарантирует воспроизведение видео.</footer>
-<script>
-async function refresh(){try{const r=await fetch('/health');if(!r.ok)throw Error();const d=await r.json();document.querySelector('#count').textContent=d.verified;document.querySelector('#caption').textContent="Прошли проверку"}catch{document.querySelector('#count').textContent="—";document.querySelector('#caption').textContent="API недоступен"}}
-refresh();setInterval(refresh,60000)
-</script></html>
+:root{color-scheme:dark;--bg:#060b13;--text:#f3f7ff;--muted:#9cb1c8;--cyan:#54dbf7;--mint:#52ecc8;--line:#acd7ff20;--panel:#0e1825c7}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse 77% 620px at 77% 10%,#0d304acc,transparent),var(--bg);color:var(--text);font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}
+a{color:var(--cyan);text-decoration:none}button,a,summary{cursor:pointer}button{color:inherit;font:inherit;background:none;border:none}
+.wrap{max-width:1190px;margin:auto;padding:0 36px}
+header,nav,.brand,.row,.options,footer{display:flex;align-items:center;gap:20px}header,footer{justify-content:space-between;padding:23px 0;border-bottom:1px solid var(--line)}
+.brand{letter-spacing:4px;font-size:19px;font-weight:800;gap:12px;color:white}.brand img{border-radius:13px}
+nav{gap:28px}nav a,footer a{color:#c8d8e9}nav a:hover,footer a:hover{color:var(--mint)}
+.round,.opt{border:1px solid var(--line);border-radius:18px;padding:8px 15px;font-size:14px;background:#122034a6}
+.hero{display:grid;grid-template-columns:1fr .95fr;gap:14px;align-items:center;padding:62px 0 44px}
+.kicker{display:inline-flex;align-items:center;gap:10px;font-size:12px;letter-spacing:2px;text-transform:uppercase;color:var(--cyan);font-weight:650}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;background:var(--muted)}.dot.ready{background:var(--mint);box-shadow:0 0 14px var(--mint)}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(52px,6.35vw,82px);font-weight:730;letter-spacing:-.055em;line-height:1.025;margin:24px 0}
+h1 span{color:transparent;background:linear-gradient(100deg,#59c3ff,#54f4cf);background-clip:text;-webkit-background-clip:text}
+p{color:var(--muted)}.hero p{max-width:470px;font-size:18px}.cta{display:inline-flex;align-items:center;justify-content:center;gap:14px;font-weight:700;font-size:17px;color:#051422;border-radius:18px;padding:16px 25px;background:linear-gradient(105deg,#56c3ff,#60f3da);box-shadow:0 6px 30px #3bcffd1f}
+.cta:hover{filter:brightness(1.07)}.row{margin:26px 0 14px;flex-wrap:wrap}.small,small{color:var(--muted);font-size:13px}
+.planet{position:relative;min-width:0;display:grid;justify-items:center}
+canvas{width:100%;max-width:502px;aspect-ratio:1;cursor:grab;touch-action:pan-y;display:block;outline-offset:-20px}
+#motion{position:absolute;right:0;top:0;font-size:13px;color:var(--muted)}
+#location{border-radius:21px;background:#102339d9;border:1px solid #4592aa45;font-size:14px;padding:10px 15px;margin-top:-16px;text-align:center;min-height:40px;z-index:2}
+.status{display:grid;grid-template-columns:1fr 1fr 1.4fr;gap:15px}
+.box,details{border:1px solid var(--line);background:linear-gradient(115deg,#122135ad,var(--panel));border-radius:24px;padding:23px}
+.status b{display:block;font-size:26px;font-weight:650;margin-top:6px;line-height:1.25}
+h2{font-size:clamp(30px,4vw,48px);letter-spacing:-.04em;line-height:1.14;margin-bottom:25px}section{padding:54px 0 12px}
+#places,.options{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0}.opt{font-size:14px;color:#c1d3e8;min-height:42px}
+.opt[aria-pressed=true],.opt:hover{border-color:#59ceec;background:#14324a;color:white}
+.cards{display:grid;grid-template-columns:repeat(2,1fr);gap:15px}
+.cards .box{display:flex;flex-direction:column;align-items:flex-start;gap:13px;min-width:0}
+h3{font-size:24px;letter-spacing:-.6px}.cards p{flex-grow:1}.cards a{font-weight:650}.cards small{font-size:12px;letter-spacing:1px}
+#preview{display:grid;grid-template-columns:1fr 1.1fr;gap:20px;align-items:center;padding:34px;border:1px solid var(--line);background:radial-gradient(ellipse at 75% 30%,#113450,transparent 65%),#0a111e;border-radius:30px}
+#shot{display:block;max-width:100%;max-height:458px;border-radius:15px;margin:auto;box-shadow:0 10px 30px #04091180}
+details{padding:18px 22px;margin-bottom:9px;border-radius:16px}summary{font-weight:600}details p{padding-top:12px}footer{margin-top:36px;border-top:1px solid var(--line);border-bottom:none;flex-wrap:wrap}
+@media(max-width:790px){.wrap{padding:0 18px}nav>a{display:none}.hero{grid-template-columns:1fr;padding:44px 0 22px}h1{font-size:clamp(44px,12.2vw,72px);margin:16px 0 20px}.hero p{font-size:16px}.cta{width:100%}.row{margin:21px 0 10px}.planet{margin:auto;width:100%;max-width:410px}
+.status{grid-template-columns:repeat(2,1fr);gap:9px}.status .box{padding:16px}.status b{font-size:21px}.status .box:last-child{grid-column:1/-1}.cards,#preview{grid-template-columns:1fr}section{padding:36px 0 0}#preview{padding:20px}header{padding:16px 0}#location{margin-top:0}.box{padding:20px}.options{gap:6px}}
+@media(prefers-reduced-motion:no-preference){.cta,.opt{transition:transform .18s}.cta:active,.opt:active{transform:scale(.97)}}
+</style></head>
+<body><div class="wrap">
+<header><a class="brand" href="/"><img src="/radar.png" width="42" height="42" alt="">RADAR</a>
+<nav><a href="#network" data-en="Network">Сеть</a><a href="#apps" data-en="Downloads">Скачать</a><a href="#help" data-en="Help">Помощь</a><button class="round" id="lang">EN</button></nav></header>
+<main><div class="hero">
+<div><div class="kicker"><i id="lamp" class="dot"></i>RADAR VPN · 7.0 BETA</div>
+<h1 id="title">Найдёт.<br>Проверит.<br><span>Подключит.</span></h1>
+<p data-en="Free VPN for Android and TV. Pick a country or let RADAR test the connection and select a server for your network.">Бесплатный VPN для Android и телевизора. Выбери страну или доверь RADAR проверку и подбор сервера для своей сети.</p>
+<div class="row"><a class="cta" id="primary" href="/download">Скачать для Android</a></div>
+<a href="#apps" data-en="All platforms and installation notes">Все платформы и особенности установки</a>
+</div>
+<div class="planet"><button id="motion" class="round"></button><canvas width="1000" height="1000" id="earth" aria-label="Карта стран выхода VPN"></canvas><div id="location" role="status">Проверяем сеть…</div></div></div>
+<div id="network" class="status">
+<div class="box"><p data-en="Verified servers">Проверено серверов</p><b id="count">—</b></div>
+<div class="box"><p data-en="Countries">Стран доступно</p><b id="regions">—</b></div>
+<div class="box"><p data-en="Service status">Состояние API</p><b id="api">—</b></div>
+</div>
+<div id="places"></div>
+<small data-en="Median latency and speed measured by the service. Points mark countries, not physical addresses. Updated every minute.">Медианные задержка и скорость по замерам сервиса. Точки обозначают страны выхода. Данные обновляются каждую минуту.</small>
+<section id="apps"><h2 data-en="Get RADAR">Скачать RADAR</h2>
+<div class="cards">
+<article class="box"><small>7.0.14 · APK</small><h3>Android</h3><p data-en="Android 7 or later. The test signing key changed. Uninstall 6.1.13 and pair again to keep using your subscription. Local settings will be lost.">Для Android 7 и новее. Изменилась тестовая подпись. Для перехода с 6.1.13 удали прежнюю версию и повтори привязку. Локальные настройки сбросятся.</p><a href="/download" data-en="Download APK">Скачать APK</a></article>
+<article class="box"><small>7.0.14 · APK</small><h3>Android TV / Google TV</h3><p data-en="The same APK includes a TV interface. Install from a USB drive, allow the system VPN request and use the remote. No Telegram app required.">В этом же APK есть интерфейс для пульта. Установи с флешки и подтверди системный запрос VPN. Telegram на телевизоре не нужен.</p><a href="/download" data-en="Download for TV">Скачать для ТВ</a></article>
+<article class="box"><small>WEB · IKEv2</small><h3>iPhone / iPad</h3><p data-en="Generate a profile in Safari and confirm installation in Settings. You need IKEv2 access. Free gateways are not currently confirmed.">Создай профиль в Safari и подтверди установку в настройках. Нужен доступ IKEv2. Бесплатные серверы для iOS пока не подтверждены.</p><a href="/iphone" data-en="Open RADAR Web">Открыть RADAR Web</a></article>
+<article class="box"><small>7.0.1 · PREVIEW · X64</small><h3>Windows</h3><p data-en="Experimental installer. Requires administrator privileges and has no Authenticode signature. VPN routing has not been verified on Windows 10 or 11.">Тестовая версия для x64 с правами администратора. Подписи Authenticode нет. Туннель на Windows 10 и 11 не проверен.</p><a id="win" href="https://github.com/timofeyzhuchev-ctrl/radar-vpn/releases/download/windows-7.0.1/RadarSetup.exe" data-en="Download installer">Скачать установщик</a></article>
+</div></section>
+<section><div id="preview"><div><h2 data-en="Inside RADAR">Экраны RADAR</h2><p data-en="Android emulator, Chromium and Windows test screenshots. Values in images are historical.">Снимки из эмуляторов Android, Chromium и тестовой среды Windows. Значения на снимках относятся ко времени проверки.</p><div class="options" id="views"></div></div><img loading="lazy" id="shot" alt="RADAR" src="/screens/phone.png"></div></section>
+<section id="help"><h2 data-en="Help">Помощь</h2>
+<details><summary data-en="How do I connect?">Как подключиться?</summary><p data-en="On Android, choose Find and connect. Review the public network notice and accept the system request. If your country has no working server, choose another or select Auto.">На Android нажми «Найти и подключить». Прочти предупреждение и подтверди системный запрос. Если узлов в нужной стране нет, выбери другую или переключись на «Авто».</p></details>
+<details><summary data-en="Do I need Telegram?">Нужен ли Telegram?</summary><p data-en="Public servers work without Telegram. Personal trials require pairing in Settings, a permitted provider and an active server session. Reuse your existing trial when changing devices.">Для публичных узлов Telegram не нужен. Личный пробник доступен после привязки в настройках, если провайдер разрешил выдачу и сессия на сервере активна. При переустановке привяжи устройство заново без нового пробника.</p></details>
+<details><summary data-en="Can I watch 4K?">Можно ли смотреть 4K?</summary><p data-en="The video mode tries three short downloads. Even 30 Mbps does not guarantee playback quality.">Видеорежим проверяет три короткие загрузки. Даже стабильные 30 Мбит/с на таком тесте не гарантируют воспроизведения в 4K.</p></details>
+<details id="privacy"><summary data-en="Privacy and risks">Конфиденциальность и риски</summary><p data-en="RADAR stores connection history locally. It does not record the sites you visit. Diagnostics contact Cloudflare, Google DNS and YouTube. Public VPN operators may see destination addresses. Avoid sensitive traffic. Traffic may go directly during a reconnect.">RADAR хранит историю подключений на устройстве и не записывает посещённые сайты. Проверки обращаются к Cloudflare, Google DNS и YouTube. Владельцы узлов могут видеть адреса назначения. Избегай передачи чувствительных данных. При переключении возможен прямой выход в интернет.</p></details>
+<details><summary data-en="Downloads, checksums and changes">Загрузки, контрольные суммы и изменения</summary><p data-en="7.0 adds link scores, network diagnostics, local statistics, eight themes and parallel tests. See releases for file hashes.">В 7.0 добавлены оценки серверов, диагностика сети, локальная статистика, восемь тем и параллельные проверки. Контрольные суммы доступны в релизах.</p>
+<div class="row"><a href="https://github.com/timofeyzhuchev-ctrl/radar-vpn/releases" data-en="Release history">История версий</a><a href="https://github.com/timofeyzhuchev-ctrl/radar-vpn/releases/download/v7.0.14/RadarCheck.apk">Radar Check</a></div></details>
+</section></main>
+<footer><a href="https://github.com/timofeyzhuchev-ctrl/radar-vpn">GitHub</a><a href="/health">API</a><a href="/admin" data-en="Administration">Панель администратора</a><small>Map · Natural Earth</small></footer>
+<script src="/globe.js"></script></div></body></html>

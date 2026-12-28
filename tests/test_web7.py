@@ -151,3 +151,32 @@ class Menu7(unittest.TestCase):
                     T(out=False, raw_text="VPN", buttons=[[item]], media=None), {}
                 )
             )
+
+
+class PublicCoverage(unittest.IsolatedAsyncioTestCase):
+    async def test_no_credentials_or_trial(self):
+        sample = dict(
+            country="FR",
+            mbps=12,
+            latency=32,
+            checked=int(time.time()),
+            node={"auth": "secret"},
+        )
+        with patch.object(
+            app,
+            "live",
+            return_value=[sample, dict(sample, trial=True), dict(sample, country="--")],
+        ):
+            result = await app.coverage()
+        self.assertEqual(len(result["countries"]), 1)
+        self.assertEqual(result["countries"][0]["count"], 1)
+        self.assertNotIn("secret", json.dumps(result))
+
+    def test_release_guard(self):
+        self.assertEqual(
+            app.newest(
+                [{"tag_name": "windows-7.0.1"}, {"tag_name": "v7.1.200", "assets": []}],
+                app.release_url,
+            ),
+            app.release_url,
+        )

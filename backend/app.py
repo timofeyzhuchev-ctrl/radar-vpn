@@ -550,7 +550,7 @@ def admin(req: Request):
 @app.get("/health")
 async def health():
     return dict(
-        version="6.1.13",
+        version="7.0.14",
         openvpn=bool(shutil.which(os.getenv("RADAR_OPENVPN", "./radar-openvpn"))),
         stage=stage,
         last=last,
@@ -630,6 +630,58 @@ async def iphone(gateway: str = ""):
     )
 
 
+@app.get("/globe.js")
+async def globe():
+    return FileResponse(
+        Path(__file__).with_name("globe.js"), media_type="text/javascript"
+    )
+
+
+@app.get("/earth.json")
+async def earth():
+    return FileResponse(Path(__file__).with_name("earth.json"))
+
+
+@app.get("/screens/{name}.png")
+async def screens(name: str):
+    if name not in {
+        "phone",
+        "tv",
+        "settings",
+        "stats",
+        "themes",
+        "ios",
+        "countries",
+        "windows",
+    }:
+        raise HTTPException(404)
+    file = Path(__file__).resolve().parents[1] / "docs" / "7.0.14" / (name + ".png")
+    if not file.is_file():
+        raise HTTPException(404)
+    return FileResponse(file)
+
+
+@app.get("/v1/coverage")
+async def coverage():
+    groups = collections.defaultdict(list)
+    for x in live():
+        if x.get("trial") or not re.fullmatch("[A-Z]{2}", x.get("country", "")):
+            continue
+        groups[x["country"]].append(x)
+    return {
+        "countries": [
+            dict(
+                code=cc,
+                count=len(nodes),
+                latency=round(statistics.median(n["latency"] for n in nodes)),
+                speed=round(statistics.median(n["mbps"] for n in nodes), 1),
+                checked=max(n["checked"] for n in nodes),
+            )
+            for cc, nodes in sorted(groups.items())
+        ]
+    }
+
+
 @app.get("/")
 async def index():
     return FileResponse(Path(__file__).with_name("home.html"))
@@ -637,7 +689,7 @@ async def index():
 
 REPO = "timofeyzhuchev-ctrl/radar-vpn"
 release_base = f"https://github.com/{REPO}/releases/download/"
-release_url = release_base + "v6.1.13/RadarVPN.apk"
+release_url = release_base + "v7.0.14/RadarVPN.apk"
 release_lock = asyncio.Lock()
 release_until = 0
 
@@ -646,7 +698,7 @@ def newest(releases, previous):
     versions = [tuple(map(int, previous.split("/")[-2][1:].split(".")))]
     for rel in releases:
         tag = rel.get("tag_name", "")
-        if rel.get("draft") or not re.fullmatch(r"v6\.\d{1,6}\.\d{1,8}", tag):
+        if rel.get("draft") or not re.fullmatch(r"v7\.\d{1,6}\.\d{1,8}", tag):
             continue
         url = release_base + tag + "/RadarVPN.apk"
         if any(
