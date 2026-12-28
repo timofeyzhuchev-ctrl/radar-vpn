@@ -43,6 +43,19 @@ adb exec-out screencap -p > screen-tv.png
 adb shell input keyevent KEYCODE_DPAD_RIGHT
 sleep 1
 adb exec-out screencap -p > screen-right.png
+adb shell input keyevent KEYCODE_DPAD_DOWN
+adb shell input keyevent KEYCODE_DPAD_DOWN
+adb shell uiautomator dump /sdcard/extra.xml
+adb shell cat /sdcard/extra.xml | python -c 'import sys,xml.etree.ElementTree as ET; assert any(n.get("focused")=="true" and n.get("text")=="Найти новые серверы" for n in ET.fromstring(sys.stdin.read()).iter("node"))'
+adb shell input keyevent KEYCODE_DPAD_CENTER
+sleep 1
+adb shell uiautomator dump /sdcard/extra.xml
+adb shell cat /sdcard/extra.xml | grep -F 'Привязать подписку' >/dev/null
+adb shell cat /sdcard/extra.xml | grep -F 'Проверить доступные серверы' >/dev/null
+adb exec-out screencap -p > screen-find.png
+echo 'new_servers_menu_verified'
+adb shell input keyevent KEYCODE_BACK
+sleep 1
 adb shell input keyevent KEYCODE_DPAD_LEFT
 adb shell input keyevent KEYCODE_DPAD_CENTER
 sleep 2

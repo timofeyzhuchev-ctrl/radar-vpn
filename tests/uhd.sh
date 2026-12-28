@@ -75,6 +75,16 @@ if os.environ.get("VIDEO_MODE", "true").lower() == "true":
     def find(root, condition):
         return next((n for n in root.iter("node") if condition(n.get("text",""))), None)
     control=find(screen,lambda t:t.startswith("Режим"))
+    for _ in range(4):
+        if control is not None: break
+        if any(n.get("package")=="net.radarvpn.tv" for n in screen.iter("node")):
+            shell("input","keyevent","KEYCODE_DPAD_RIGHT")
+            shell("input","keyevent","KEYCODE_DPAD_DOWN")
+        else:
+            shell("am","start","-W","-n","net.radarvpn.tv/.Main")
+        time.sleep(2)
+        screen=ui()
+        control=find(screen,lambda t:t.startswith("Режим"))
     if control is None:raise RuntimeError("No mode selector")
     click(control)
     time.sleep(1)
