@@ -79,7 +79,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          VERSION=6.1.${{ github.run_number }}
+          VERSION=7.0.${{ github.run_number }}
           sha256sum RadarVPN.apk > RadarVPN.apk.sha256
           sha256sum RadarVPN.apk RadarCheck.apk radar-openvpn > SHA256SUMS
-          gh release create "v$VERSION" RadarVPN.apk RadarVPN.apk.sha256 radar-openvpn RadarCheck.apk SHA256SUMS assets/*.txt --target "${{ github.sha }}" --prerelease --title "Radar Android + TV $VERSION" --notes "Android 7+, Android TV, Google TV. OpenVPN для совместимых личных профилей, маршруты при переподключении. RadarCheck.apk — отдельная диагностика сети и YouTube. Сборки с временным сертификатом могут потребовать удаления предыдущей версии. Работа в России и видео 4K не подтверждены."
+          gh release create "v$VERSION" RadarVPN.apk RadarVPN.apk.sha256 radar-openvpn RadarCheck.apk SHA256SUMS assets/*.txt --target "${{ github.sha }}" --prerelease --title "Radar Android + TV $VERSION" --notes "Android 7+, Android TV, Google TV. Пробная ветка 7.0. Рейтинг серверов, параллельная проверка, диагностика, таймер, темы и история по типу сети. RadarCheck.apk — отдельная диагностика сети и YouTube. Сборки с временным сертификатом могут потребовать удаления предыдущей версии. Работа в России и видео 4K не подтверждены."

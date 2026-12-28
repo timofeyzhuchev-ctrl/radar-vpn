@@ -60,6 +60,8 @@ for _ in range(60):
     events = shell("logcat", "-d", "-s", "RadarTest:I")
     if "active" in events:
         print(events, flush=True)
+        if "connect_ms" in events:
+            print("verified_timing", re.findall(r"connect_ms=\d+",events)[-1],flush=True)
         probe(False)
         break
     if "stopped:" in events:
@@ -103,7 +105,10 @@ for _ in range(36):
     time.sleep(3)
     events = shell("logcat", "-d", "-s", "RadarTest:I").split("waiting_network")[-1]
     if "active" in events:
+        print("recovery_timings", re.findall(r"connect_ms=\d+",events),flush=True)
         shell("logcat", "-c")
+        if "connect_ms" in events:
+            print("verified_timing", re.findall(r"connect_ms=\d+",events)[-1],flush=True)
         probe(False)
         print("reconnect_verified", flush=True)
         break

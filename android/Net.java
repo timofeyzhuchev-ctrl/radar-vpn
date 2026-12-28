@@ -181,7 +181,12 @@ final class Net {
         h = x.optDouble("history", 0);
     double lifetime =
         x.optLong("expires") == 0 ? .5 : Math.min(1, (x.optLong("expires") - now()) / 3600.);
-    return Ranking.value(mode, speed, lat, st, h, x.optDouble("dnsLoss", .5), lifetime);
+    double base = Ranking.value(mode, speed, lat, st, h, x.optDouble("dnsLoss", .5), lifetime);
+    if (mode == 1 || mode == 2) return base;
+    return base
+        + x.optDouble("experience", 0)
+        + (mode == 0 && x.optBoolean("recent") ? 6 : 0)
+        - Math.min(250, x.optDouble("jitter", 0)) * (mode == 5 ? 1 : .04);
   }
 
   static JSONObject route(JSONObject x) throws Exception {

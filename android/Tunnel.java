@@ -17,7 +17,93 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
   static volatile long since = 0;
   static volatile double down = 0, up = 0;
   static volatile int latency = 0, reserve = 0;
+  static volatile int quality, jitter, directLatency = -1;
+  static volatile long connectedMs;
+  static volatile int activeMode;
+  static volatile String activeCountry = "";
+  private static volatile Tunnel instance;
   volatile boolean stopped;
+  volatile boolean refreshRequested, compareRequested;
+  final Object wake = new Object();
+  private ConnectivityManager.NetworkCallback callback;
+  JSONObject session;
+  long started, disconnectAt;
+
+  static boolean requestAction(boolean compare) {
+    Tunnel t = instance;
+    if (t == null || !active) return false;
+    synchronized (t.wake) {
+      if (compare) t.compareRequested = true;
+      else t.refreshRequested = true;
+      t.wake.notifyAll();
+    }
+    return true;
+  }
+
+  void pause(long ms) throws InterruptedException {
+    synchronized (wake) {
+      if (!stopped && (!active || (!refreshRequested && !compareRequested))) wake.wait(ms);
+    }
+  }
+
+  void watch() {
+    callback =
+        new ConnectivityManager.NetworkCallback() {
+          public void onAvailable(Network n) {
+            synchronized (wake) {
+              wake.notifyAll();
+            }
+          }
+
+          public void onLost(Network n) {
+            synchronized (wake) {
+              wake.notifyAll();
+            }
+          }
+        };
+    try {
+      getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(callback);
+    } catch (RuntimeException ignored) {
+      callback = null;
+    }
+  }
+
+  void finishSession(boolean lost) {
+    if (session == null) return;
+    try {
+      session
+          .put("duration", Math.max(0, SystemClock.elapsedRealtime() - since) / 1000)
+          .put("lost", lost);
+      if (up >= 0) session.put("up", up);
+      Smart.save(prefs, session, true);
+    } catch (Exception ignored) {
+    }
+    session = null;
+  }
+
+  void announce(String message) {
+    if (!prefs.getBoolean("notify", true) || stopped) return;
+    try {
+      Notification.Builder b =
+          Build.VERSION.SDK_INT >= 26
+              ? new Notification.Builder(this, "vpn")
+              : new Notification.Builder(this);
+      getSystemService(NotificationManager.class)
+          .notify(
+              42,
+              b.setSmallIcon(android.R.drawable.ic_lock_lock)
+                  .setContentTitle("RADAR VPN")
+                  .setContentText(message)
+                  .setOnlyAlertOnce(true)
+                  .setOngoing(true)
+                  .setContentIntent(
+                      PendingIntent.getActivity(
+                          this, 0, new Intent(this, Main.class), PendingIntent.FLAG_IMMUTABLE))
+                  .build());
+    } catch (RuntimeException ignored) {
+    }
+  }
+
   CoreController core;
   ParcelFileDescriptor tun, guard;
   Thread worker;
@@ -64,6 +150,9 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
             PendingIntent.getActivity(
                 this, 0, new Intent(this, Main.class), PendingIntent.FLAG_IMMUTABLE));
     startForeground(42, b.build());
+    instance = this;
+    started = SystemClock.elapsedRealtime();
+    watch();
     worker =
         new Thread(
             () -> runVPN(intent.getStringExtra("id"), intent.getBooleanExtra("manual", false)));
@@ -239,7 +328,8 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
   }
 
   void verify(String direct, int mode, JSONObject x) throws Exception {
-    if (x.has("tested")
+    if (!direct.equals(x.optString("probeExit"))
+        && x.has("tested")
         && Net.now() >= x.optLong("tested")
         && Net.now() - x.optLong("tested") < 25
         && x.has("probeExit")) {
@@ -261,7 +351,10 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
         != 0) throw new Net.Failure("Ошибка DNS");
     state = "Проверка YouTube";
     long t = SystemClock.elapsedRealtime();
-    for (int i = 0; i < 2; i++) test(Net.YT, 204, 0);
+    test(Net.YT, 204, 0);
+    long half = SystemClock.elapsedRealtime();
+    test(Net.YT, 204, 0);
+    x.put("jitter", Math.abs(2 * half - t - SystemClock.elapsedRealtime()));
     latency = (int) ((SystemClock.elapsedRealtime() - t) / 2);
     state = "Тестирование скорости";
     t = SystemClock.elapsedRealtime();
@@ -271,6 +364,7 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
     down = bytes * .008 / Math.max(1, SystemClock.elapsedRealtime() - t);
     Device.record(down);
     if (mode == 3) down = Device.ultra(port, password, down);
+    x.put("mbps", down).put("latency", latency);
     up = -1;
   }
 
@@ -284,26 +378,26 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
   }
 
   void remember(String key, JSONObject x) throws Exception {
-    JSONArray recent = new JSONArray();
-    recent.put(
+    session =
         new JSONObject()
+            .put("session", UUID.randomUUID().toString())
             .put("at", Net.now())
+            .put("id", key)
+            .put("net", Smart.network(this))
+            .put("slot", Smart.slot())
             .put("country", x.getString("country"))
             .put("proto", Net.name(x))
             .put("ping", latency)
-            .put("down", down));
-    JSONArray old = prefs.contains("enc.history") ? history(prefs) : new JSONArray();
-    for (int i = 0; i < Math.min(19, old.length()); i++) recent.put(old.get(i));
-    SharedPreferences.Editor edit =
-        prefs
-            .edit()
-            .putString("last", key)
-            .putLong("activeGeneration", prefs.getLong("generation", -1));
-    try {
-      edit.putString("enc.history", Vault.seal("history", recent.toString()));
-    } catch (Exception ignored) {
-    }
-    edit.apply();
+            .put("down", down)
+            .put("jitter", jitter)
+            .put("score", quality)
+            .put("connectMs", connectedMs);
+    Smart.save(prefs, session, false);
+    prefs
+        .edit()
+        .putString("last", key)
+        .putLong("activeGeneration", prefs.getLong("generation", -1))
+        .apply();
   }
 
   static JSONArray history(SharedPreferences p) {
@@ -320,8 +414,9 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
       go.Seq.setContext(getApplicationContext());
       Libv2ray.initCoreEnv(getFilesDir().getAbsolutePath(), "");
       int mode = prefs.getInt("mode", 0);
+      int timer = prefs.getInt("timer", 0);
       long waitUntil = SystemClock.elapsedRealtime() + 100000;
-      String last = prefs.getString("last", "");
+
       Set<String> failed = new HashSet<>();
       boolean recovering = false;
       for (int cycle = 0; cycle < 3 && !stopped; cycle++) {
@@ -333,10 +428,10 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
           long deadline = SystemClock.elapsedRealtime() + 120000;
           while (!stopped
               && cm.getActiveNetwork() == null
-              && SystemClock.elapsedRealtime() < deadline) Thread.sleep(1500);
+              && SystemClock.elapsedRealtime() < deadline) pause(650);
           if (stopped) return;
           failed.clear();
-          Thread.sleep(2500);
+          Thread.sleep(300);
           waitUntil = SystemClock.elapsedRealtime() + 100000;
         }
         if (cm.getActiveNetwork() == null) throw new Net.Failure("Нет подключения к интернету");
@@ -374,24 +469,27 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
           throw new Net.Failure("Недоступна проверка внешнего IP");
         }
         state = "Обнаружено серверов · " + list.size();
-        final String preferred = last;
-        list.sort(
-            (a, b) ->
-                Double.compare(
-                    Net.score(b, mode) + (mode == 0 && preferred.equals(b.optString("id")) ? 3 : 0),
-                    Net.score(a, mode)
-                        + (mode == 0 && preferred.equals(a.optString("id")) ? 3 : 0)));
+        Smart.prepare(this, list, mode);
         if (requested == null && !recovering) {
           state = "Проверка из этой сети";
           List<JSONObject> ranked =
               Device.rank(this, list, direct, mode, failed, mode == 7 ? 1 : 2, true);
           if (stopped) return;
           if (!ranked.isEmpty()) {
-            list.removeAll(ranked);
+            Set<String> verified = new HashSet<>();
+            for (JSONObject v : ranked) verified.add(v.getString("id"));
+            list.removeIf(v -> verified.contains(v.optString("id")));
             list.addAll(0, ranked);
           }
         }
-        for (JSONObject x : list) {
+        for (int pos = 0; pos < list.size(); pos++) {
+          JSONObject x = list.get(pos);
+          String wanted = prefs.getString("country", "");
+          if (!wanted.isEmpty() && !wanted.equals(x.optString("country"))) continue;
+          if (disconnectAt > 0 && SystemClock.elapsedRealtime() >= disconnectAt) {
+            failure = "Таймер · VPN отключён";
+            return;
+          }
           if (stopped) return;
           String key = x.getString("id");
           if (!Net.valid(x) || failed.contains(key) || requested != null && !requested.equals(key))
@@ -414,8 +512,16 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
             if (!Net.ip(exit).equals(ip)) throw new Net.Failure("IP изменился при запуске");
             if (!Net.valid(x)) throw new Net.Failure("Срок проверки истёк");
             if (stopped) return;
+            jitter = x.optInt("jitter", 0);
+            directLatency = -1;
+            activeMode = mode;
+            activeCountry = x.getString("country");
+            quality = Smart.score(x);
+            connectedMs = SystemClock.elapsedRealtime() - started;
             remember(key, x);
-            last = key;
+            if (disconnectAt == 0 && timer > 0)
+              disconnectAt = SystemClock.elapsedRealtime() + timer * 60000L;
+            announce(recovering ? "Соединение восстановлено" : "VPN подключён");
             since = SystemClock.elapsedRealtime();
             reserve = 0;
             for (JSONObject v : list)
@@ -424,20 +530,75 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
             active = true;
             recovering = true;
             state = "VPN активен";
-            android.util.Log.i("RadarTest", "active");
+            android.util.Log.i("RadarTest", "active connect_ms=" + connectedMs);
             if (mode != 7) upload();
             requested = null;
             cycle = 0;
             int errors = 0, beats = 0;
             while (!stopped) {
-              Thread.sleep(mode == 7 ? 45000 : 15000);
+              long interval = mode == 7 ? 45000 : mode == 5 ? 6000 : 15000;
+              if (disconnectAt > 0)
+                interval =
+                    Math.min(interval, Math.max(1, disconnectAt - SystemClock.elapsedRealtime()));
+              pause(interval);
+              if (stopped) return;
+              if (disconnectAt > 0 && SystemClock.elapsedRealtime() >= disconnectAt) {
+                failure = "Таймер · VPN отключён";
+                return;
+              }
+              if (cm.getActiveNetwork() == null)
+                throw new Net.Failure("Ожидаем восстановления интернета");
+              if (compareRequested) {
+                compareRequested = false;
+                directLatency = -1;
+                try {
+                  long t = SystemClock.elapsedRealtime();
+                  Net.read(Net.YT, 1024);
+                  directLatency = (int) (SystemClock.elapsedRealtime() - t);
+                } catch (Exception ignored) {
+                }
+              }
+              if (refreshRequested) {
+                refreshRequested = false;
+                state = "Проверяем резервные подключения";
+                try {
+                  int nextMode = prefs.getInt("mode", 0);
+                  List<JSONObject> options = Net.fetch(this, false, false);
+                  Smart.prepare(this, options, nextMode);
+                  Set<String> skip = new HashSet<>(failed);
+                  skip.add(key);
+                  String base = Net.ip(Net.read(Net.TRACE, 16384));
+                  List<JSONObject> good = Device.rank(this, options, base, nextMode, skip, 1, true);
+                  String chosen = prefs.getString("country", "");
+                  if (!good.isEmpty()
+                      && Net.valid(good.get(0))
+                      && (chosen.isEmpty() || chosen.equals(good.get(0).optString("country")))) {
+                    list.subList(pos + 1, list.size()).clear();
+                    list.add(good.get(0));
+                    if (Net.valid(x) && mode == nextMode) list.add(x);
+                    direct = base;
+                    mode = nextMode;
+                    waitUntil = SystemClock.elapsedRealtime() + 100000;
+                    started = SystemClock.elapsedRealtime();
+                    state = "Подключение";
+                    break;
+                  }
+                } catch (InterruptedException stop) {
+                  throw stop;
+                } catch (Exception unavailable) {
+                }
+                state = "Нет замены · VPN активен";
+              }
               if (stopped) return;
               if (x.optLong("expires") > 0 && x.optLong("expires") <= Net.now())
                 throw new Net.Failure("Срок подписки истёк");
               try {
                 long start = SystemClock.elapsedRealtime();
                 test(Net.YT, 204, 0);
-                latency = (int) (SystemClock.elapsedRealtime() - start);
+                int sampled = (int) (SystemClock.elapsedRealtime() - start);
+                jitter = (int) Math.round(.7 * jitter + .3 * Math.abs(sampled - latency));
+                latency = sampled;
+                quality = Smart.score(x.put("jitter", jitter).put("latency", latency));
                 if (++beats % (mode == 7 ? 2 : 4) == 0) {
                   String check = test(Net.TRACE, 200, 0);
                   Net.confirmCountry(check, x);
@@ -491,7 +652,10 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
             android.util.Log.w("RadarTest", err);
             if (active) {
               waitUntil = SystemClock.elapsedRealtime() + 100000;
+              finishSession(true);
+              started = SystemClock.elapsedRealtime();
               failed.clear();
+              announce("Проверяем резервные подключения");
               android.util.Log.i("RadarTest", "lost_connection");
             }
             if (x.optBoolean("trial")
@@ -501,13 +665,14 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
             failed.add(key);
             state = "Переподключение";
           } finally {
+            finishSession(false);
             clear();
           }
           if (cm.getActiveNetwork() == null) break;
         }
         if (requested != null) break;
         if (cycle == 1 && recovering) failed.clear();
-        if (!stopped) Thread.sleep(3500);
+        if (!stopped && cm.getActiveNetwork() != null) Thread.sleep(recovering ? 500 : 2500);
       }
     } catch (Net.Failure e) {
       failure = e.getMessage();
@@ -529,6 +694,12 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
 
   public void onDestroy() {
     stopped = true;
+    if (instance == this) instance = null;
+    try {
+      if (callback != null)
+        getSystemService(ConnectivityManager.class).unregisterNetworkCallback(callback);
+    } catch (RuntimeException ignored) {
+    }
     if (worker != null) worker.interrupt();
     clear();
     busy = false;

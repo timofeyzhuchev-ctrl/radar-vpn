@@ -1,6 +1,37 @@
 package net.radarvpn.tv;
 
 final class Ranking {
+  static double unit(double x) {
+    return Double.isFinite(x) ? Math.max(0, Math.min(1, x)) : 0;
+  }
+
+  static int score(
+      double speed,
+      double ping,
+      double stable,
+      double history,
+      double loss,
+      double jitter,
+      long age,
+      double experience) {
+    return (int)
+        Math.round(
+            100
+                * unit(
+                    .23 * unit(speed / 35)
+                        + .17 * unit(1 - ping / 600)
+                        + .16 * unit(stable)
+                        + .12 * unit(history)
+                        + .14 * unit(1 - loss)
+                        + .11 * unit(1 - jitter / 200)
+                        + .07 * unit(1 - age / 360.)
+                        + .005 * experience));
+  }
+
+  static String grade(int x) {
+    return x >= 90 ? "Отличный" : x >= 75 ? "Хороший" : x >= 50 ? "Средний" : "Нестабильный";
+  }
+
   static double value(
       int mode, double speed, double lat, double st, double h, double loss, double life) {
     double quality = Math.log1p(speed), response = 1500 / (lat + 40);

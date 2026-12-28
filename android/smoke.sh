@@ -3,8 +3,8 @@ set -euo pipefail
 javac -d /tmp/score android/Ranking.java tests/RankingTest.java
 java -cp /tmp/score net.radarvpn.tv.RankingTest
 old=build/previous.apk
-curl --retry 3 -fsSL https://github.com/timofeyzhuchev-ctrl/radar-vpn/releases/download/v6.1.10/RadarVPN.apk -o "$old"
-echo "9ba2d22645a2ec80bc1d9f43dbef42edfc0b7bfb8a57743468cc21ac258f1141  $old" | sha256sum -c -
+curl --retry 3 -fsSL https://github.com/timofeyzhuchev-ctrl/radar-vpn/releases/download/v6.1.13/RadarVPN.apk -o "$old"
+echo "cbc03cfdaa25de6e845c33828f7c733c7b7b442b9ea16cb632625ea07685d29a  $old" | sha256sum -c -
 adb install "$old"
 if adb install -r build/RadarVPN.apk >build/upgrade.log 2>&1 && grep -q Success build/upgrade.log; then
   echo "upgrade_success"
@@ -20,6 +20,7 @@ adb shell am start -W -n net.radarvpn.tv/.Main
 sleep 3
 adb shell pidof net.radarvpn.tv
 adb exec-out screencap -p >build/radar-portrait.png
+python tests/device/screens.py
 adb shell dumpsys meminfo net.radarvpn.tv | grep -E 'TOTAL PSS|TOTAL RSS|TOTAL ' || true
 adb shell dumpsys cpuinfo | grep net.radarvpn.tv || true
 adb shell am force-stop net.radarvpn.tv

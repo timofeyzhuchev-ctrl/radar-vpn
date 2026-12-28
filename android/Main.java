@@ -19,7 +19,33 @@ public class Main extends Activity {
       MUTED = 0xffa4b5ca,
       VIOLET = 0xff31e6d4;
   int mode, sort, section;
-  boolean light;
+  boolean light, effects;
+  int theme, background, periodIndex;
+  final String[] designs = {
+    "Midnight", "Arctic", "Cyber", "Emerald", "AMOLED", "Light", "Sunset", "Titanium"
+  };
+  final int[] colors = {
+    0xff46caff, 0xff76eaff, 0xffbf9dff, 0xff45f5bc, 0xff68d4ff, 0xff006d87, 0xffffac81, 0xffc2cfde
+  };
+  final int[] bases = {
+    0xff070c14, 0xff10263a, 0xff17112d, 0xff07201e, 0xff000000, 0xffedf7ff, 0xff27141f, 0xff18202b
+  };
+  final int[] accents = {
+    0xff31e6d4, 0xff8db1ff, 0xff8898ff, 0xff30c5ad, 0xff57f8d3, 0xff007a86, 0xffff7a9e, 0xff839db6
+  };
+
+  int tint() {
+    if (Tunnel.active) return GREEN;
+    if (!Tunnel.busy)
+      return Tunnel.state.startsWith("Готов") || Tunnel.state.startsWith("Таймер")
+          ? 0xff9fb7c9
+          : 0xffff807c;
+    if (Tunnel.state.contains("Переподключение") || Tunnel.state.contains("ожидание"))
+      return 0xffffaa60;
+    if (Tunnel.state.contains("Провер") || Tunnel.state.contains("Тест")) return 0xffb99cff;
+    return ICE;
+  }
+
   boolean tv, servers = false;
   SharedPreferences p;
   TextView status, stats;
@@ -88,7 +114,8 @@ public class Main extends Activity {
           b.setTextColor(f ? (light ? Color.WHITE : 0xff080b12) : WHITE);
           b.setBackground(
               card(f ? ICE : (light ? 0xeef9fdff : 0xeb111827), f ? WHITE : 0xff34415d, 22));
-          b.animate().scaleX(f ? 1.035f : 1).scaleY(f ? 1.035f : 1).setDuration(130).start();
+          if (effects)
+            b.animate().scaleX(f ? 1.035f : 1).scaleY(f ? 1.035f : 1).setDuration(130).start();
         });
     return b;
   }
@@ -107,7 +134,16 @@ public class Main extends Activity {
             GradientDrawable.Orientation.TL_BR,
             light
                 ? new int[] {0xffe4f5fc, 0xfff5f9ff, 0xffdcf5f4}
-                : new int[] {0xff0c2031, 0xff070c14, 0xff08191d}));
+                : theme == 4
+                    ? new int[] {Color.BLACK, Color.BLACK}
+                    : new int[] {
+                      Color.rgb(
+                          (int) (Color.red(ICE) * .16),
+                          (int) (Color.green(ICE) * .16),
+                          (int) (Color.blue(ICE) * .16)),
+                      background,
+                      background
+                    }));
     LinearLayout body = group(false);
     body.setPadding(d(tv ? 32 : 12), d(tv ? 8 : 16), d(tv ? 32 : 12), d(tv ? 8 : 16));
     scroll.addView(body);
@@ -156,7 +192,7 @@ public class Main extends Activity {
             return insets;
           });
     setContentView(screen);
-    scroll.setAlpha(.2f);
+    if (effects) scroll.setAlpha(.2f);
     scroll.animate().alpha(1).setDuration(190).start();
     return body;
   }
@@ -165,7 +201,13 @@ public class Main extends Activity {
     super.onCreate(saved);
     p = getSharedPreferences("radar", 0);
     mode = p.getInt("mode", 0);
-    light = p.getBoolean("light", false);
+    theme = p.getInt("theme", p.getBoolean("light", false) ? 5 : 0);
+    if (theme < 0 || theme >= designs.length) theme = 0;
+    effects = p.getBoolean("effects", true);
+    light = theme == 5;
+    ICE = colors[theme];
+    VIOLET = accents[theme];
+    background = bases[theme];
     if (light) {
       ICE = 0xff006d87;
       MUTED = 0xff405775;
@@ -192,7 +234,7 @@ public class Main extends Activity {
       if (p.getBoolean("auto", false)) {
         autoLaunch = true;
         begin(null);
-      } else splash();
+      } else if (effects) splash();
     }
   }
 
@@ -262,8 +304,8 @@ public class Main extends Activity {
   }
 
   void countries() {
-    if (Tunnel.busy) {
-      notice("Сначала отключи VPN");
+    if (Tunnel.busy && !Tunnel.active) {
+      notice("Дождись завершения проверки");
       return;
     }
     cancelScan();
@@ -352,6 +394,7 @@ public class Main extends Activity {
               p.edit().putString("country", i == 0 ? "" : codes.get(indices.get(i) - 1)).apply();
               dialog.dismiss();
               home();
+              if (Tunnel.active) update();
             })
         .setNegativeButton("Назад", null)
         .setNeutralButton(
@@ -437,6 +480,17 @@ public class Main extends Activity {
   }
 
   void update() {
+    if (Tunnel.active) {
+      new AlertDialog.Builder(this)
+          .setTitle("Подобрать замену")
+          .setMessage(
+              "Текущий VPN останется включённым во время проверки. При переключении возможен"
+                  + " перерыв. Пробники не расходуются.")
+          .setPositiveButton("Подобрать", (d, i) -> Tunnel.requestAction(false))
+          .setNegativeButton("Назад", null)
+          .show();
+      return;
+    }
     if (Tunnel.busy) {
       notice("Сначала отключи VPN");
       return;
@@ -522,6 +576,19 @@ public class Main extends Activity {
 
     recheck = key("Обновить поиск", v -> update());
     add(right, recheck);
+    if (!tv || p.getBoolean("expert", false)) {
+      if (!Tunnel.busy && mode != 3)
+        add(
+            right,
+            key(
+                "Оптимизировать для видео",
+                v -> {
+                  mode = 3;
+                  p.edit().putInt("mode", mode).apply();
+                  home();
+                  notice("Проверим 3 загрузки от 30 Мбит/с при подключении");
+                }));
+    }
     if (tv) {
       radar.setId(View.generateViewId());
       chooseCountry.setId(View.generateViewId());
@@ -552,7 +619,22 @@ public class Main extends Activity {
 
   void history() {
     LinearLayout body = subpage(2, "Последние подключения");
-    add(body, label("До 20 замеров на устройстве · без адресов сайтов", 14, MUTED));
+    String[] periods = {"День", "Неделя", "Месяц"};
+    add(
+        body,
+        key(
+            periods[periodIndex] + "   ⌄",
+            v ->
+                new AlertDialog.Builder(this)
+                    .setItems(
+                        periods,
+                        (d, i) -> {
+                          periodIndex = i;
+                          history();
+                        })
+                    .show()));
+    int days = new int[] {1, 7, 30}[periodIndex];
+    add(body, label("До 100 сеансов · только на устройстве", 14, MUTED));
     graph = new Trace();
     if (!Device.series().isEmpty()) body.addView(graph, -1, d(112));
     TextView statusLine = label("Загрузка…", 16, ICE);
@@ -564,22 +646,19 @@ public class Main extends Activity {
               runOnUiThread(
                   () -> {
                     if (!body.isAttachedToWindow()) return;
-                    statusLine.setText(
-                        history.length() == 0
-                            ? "Пока нет подключений"
-                            : "Успешных подключений в истории · " + history.length());
+                    statusLine.setText(Smart.totals(history, days));
                     if (history.length() > 0)
                       add(
                           body,
                           key(
                               "Очистить историю",
                               v -> {
-                                p.edit().remove("enc.history").apply();
+                                Smart.erase(p);
                                 history();
                               }));
                     for (int i = 0; i < history.length(); i++) {
                       JSONObject x = history.optJSONObject(i);
-                      if (x == null) continue;
+                      if (x == null || Net.now() - x.optLong("at") > days * 86400L) continue;
                       TextView row =
                           label(
                               Net.country(x)
@@ -593,7 +672,17 @@ public class Main extends Activity {
                                       Locale.US,
                                       "↓ %.2f Мбит/с   ·   %d мс",
                                       x.optDouble("down"),
-                                      x.optInt("ping")),
+                                      x.optInt("ping"))
+                                  + (x.has("score")
+                                      ? "\n"
+                                          + x.optString("net")
+                                          + "   ·   "
+                                          + x.optInt("score")
+                                          + "/100   ·   "
+                                          + (x.optBoolean("lost")
+                                              ? "обрыв"
+                                              : "вход " + x.optLong("connectMs") + " мс")
+                                      : ""),
                               16,
                               WHITE);
                       row.setBackground(card(0x1538bdf8, 0x5538bdf8, 18));
@@ -666,47 +755,166 @@ public class Main extends Activity {
         .start();
   }
 
+  void toggle(LinearLayout body, String name, String pref, boolean initial, boolean restart) {
+    Switch sw = new Switch(this);
+    sw.setText(name + "    ");
+    sw.setTextColor(WHITE);
+    sw.setTextSize(tv ? 17 : 15);
+    sw.setGravity(Gravity.CENTER);
+    sw.setMinHeight(d(50));
+    sw.setChecked(p.getBoolean(pref, initial));
+    sw.setOnCheckedChangeListener(
+        (v, checked) -> {
+          p.edit().putBoolean(pref, checked).apply();
+          if (pref.equals("effects")) effects = checked;
+          if (restart) settings();
+        });
+    sw.setOnFocusChangeListener((v, f) -> v.setBackground(f ? card(0x2238bdf8, ICE, 18) : null));
+    add(body, sw);
+  }
+
+  void doctor() {
+    cancelScan();
+    AlertDialog dlg =
+        new AlertDialog.Builder(this)
+            .setTitle("Диагностика")
+            .setMessage("Проверяем сеть и оба API…")
+            .setNegativeButton("Назад", null)
+            .show();
+    scanner =
+        new Thread(
+            () -> {
+              try {
+                String text = Doctor.report(this, p);
+                runOnUiThread(
+                    () -> {
+                      if (!dlg.isShowing() || isDestroyed()) return;
+                      dlg.dismiss();
+                      new AlertDialog.Builder(this)
+                          .setTitle("RADAR Doctor")
+                          .setMessage(text)
+                          .setNegativeButton("Закрыть", null)
+                          .setNeutralButton(
+                              "Скопировать",
+                              (d, i) ->
+                                  getSystemService(ClipboardManager.class)
+                                      .setPrimaryClip(ClipData.newPlainText("RADAR", text)))
+                          .setPositiveButton(
+                              "Исправить автоматически",
+                              (d, i) -> {
+                                if (Tunnel.active) {
+                                  Tunnel.requestAction(false);
+                                  home();
+                                } else if (!Tunnel.busy) {
+                                  home();
+                                  autoLaunch = true;
+                                  begin(null);
+                                } else notice("Уже подбираем соединение");
+                              })
+                          .show();
+                    });
+              } catch (Exception e) {
+                runOnUiThread(
+                    () -> {
+                      if (dlg.isShowing()) dlg.setMessage("Диагностика прервана");
+                    });
+              }
+            });
+    scanner.start();
+  }
+
   void settings() {
     LinearLayout right = subpage(3, "Настройки");
-    int count = p.getStringSet("allowedApps", Collections.emptySet()).size();
+    add(right, key("Диагностика сети", v -> doctor()));
     add(
         right,
         key(
-            count == 0 ? "VPN для всех приложений" : "Через VPN только выбранные · " + count,
-            v -> apps()));
-    add(
-        right,
-        label(
-            "При выборе приложений остальные выходят в сеть напрямую. Системная блокировка может"
-                + " закрыть им доступ.",
-            14,
-            MUTED));
-    add(
-        right,
-        key(
-            "Системные настройки VPN",
-            v -> {
-              try {
-                startActivity(new Intent("android.settings.VPN_SETTINGS"));
-              } catch (Exception e) {
-                notice("Открой настройки сети на устройстве");
-              }
-            }));
-    add(
-        right,
-        label(
-            "Для автозапуска и блокировки трафика без VPN открой параметры RADAR в Android, если"
-                + " устройство их поддерживает.",
-            14,
-            MUTED));
+            "Тема   ·   " + designs[theme],
+            v ->
+                new AlertDialog.Builder(this)
+                    .setTitle("Оформление")
+                    .setSingleChoiceItems(
+                        designs,
+                        theme,
+                        (d, i) -> {
+                          p.edit().putInt("theme", i).apply();
+                          d.dismiss();
+                          recreate();
+                        })
+                    .show()));
     add(
         right,
         key(
-            light ? "Тёмная тема" : "Светлая тема",
-            v -> {
-              p.edit().putBoolean("light", !light).apply();
-              recreate();
-            }));
+            "Таймер   ·   " + (p.getInt("timer", 0) == 0 ? "Выкл." : p.getInt("timer", 0) + " мин"),
+            v ->
+                new AlertDialog.Builder(this)
+                    .setTitle("Со следующего подключения")
+                    .setItems(
+                        new String[] {"Выкл.", "15 минут", "30 минут", "1 час", "2 часа", "4 часа"},
+                        (d, i) -> {
+                          p.edit().putInt("timer", new int[] {0, 15, 30, 60, 120, 240}[i]).apply();
+                          settings();
+                        })
+                    .show()));
+    toggle(right, "Расширенные настройки", "expert", false, true);
+    if (p.getBoolean("expert", false)) {
+      toggle(right, "Сообщения о состоянии VPN", "notify", true, false);
+      toggle(right, "Анимации", "effects", true, false);
+      add(
+          right,
+          key(
+              "Сравнить задержку до YouTube",
+              v -> {
+                if (!Tunnel.active) {
+                  notice("Сначала подключись");
+                  return;
+                }
+                new AlertDialog.Builder(this)
+                    .setTitle("Сравнение задержки")
+                    .setMessage(
+                        "Для сравнения один запрос к YouTube пойдёт напрямую, вне VPN. Результат"
+                            + " появится на главном экране.")
+                    .setNegativeButton("Отмена", null)
+                    .setPositiveButton(
+                        "Сравнить",
+                        (d, i) -> {
+                          Tunnel.requestAction(true);
+                          home();
+                        })
+                    .show();
+              }));
+      int count = p.getStringSet("allowedApps", Collections.emptySet()).size();
+      add(
+          right,
+          key(
+              count == 0 ? "VPN для всех приложений" : "Через VPN только выбранные · " + count,
+              v -> apps()));
+      add(
+          right,
+          label(
+              "При выборе приложений остальные выходят в сеть напрямую. Системная блокировка может"
+                  + " закрыть им доступ.",
+              14,
+              MUTED));
+      add(
+          right,
+          key(
+              "Системные настройки VPN",
+              v -> {
+                try {
+                  startActivity(new Intent("android.settings.VPN_SETTINGS"));
+                } catch (Exception e) {
+                  notice("Открой настройки сети на устройстве");
+                }
+              }));
+      add(
+          right,
+          label(
+              "Для автозапуска и блокировки трафика без VPN открой параметры RADAR в Android, если"
+                  + " устройство их поддерживает.",
+              14,
+              MUTED));
+    }
     add(
         right,
         key(
@@ -748,7 +956,8 @@ public class Main extends Activity {
 
   void catalog() {
     if (Tunnel.busy) {
-      Toast.makeText(this, "Для проверки списка сначала отключи VPN", Toast.LENGTH_SHORT).show();
+      if (Tunnel.active) update();
+      else notice("Уже подбираем соединение");
       return;
     }
     if (!p.getBoolean("consent5", false)) {
@@ -797,6 +1006,7 @@ public class Main extends Activity {
             () -> {
               try {
                 List<JSONObject> available = Net.fetch(this);
+                Smart.prepare(this, available, mode);
                 runOnUiThread(() -> info.setText("Проверка в твоей сети · " + available.size()));
                 go.Seq.setContext(getApplicationContext());
                 libv2ray.Libv2ray.initCoreEnv(getFilesDir().getAbsolutePath(), "");
@@ -831,7 +1041,7 @@ public class Main extends Activity {
                                     "%s    /    %s\n"
                                         + "%.2f Мбит/с    ·    %d мс    ·    %.0f%% стаб.\n"
                                         + "YouTube ✓   ·   %s   ·   %s\n"
-                                        + "Подключить   →",
+                                        + "%s\nПодключить   →",
                                     Net.country(x),
                                     Net.name(x),
                                     x.optDouble("mbps"),
@@ -842,7 +1052,8 @@ public class Main extends Activity {
                                         ? "до "
                                             + DateFormat.getDateTimeInstance()
                                                 .format(new Date(exp * 1000))
-                                        : "срок неизвестен"),
+                                        : "срок неизвестен",
+                                    Smart.label(x)),
                                 v -> {
                                   if (!Net.valid(x)) {
                                     catalog();
@@ -935,7 +1146,7 @@ public class Main extends Activity {
     if (!sub.contentEquals(trialLine.getText())) trialLine.setText(sub);
     trialLine.setVisibility(sub.isEmpty() ? View.GONE : View.VISIBLE);
     if (!Tunnel.state.contentEquals(status.getText())) status.setText(Tunnel.state);
-    status.setTextColor(Tunnel.active ? GREEN : ICE);
+    status.setTextColor(Tunnel.active ? GREEN : Tunnel.busy ? ICE : WHITE);
     String actionName =
         Tunnel.busy ? (Tunnel.active ? "Отключить" : "Отменить") : "Найти и подключить";
     if (!actionName.equals(radar.getContentDescription())) radar.setContentDescription(actionName);
@@ -944,23 +1155,31 @@ public class Main extends Activity {
       long t = (SystemClock.elapsedRealtime() - Tunnel.since) / 1000;
       text =
           String.format(
-              Locale.US,
-              "%s  ·  %02d:%02d:%02d\n"
-                  + "↓ %.2f    ↑ %s  Мбит/с    ·    %d мс\n"
-                  + "IP %s\n"
-                  + "YouTube ✓    ·    Резерв %d",
-              Tunnel.details
-                  + (p.getStringSet("allowedApps", Collections.emptySet()).isEmpty()
-                      ? ""
-                      : " · выборочно"),
-              t / 3600,
-              (t / 60) % 60,
-              t % 60,
-              Tunnel.down,
-              Tunnel.up < 0 ? "—" : String.format(Locale.US, "%.2f", Tunnel.up),
-              Tunnel.latency,
-              Tunnel.ip,
-              Tunnel.reserve);
+                  Locale.US,
+                  "%s  ·  %02d:%02d:%02d\n"
+                      + "↓ %.2f    ↑ %s  Мбит/с    ·    %d мс\n"
+                      + "IP %s\n"
+                      + "YouTube ✓    ·    Резерв %d",
+                  Tunnel.details
+                      + (p.getStringSet("allowedApps", Collections.emptySet()).isEmpty()
+                          ? ""
+                          : " · выборочно"),
+                  t / 3600,
+                  (t / 60) % 60,
+                  t % 60,
+                  Tunnel.down,
+                  Tunnel.up < 0 ? "—" : String.format(Locale.US, "%.2f", Tunnel.up),
+                  Tunnel.latency,
+                  Tunnel.ip,
+                  Tunnel.reserve)
+              + "\n"
+              + Tunnel.quality
+              + "/100   ·   Δ "
+              + Tunnel.jitter
+              + " мс   ·   "
+              + String.format(Locale.US, "%.1f с", Tunnel.connectedMs / 1000.)
+              + (Tunnel.activeMode == 3 ? "\nОценка по скорости · " + Smart.video(Tunnel.down) : "")
+              + (Tunnel.directLatency >= 0 ? "\nНапрямую · " + Tunnel.directLatency + " мс" : "");
     } else
       text =
           Tunnel.details.isEmpty()
@@ -1102,8 +1321,8 @@ public class Main extends Activity {
     protected void onDraw(Canvas c) {
       float r = getWidth() / 2f;
       c.translate(r, r);
-      float t = SystemClock.elapsedRealtime() / 1000f;
-      int tint = Tunnel.active ? GREEN : ICE;
+      float t = effects ? SystemClock.elapsedRealtime() / 1000f : 0;
+      int tint = tint();
       paint.setStyle(Paint.Style.FILL);
       paint.setShader(
           new RadialGradient(
@@ -1174,8 +1393,12 @@ public class Main extends Activity {
               -r / 2,
               r / 2,
               r / 2,
-              Tunnel.active ? GREEN : ICE,
-              light ? 0xff064c76 : Tunnel.active ? 0xff16ae9d : VIOLET,
+              tint,
+              light
+                  ? 0xff064c76
+                  : Tunnel.active
+                      ? 0xff16ae9d
+                      : Tunnel.busy ? VIOLET : tint == 0xff9fb7c9 ? 0xff77a7ba : tint,
               Shader.TileMode.CLAMP));
       c.drawCircle(0, 0, r * .595f, paint);
       paint.setShader(null);
@@ -1195,7 +1418,7 @@ public class Main extends Activity {
         c.drawText("Найти и", 0, -.035f * r, paint);
         c.drawText("подключить", 0, .14f * r, paint);
       }
-      if (Tunnel.busy && !Tunnel.active) postInvalidateDelayed(42);
+      if (effects && Tunnel.busy && !Tunnel.active) postInvalidateDelayed(48);
     }
   }
 }

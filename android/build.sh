@@ -5,7 +5,7 @@ sdk=${ANDROID_HOME:?}
 tools="$sdk/build-tools/35.0.0"
 android="$sdk/platforms/android-35/android.jar"
 if [[ -n "${GITHUB_RUN_NUMBER:-}" ]]; then
-  sed -i "s/versionCode=\"60100\"/versionCode=\"$((60100+GITHUB_RUN_NUMBER))\"/;s/versionName=\"6.1.0\"/versionName=\"6.1.$GITHUB_RUN_NUMBER\"/" android/AndroidManifest.xml
+  sed -i "s/versionCode=\"70000\"/versionCode=\"$((70000+GITHUB_RUN_NUMBER))\"/;s/versionName=\"7.0.0\"/versionName=\"7.0.$GITHUB_RUN_NUMBER\"/" android/AndroidManifest.xml
 fi
 mkdir -p build/{classes,dex}
 cd build

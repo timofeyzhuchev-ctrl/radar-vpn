@@ -5,6 +5,7 @@ import android.os.*;
 import java.io.*;
 import java.net.*;
 import java.util.*;
+import java.util.concurrent.*;
 import libv2ray.*;
 import org.json.*;
 
@@ -49,7 +50,7 @@ final class Device implements CoreCallbackHandler {
             .length();
     if (bytes != size) throw new IOException();
     double rate = bytes * .008 / Math.max(1, SystemClock.elapsedRealtime() - start);
-    record(rate);
+
     return rate;
   }
 
@@ -77,29 +78,62 @@ final class Device implements CoreCallbackHandler {
       int limit,
       boolean connect)
       throws Exception {
-    List<JSONObject> out = new ArrayList<>();
-    long deadline = SystemClock.elapsedRealtime() + (connect ? 30000 : 75000);
-    for (JSONObject x : list) {
-      if (Thread.currentThread().isInterrupted()
-          || (!connect && Tunnel.busy)
-          || SystemClock.elapsedRealtime() > deadline
-          || out.size() >= limit) break;
-      if (!Net.valid(x) || failed.contains(x.getString("id"))) continue;
-      if (connect) Tunnel.details = Net.country(x) + "  ·  " + Net.name(x);
+    List<JSONObject> out = new ArrayList<>(), ready = new ArrayList<>();
+    for (JSONObject x : list) if (Net.valid(x) && !failed.contains(x.getString("id"))) ready.add(x);
+    if (ready.isEmpty()) return out;
+    int width = mode == 7 || ready.size() == 1 ? 1 : 2;
+    synchronized (mutex) {
+      if (!connect && Tunnel.busy) return out;
+      ExecutorService pool = Executors.newFixedThreadPool(width);
+      CompletionService<JSONObject> jobs = new ExecutorCompletionService<>(pool);
+      long deadline = SystemClock.elapsedRealtime() + (connect ? 25000 : 75000);
+      int cursor = 0, running = 0;
       try {
-        synchronized (mutex) {
-          try (Transport link = Transport.open(ctx, x)) {
-            measure(x, direct, mode, link.outbound);
+        while (out.size() < limit && (running > 0 || cursor < ready.size())) {
+          checkCancelled();
+          if (!connect && Tunnel.busy) break;
+          while (running < width && cursor < ready.size() && (!connect || out.isEmpty())) {
+            // Independent controllers, each with a private listener and no system routes.
+            JSONObject copy = new JSONObject(ready.get(cursor++).toString());
+            running++;
+            jobs.submit(
+                () -> {
+                  try (Transport link = Transport.open(ctx, copy)) {
+                    measure(copy, direct, mode, link.outbound);
+                    checkCancelled();
+                    return Net.valid(copy) ? copy : null;
+                  }
+                });
+          }
+          long left = deadline - SystemClock.elapsedRealtime();
+          if (left <= 0 || running == 0) break;
+          Future<JSONObject> next = jobs.poll(left, TimeUnit.MILLISECONDS);
+          if (next == null) break;
+          running--;
+          try {
+            JSONObject result = next.get();
+            if (result != null) {
+              out.add(result);
+              if (connect)
+                deadline =
+                    Math.min(
+                        deadline,
+                        SystemClock.elapsedRealtime() + (result.optBoolean("recent") ? 120 : 550));
+            }
+          } catch (ExecutionException ignored) {
           }
         }
-        if (Net.valid(x)) out.add(x);
-      } catch (InterruptedException e) {
-        throw e;
-      } catch (Exception ignored) {
+      } finally {
+        pool.shutdownNow();
       }
     }
     out.sort((a, b) -> Double.compare(Net.score(b, mode), Net.score(a, mode)));
+    for (JSONObject item : out) record(item.optDouble("mbps", 0));
     return out;
+  }
+
+  static void checkCancelled() throws InterruptedException {
+    if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
   }
 
   static void measure(JSONObject x, String direct, int mode, JSONObject outbound) throws Exception {
@@ -115,11 +149,13 @@ final class Device implements CoreCallbackHandler {
             .put("outbounds", new JSONArray().put(outbound));
     CoreController core = Libv2ray.newCoreController(new Device());
     try {
+      checkCancelled();
       core.startLoop(cfg.toString(), 0);
       String trace = Tunnel.request(port, password, Net.TRACE, 200, 0);
       Net.confirmCountry(trace, x);
       String ip = Net.ip(trace);
       if (ip.equals(direct) || ip.contains(":") != direct.contains(":")) throw new IOException();
+      checkCancelled();
       JSONObject dns =
           new JSONObject(
               Tunnel.request(
@@ -132,6 +168,7 @@ final class Device implements CoreCallbackHandler {
         throw new IOException();
       long total = 0, min = Long.MAX_VALUE, max = 1;
       for (int i = 0; i < 2; i++) {
+        checkCancelled();
         long start = SystemClock.elapsedRealtime();
         Tunnel.request(port, password, Net.YT, 204, 0);
         long elapsed = Math.max(1, SystemClock.elapsedRealtime() - start);
@@ -139,12 +176,14 @@ final class Device implements CoreCallbackHandler {
         max = Math.max(elapsed, max);
         total += elapsed;
       }
+      checkCancelled();
       double mbps = speed(port, password, mode == 7 ? 65536 : 524288);
       if (mode == 3) mbps = ultra(port, password, mbps);
       x.put("tested", Net.now())
           .put("probeExit", ip)
           .put("mbps", mbps)
           .put("latency", total / 2)
+          .put("jitter", max - min)
           .put("stability", (double) min / max);
     } finally {
       core.stopLoop();
