@@ -1,5 +1,8 @@
 name: Signed APK portrait regression
 on:
+  push:
+    branches: [main]
+    paths: [tests/device/restart.py]
   workflow_dispatch:
 permissions:
   contents: read
@@ -35,6 +38,7 @@ jobs:
             bash android/smoke.sh || { adb exec-out screencap -p > build/radar-failure.png; adb logcat -b crash -d -t 40; exit 1; }
             adb install build/RadarCheck.apk
             python tests/device/direct.py
+            python tests/device/restart.py
             adb shell am force-stop net.radarvpn.tv
             adb shell am force-stop net.radarvpn.probe
             adb shell pm clear net.radarvpn.tv
