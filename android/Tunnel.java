@@ -464,6 +464,15 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
                       x -> x.optBoolean("individual") && failed.contains(x.optString("id")))) {
             list = Net.publicList(this, prefs.getString("country", ""));
           }
+          if (requested == null
+              && !failed.isEmpty()
+              && list.stream()
+                  .allMatch(
+                      x -> x.optBoolean("directFeed") && failed.contains(x.optString("id")))) {
+            // Re-read the feed before retrying. Never claim or retry a failed credential here.
+            android.util.Log.i("RadarTest", "direct_refresh_after_rejection");
+            list = Direct.load(this, prefs.getString("country", ""), false, failed);
+          }
         } catch (Net.Failure e) {
           failure = e.getMessage();
           if (failure.equals("Идёт проверка на сервере")
@@ -598,9 +607,13 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
                 try {
                   int nextMode = prefs.getInt("mode", 0);
                   List<JSONObject> options = Net.fetch(this, false, false, claim);
-                  Smart.prepare(this, options, nextMode);
                   Set<String> skip = new HashSet<>(failed);
                   skip.add(key);
+                  if (options.stream()
+                      .allMatch(
+                          v -> v.optBoolean("directFeed") && skip.contains(v.optString("id"))))
+                    options = Direct.load(this, prefs.getString("country", ""), false, skip);
+                  Smart.prepare(this, options, nextMode);
                   String base = Net.ip(Net.read(Net.TRACE, 16384));
                   List<JSONObject> good = Device.rank(this, options, base, nextMode, skip, 1, true);
                   String chosen = prefs.getString("country", "");

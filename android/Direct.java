@@ -169,6 +169,11 @@ final class Direct {
   }
 
   static List<JSONObject> load(Context ctx, String filter, boolean all) throws Exception {
+    return load(ctx, filter, all, Collections.emptySet());
+  }
+
+  static List<JSONObject> load(Context ctx, String filter, boolean all, Set<String> skip)
+      throws Exception {
     SharedPreferences p = ctx.getSharedPreferences("radar", 0);
     int mode = p.getInt("mode", 0);
     List<JSONObject> list = new ArrayList<>();
@@ -178,13 +183,17 @@ final class Direct {
         JSONArray saved = new JSONArray(cache);
         for (int i = 0; i < saved.length(); i++) {
           JSONObject x = saved.getJSONObject(i);
-          if (Net.valid(x) && (filter.isEmpty() || filter.equals(x.optString("country"))))
-            list.add(x);
+          if (Net.valid(x)
+              && !skip.contains(x.optString("id"))
+              && (filter.isEmpty() || filter.equals(x.optString("country")))) list.add(x);
         }
       }
     } catch (Exception ignored) {
     }
-    if (!list.isEmpty() && !all) return list;
+    if (!list.isEmpty() && !all) {
+      android.util.Log.i("RadarTest", "direct_cache_candidates=" + list.size());
+      return list;
+    }
     if (!p.getBoolean("consent5", false))
       throw new Net.Failure("Сначала подтверди проверку публичных VPN");
     if (Tunnel.busy && !Tunnel.active) Tunnel.state = "Получение бесплатной подписки";
@@ -192,6 +201,7 @@ final class Direct {
     for (int i = 1; i <= 2 && raw.isEmpty(); i++) {
       try {
         raw = read(i);
+        raw.removeIf(x -> skip.contains(x.optString("id")));
       } catch (IOException unavailable) {
       }
     }
@@ -201,8 +211,7 @@ final class Direct {
     String ip = Net.ip(Net.read(Net.TRACE, 16384));
     for (JSONObject x : raw) x.put("wanted", filter);
     if (Tunnel.busy && !Tunnel.active) Tunnel.state = "Проверка серверов на устройстве";
-    List<JSONObject> good =
-        Device.rank(ctx, raw, ip, mode, new HashSet<>(), all ? 6 : 2, Tunnel.busy);
+    List<JSONObject> good = Device.rank(ctx, raw, ip, mode, skip, all ? 6 : 2, Tunnel.busy);
     if (!good.isEmpty()) {
       try {
         p.edit()
