@@ -1,0 +1,68 @@
+name: RADAR Desktop
+on:
+  push:
+    branches: [main]
+    paths: ['windows/**', '.github/workflows/windows.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Compile, pin engine and create installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet publish windows/Radar.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o bundle
+          if ($LASTEXITCODE) {throw 'compile failed'}
+          Invoke-WebRequest 'https://github.com/SagerNet/sing-box/releases/download/v1.14.11/sing-box-1.14.11-windows-amd64.zip' -OutFile core.zip
+          if ((Get-FileHash core.zip).Hash -ne '8cccfc8e6c8f1fe5c52095f62140b86c0b507a94b94010db4281b7dec7c27405') { throw 'bad checksum' }
+          Expand-Archive core.zip core
+          Copy-Item core/sing-box-1.14.11-windows-amd64/* bundle
+          Copy-Item windows/NOTICE.txt bundle
+          Invoke-WebRequest 'https://raw.githubusercontent.com/spdx/license-list-data/main/text/GPL-3.0-only.txt' -OutFile bundle/GPL-3.0.txt
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" windows/installer.iss
+          if ($LASTEXITCODE) {throw 'installer failed'}
+          Invoke-WebRequest 'https://github.com/SagerNet/sing-box/archive/refs/tags/v1.14.11.zip' -OutFile dist/sing-box-1.14.11-source.zip
+          $hash=(Get-FileHash dist/RadarSetup.exe).Hash.ToLower()
+          "$hash  RadarSetup.exe" | Out-File dist/RadarSetup.exe.sha256 -Encoding ascii
+      - name: Test installation, launch, real catalog and core syntax, then uninstall
+        shell: pwsh
+        run: |
+          $install=Start-Process dist/RadarSetup.exe -ArgumentList '/VERYSILENT','/NORESTART','/SUPPRESSMSGBOXES' -Wait -PassThru
+          if ($install.ExitCode) {throw 'installer test failed'}
+          $base="$env:ProgramFiles\RADAR VPN"
+          $check=Start-Process "$base\Radar.exe" -ArgumentList '--check' -Wait -PassThru
+          if (Test-Path "$env:TEMP\radar-check.txt") {Get-Content "$env:TEMP\radar-check.txt"}
+          if (Test-Path "$env:TEMP\radar-desktop.png") {Copy-Item "$env:TEMP\radar-desktop.png" dist}
+          if ($check.ExitCode) {throw "core check failed $($check.ExitCode)"}
+          $remove=Start-Process "$base\unins000.exe" -ArgumentList '/VERYSILENT','/NORESTART' -Wait -PassThru
+          if ($remove.ExitCode -or (Test-Path "$base\Radar.exe")) {throw 'uninstaller test failed'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-x64
+          path: dist/
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x64
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum -c RadarSetup.exe.sha256
+          gh release create "windows-7.0.${{ github.run_number }}" RadarSetup.exe RadarSetup.exe.sha256 radar-desktop.png sing-box-1.14.11-source.zip --target "${{ github.sha }}" --prerelease --title "RADAR Desktop 7.0 · preview ${{ github.run_number }}" --notes "Для Windows x64. Требуются права администратора. Нет подписи Authenticode. При переключении возможен прямой трафик. Установка и проверка формата конфигурации выполняются на Windows Server. Реальное подключение на Windows 10 и 11 не подтверждено."

@@ -1,0 +1,7 @@
+RADAR VPN 7.0 for Windows x64, preview
+The separate sing-box program by the SagerNet contributors is included unchanged.
+Version 1.14.11. GNU General Public License v3 or later. See LICENSE and GPL-3.0.txt.
+Source and build instructions: https://github.com/SagerNet/sing-box/tree/v1.14.11
+A corresponding source archive is published next to this installer.
+.NET runtime notices: https://github.com/dotnet/runtime/blob/main/THIRD-PARTY-NOTICES.TXT
+Source for this client: https://github.com/timofeyzhuchev-ctrl/radar-vpn/tree/main/windows
