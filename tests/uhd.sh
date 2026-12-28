@@ -74,6 +74,11 @@ screen=ui()
 if os.environ.get("VIDEO_MODE", "true").lower() == "true":
     def find(root, condition):
         return next((n for n in root.iter("node") if condition(n.get("text",""))), None)
+    settings=find(screen,lambda t:t=="Настройки")
+    if settings is not None:
+        click(settings)
+        time.sleep(1)
+        screen=ui()
     control=find(screen,lambda t:t.startswith("Режим"))
     for _ in range(4):
         if control is not None: break

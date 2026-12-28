@@ -50,22 +50,15 @@ adb shell input keyevent KEYCODE_DPAD_RIGHT
 sleep 1
 adb exec-out screencap -p > screen-right.png
 adb shell input keyevent KEYCODE_DPAD_DOWN
-adb shell input keyevent KEYCODE_DPAD_DOWN
 adb shell uiautomator dump /sdcard/extra.xml
 adb shell cat /sdcard/extra.xml | python -c 'import sys,xml.etree.ElementTree as ET; assert any(n.get("focused")=="true" and n.get("text")=="Найти новые серверы" for n in ET.fromstring(sys.stdin.read()).iter("node"))'
 adb shell input keyevent KEYCODE_DPAD_CENTER
 sleep 1
 adb shell uiautomator dump /sdcard/extra.xml
-adb shell cat /sdcard/extra.xml | grep -F 'Привязать подписку' >/dev/null
-adb shell cat /sdcard/extra.xml | grep -F 'Проверить доступные серверы' >/dev/null
 adb exec-out screencap -p > screen-find.png
-adb shell cat /sdcard/extra.xml | grep -F 'Бесплатная подписка напрямую' >/dev/null
-adb shell input keyevent KEYCODE_DPAD_DOWN
-sleep 1
-adb exec-out screencap -p > screen-direct.png
-adb shell uiautomator dump /sdcard/direct.xml >/dev/null
-adb shell cat /sdcard/direct.xml | python -c 'import sys,xml.etree.ElementTree as ET; assert any(n.get("focused")=="true" and n.get("text")=="Бесплатная подписка напрямую" for n in ET.fromstring(sys.stdin.read()).iter("node"))' || motion_result=1
-if [ "$motion_result" = 0 ]; then echo 'new_servers_menu_verified'; else echo '::error::Radar motion or D-pad selection failed'; fi
+adb shell cat /sdcard/extra.xml | grep -F 'Поиск бесплатного доступа' >/dev/null
+if adb shell cat /sdcard/extra.xml | grep -F 'Привязать подписку' >/dev/null; then exit 1; fi
+echo 'new_servers_menu_verified'
 adb shell input keyevent KEYCODE_BACK
 sleep 1
 adb shell input keyevent KEYCODE_DPAD_LEFT
