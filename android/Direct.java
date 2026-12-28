@@ -21,16 +21,8 @@ final class Direct {
     return s;
   }
 
-  static JSONObject parse(String line) throws Exception {
-    if (line.length() > 4096 || !line.startsWith("vless://")) throw new IOException();
-    Uri u = Uri.parse(line);
-    String host = u.getHost(), id = u.getUserInfo();
-    if (host == null
-        || !host.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")
-        || id == null
-        || !UUID.fromString(id).toString().equalsIgnoreCase(id)
-        || u.getPort() < 1
-        || u.getPort() > 65535) throw new IOException();
+  static void publicAddress(String host) throws IOException {
+    if (!host.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")) throw new IOException();
     InetAddress addr = InetAddress.getByName(host);
     int a = addr.getAddress()[0] & 255, b = addr.getAddress()[1] & 255;
     if (!addr.getHostAddress().equals(host)
@@ -43,6 +35,19 @@ final class Direct {
         || addr.isSiteLocalAddress()
         || addr.isLinkLocalAddress()
         || addr.isLoopbackAddress()) throw new IOException();
+  }
+
+  static JSONObject parse(String line) throws Exception {
+    if (line.length() > 4096 || !line.startsWith("vless://")) throw new IOException();
+    Uri u = Uri.parse(line);
+    String host = u.getHost(), id = u.getUserInfo();
+    if (host == null
+        || !host.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")
+        || id == null
+        || !UUID.fromString(id).toString().equalsIgnoreCase(id)
+        || u.getPort() < 1
+        || u.getPort() > 65535) throw new IOException();
+    publicAddress(host);
     String security = param(u, "security", ""),
         type = param(u, "type", "tcp"),
         sni = param(u, "sni", "");

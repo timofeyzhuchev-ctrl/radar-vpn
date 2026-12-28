@@ -99,11 +99,13 @@ final class Device implements CoreCallbackHandler {
           if (!connect && Tunnel.busy) break;
           while (running < width && cursor < ready.size() && (!connect || out.isEmpty())) {
             // Independent controllers, each with a private listener and no system routes.
-            JSONObject copy = new JSONObject(ready.get(cursor++).toString());
+            JSONObject copy = MultiHop.copy(ready.get(cursor++));
             running++;
             jobs.submit(
                 () -> {
                   try (Transport link = Transport.open(ctx, copy)) {
+                    if (copy instanceof MultiHop) checkEntry((MultiHop) copy, direct);
+                    checkCancelled();
                     measure(copy, direct, mode, link.outbound);
                     checkCancelled();
                     return Net.valid(copy) ? copy : null;
@@ -141,6 +143,32 @@ final class Device implements CoreCallbackHandler {
     if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
   }
 
+  // Test entry separately in a short-lived controller. Never send app traffic to it.
+  static void checkEntry(MultiHop pair, String direct) throws Exception {
+    checkCancelled();
+    int port;
+    try (ServerSocket sock = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+      port = sock.getLocalPort();
+    }
+    String password = UUID.randomUUID().toString();
+    JSONObject cfg =
+        new JSONObject()
+            .put("log", new JSONObject().put("loglevel", "none"))
+            .put("inbounds", new JSONArray().put(Tunnel.listener(port, password)))
+            .put("outbounds", new JSONArray().put(Net.outbound(pair.entry.getJSONObject("node"))));
+    CoreController core = Libv2ray.newCoreController(new Device());
+    try {
+      core.startLoop(cfg.toString(), 0);
+      String trace = Tunnel.request(port, password, Net.TRACE, 200, 0);
+      Net.confirmCountry(trace, pair.entry);
+      String ip = Net.ip(trace);
+      if (ip.equals(direct) || ip.contains(":") != direct.contains(":")) throw new IOException();
+      pair.entryIP = ip;
+    } finally {
+      core.stopLoop();
+    }
+  }
+
   static void measure(JSONObject x, String direct, int mode, JSONObject outbound) throws Exception {
     int port;
     try (ServerSocket sock = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
@@ -151,8 +179,8 @@ final class Device implements CoreCallbackHandler {
         new JSONObject()
             .put("log", new JSONObject().put("loglevel", "none"))
             .put("inbounds", new JSONArray().put(Tunnel.listener(port, password)))
-            .put("outbounds", new JSONArray().put(outbound));
-    if (x.optBoolean("localPending"))
+            .put("outbounds", MultiHop.outbounds(x, outbound));
+    if (x.optBoolean("localPending") || x instanceof MultiHop)
       cfg.getJSONArray("inbounds")
           .getJSONObject(0)
           .getJSONObject("settings")
@@ -176,6 +204,7 @@ final class Device implements CoreCallbackHandler {
       String ip = Net.ip(trace);
       if (ip.equals(direct) || ip.contains(":") != direct.contains(":")) throw new IOException();
       checkCancelled();
+      if (x instanceof MultiHop) ((MultiHop) x).checkExit(ip, direct);
       JSONObject dns =
           new JSONObject(
               Tunnel.request(
@@ -186,7 +215,7 @@ final class Device implements CoreCallbackHandler {
                   0));
       if (dns.optInt("Status", -1) != 0 || dns.getJSONArray("Answer").length() == 0)
         throw new IOException();
-      if (x.optBoolean("localPending")) Direct.dns(port, password);
+      if (x.optBoolean("localPending") || x instanceof MultiHop) Direct.dns(port, password);
       long total = 0, min = Long.MAX_VALUE, max = 1;
       for (int i = 0; i < 2; i++) {
         checkCancelled();

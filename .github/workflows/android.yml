@@ -8,6 +8,11 @@ on:
       - '!tests/device/*.py'
       - 'tests/ResponseTest.java'
   workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish a reviewed beta on main with the pinned certificate'
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -45,6 +50,8 @@ jobs:
         env:
           RADAR_CERT_SHA256: ${{ vars.RADAR_CERT_SHA256 }}
         run: bash tools/verify-android.sh build/RadarVPN.apk
+      - name: Verify VLESS REALITY chains with Xray and sing-box
+        run: bash tests/multihop/run.sh
       - run: bash tests/device/run.sh build
       - uses: actions/upload-artifact@v4
         with:
@@ -55,6 +62,22 @@ jobs:
             build/RadarCheck.apk
             build/radar-openvpn
             build/assets
+  smoke:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: temurin
+      - uses: actions/download-artifact@v4
+        with:
+          name: radar-apk
+          path: build
       - name: Allow Android emulator acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -75,8 +98,64 @@ jobs:
         with:
           name: radar-landscape
           path: build/radar-*.png
-  publish:
+  tv:
     needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: android-tv
+            size: "1280x720"
+            api: 30
+            arch: x86
+          - target: android-tv
+            size: '1920x1080'
+            api: 30
+            arch: x86
+          - target: google-tv
+            size: '3840x2160'
+            api: 30
+            arch: x86
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: radar-apk
+      - name: Use the same candidate as phone tests
+        run: |
+          mv RadarVPN.apk radar.apk
+          mv RadarCheck.apk check.apk
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - run: python -m pip install Pillow
+      - uses: reactivecircus/android-emulator-runner@v2
+        env:
+          SIZE: ${{ matrix.size }}
+          TARGET: ${{ matrix.target }}
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: ${{ matrix.arch }}
+          avd-name: radar_tv
+          disable-animations: false
+          pre-emulator-launch-script: bash tests/tv.sh configure
+          script: |
+            bash tests/tv.sh || { adb logcat -b crash -d -t 35; exit 1; }
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: candidate-tv-${{ matrix.target }}-${{ matrix.size }}
+          path: 'screen-*.png'
+
+  publish:
+    # Automatic builds are test artifacts. Release requires explicit review and a stable key.
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main' && vars.RADAR_CERT_SHA256 != ''
+    needs: [smoke, tv]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -89,10 +168,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          VERSION=7.1.${{ github.run_number }}
+          VERSION=7.2.0-rc.${{ github.run_number }}
           if [[ -n "$PIN" ]]; then
             [[ "$PIN" =~ ^[0-9a-fA-F]{64}$ && "${PIN,,}" == "$(cat RadarVPN.apk.cert.sha256)" ]]
           fi
           sha256sum RadarVPN.apk > RadarVPN.apk.sha256
           sha256sum RadarVPN.apk RadarCheck.apk radar-openvpn > SHA256SUMS
-          gh release create "v$VERSION" RadarVPN.apk RadarVPN.apk.sha256 RadarVPN.apk.cert.sha256 radar-openvpn RadarCheck.apk SHA256SUMS assets/*.txt --target "${{ github.sha }}" --prerelease --latest=false --title "RADAR Android + TV $VERSION beta" --notes "Бесплатный поиск без кода привязки. Личные пробники требуют доступного партнёра. При отсутствии предложения используется открытая подписка. Тестовый сертификат. Переход с предыдущей версии может потребовать переустановки со сбросом данных. 4K не гарантируется."
+          gh release create "v$VERSION" RadarVPN.apk RadarVPN.apk.sha256 RadarVPN.apk.cert.sha256 radar-openvpn RadarCheck.apk SHA256SUMS assets/*.txt --target "${{ github.sha }}" --prerelease --latest=false --title "RADAR Android + TV $VERSION beta" --notes "Бесплатный поиск без кода привязки. Личные пробники требуют доступного партнёра. При отсутствии предложения используется открытая подписка. Каскад Multi-Hop экспериментальный. Переход с предыдущей версии может потребовать переустановки со сбросом данных. 4K не гарантируется."

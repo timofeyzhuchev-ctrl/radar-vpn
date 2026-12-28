@@ -1,0 +1,151 @@
+package net.radarvpn.tv;
+
+import java.io.*;
+import java.util.*;
+import org.json.*;
+
+public final class MultiHopTest {
+  static int count;
+
+  static void check(boolean b) {
+    if (!b) throw new AssertionError("check " + (count + 1));
+    count++;
+  }
+
+  static JSONObject server(String country, int n) throws Exception {
+    JSONObject node =
+        new JSONObject()
+            .put("host", "11.2.3." + n)
+            .put("port", 443)
+            .put("auth", UUID.randomUUID().toString())
+            .put("network", "tcp")
+            .put("proto", "vless")
+            .put("security", "reality")
+            .put("sni", "radar.test")
+            .put("pbk", String.join("", Collections.nCopies(43, "A")))
+            .put("sid", "aba1");
+    return new JSONObject()
+        .put("id", "s" + n)
+        .put("country", country)
+        .put("node", node)
+        .put("origin", Net.PRIMARY)
+        .put("checked", Net.now())
+        .put("youtube", true)
+        .put("tested", Net.now())
+        .put("videoMeasured", true)
+        .put("probeExit", "192.0.2.15")
+        .put("mbps", 56.0)
+        .put("stability", 0.8)
+        .put("latency", 12);
+  }
+
+  static void refuse(List<JSONObject> input, int direction, String filter) throws Exception {
+    try {
+      MultiHop.select(input, direction, filter, 0, false);
+      throw new AssertionError("route incorrectly accepted");
+    } catch (Net.Failure ok) {
+      count++;
+    }
+  }
+
+  static void run() throws Exception {
+    JSONObject ru = server("RU", 1).put("expires", Net.now() + 60), de = server("DE", 2);
+    List<JSONObject> pool = Arrays.asList(ru, de, server("GB", 3), ru);
+    check(MultiHop.select(pool, 1, "", 0, false).size() == 2);
+    check(MultiHop.select(pool, 2, "DE", 0, true).size() == 2);
+    MultiHop f = (MultiHop) MultiHop.select(pool, 1, "DE", 0, false).get(0);
+    MultiHop r = (MultiHop) MultiHop.select(pool, 2, "DE", 0, false).get(0);
+    check(MultiHop.path(f).equals("RU → DE"));
+    check(MultiHop.path(r).equals("DE → RU"));
+    check(!MultiHop.matches(r, 1, "DE") && !MultiHop.matches(f, 2, ""));
+    check(!MultiHop.matches(r, 0, "") && !MultiHop.matches(de, 1, "DE"));
+    check(MultiHop.matches(de, 0, "DE") && MultiHop.matches(ru, 0, ""));
+    check(
+        f.getLong("expires") == ru.getLong("expires")
+            && r.getLong("expires") == f.getLong("expires"));
+    check(!f.has("probeExit") && !f.has("tested") && !f.has("videoMeasured"));
+    check(!f.getString("id").equals(r.getString("id")));
+    check(MultiHop.copy(f) instanceof MultiHop);
+    check(!MultiHop.eligible(f));
+    check(!MultiHop.eligible(server("RU", 6).put("remaining", 0)));
+    check(!MultiHop.eligible(server("RU", 6).put("expires", Net.now() - 1)));
+    check(!MultiHop.eligible(server("DE", 6).put("checked", Net.now() - 361)));
+    check(!MultiHop.eligible(server("RU", 6).put("origin", "unknown")));
+    for (String field : new String[] {"private", "trial", "individual", "lease", "localPending"})
+      check(!MultiHop.eligible(server("RU", 7).put(field, true)));
+    JSONObject bad = server("RU", 6);
+    for (String host :
+        new String[] {
+          "localhost", "10.0.1.1", "127.0.0.1", "169.254.169.254", "100.64.1.1", "0.0.0.0", "::1"
+        }) {
+      bad.getJSONObject("node").put("host", host);
+      check(!MultiHop.eligible(bad));
+    }
+    bad.getJSONObject("node").put("host", de.getJSONObject("node").getString("host"));
+    refuse(Arrays.asList(bad, de), 1, "");
+    bad.getJSONObject("node").put("security", "none");
+    check(!MultiHop.eligible(bad));
+    bad.getJSONObject("node").put("security", "tls");
+    check(MultiHop.eligible(bad));
+    bad.getJSONObject("node").put("allowInsecure", true);
+    check(!MultiHop.eligible(bad));
+    refuse(pool, 1, "US");
+    refuse(pool, 2, "RU");
+    refuse(Collections.singletonList(ru), 1, "");
+    refuse(Collections.singletonList(de), 2, "");
+    refuse(pool, 5, "");
+    List<JSONObject> many = new ArrayList<>();
+    for (int i = 1; i < 50; i++) many.add(server(i % 2 == 0 ? "RU" : "DE", i));
+    List<JSONObject> routes = MultiHop.select(many, 1, "", 0, false);
+    check(routes.size() == MultiHop.LIMIT);
+    check(routes.stream().map(x -> ((MultiHop) x).entry.optString("id")).distinct().count() >= 2);
+    check(
+        routes.stream().map(x -> x.optJSONObject("node").optString("host")).distinct().count()
+            >= 2);
+    JSONArray obs = MultiHop.outbounds(f, Net.route(f));
+    check(obs.length() == 2 && "proxy".equals(obs.getJSONObject(0).getString("tag")));
+    check(
+        obs.getJSONObject(0)
+            .getJSONObject("streamSettings")
+            .getJSONObject("sockopt")
+            .getString("dialerProxy")
+            .equals(obs.getJSONObject(1).getString("tag")));
+    check(!obs.getJSONObject(1).getJSONObject("streamSettings").has("sockopt"));
+    check(!de.has("entry") && !de.has("sockopt") && de.has("tested"));
+    JSONArray plain = MultiHop.outbounds(de.put("entry", ru), Net.route(de));
+    check(
+        plain.length() == 1
+            && !plain.getJSONObject(0).getJSONObject("streamSettings").has("sockopt"));
+    f.entryIP = "192.0.2.2";
+    f.checkExit("192.0.2.3", "192.0.2.1");
+    for (String exit : new String[] {"192.0.2.2", "192.0.2.1", "::1"}) {
+      try {
+        f.checkExit(exit, "192.0.2.1");
+        throw new AssertionError();
+      } catch (IOException expected) {
+        count++;
+      }
+    }
+    System.out.println("MultiHop assertions passed: " + count);
+  }
+
+  public static void main(String[] args) throws Exception {
+    if (args.length == 0) {
+      run();
+      return;
+    }
+    // Fixtures for the isolated loopback test, never deployed to an APK.
+    JSONArray nodes =
+        new JSONArray(new BufferedReader(new InputStreamReader(System.in)).readLine());
+    JSONObject a = server("RU", 1), b = server("DE", 2);
+    for (int i = 0; i < 2; i++) {
+      JSONObject n = (i == 0 ? a : b).getJSONObject("node"), src = nodes.getJSONObject(i);
+      for (String k : new String[] {"auth", "pbk", "port", "flow"}) n.put(k, src.get(k));
+    }
+    MultiHop pair = (MultiHop) MultiHop.select(Arrays.asList(a, b), 1, "", 0, false).get(0);
+    JSONArray obs = MultiHop.outbounds(pair, Net.route(pair));
+    for (int i = 0; i < 2; i++)
+      obs.getJSONObject(i).getJSONObject("settings").put("address", "127.0.0.1");
+    System.out.print(obs);
+  }
+}

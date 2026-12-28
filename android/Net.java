@@ -92,6 +92,16 @@ final class Net {
   static List<JSONObject> fetch(Context ctx, boolean request, boolean all, boolean claim)
       throws Exception {
     SharedPreferences p = ctx.getSharedPreferences("radar", 0);
+    int direction = MultiHop.direction(p);
+    if (direction != MultiHop.OFF) {
+      // A chain never leases, claims or uses a personal credential, even on manual refresh.
+      List<JSONObject> pool =
+          p.getBoolean("directFeed", false)
+              ? Direct.load(ctx, "", true)
+              : publicList(ctx, "", true);
+      return MultiHop.select(
+          pool, direction, p.getString("hopCountry", ""), p.getInt("mode", 0), all);
+    }
     String filter = all ? "" : p.getString("country", "");
     if (p.getBoolean("directFeed", false)) return Direct.load(ctx, filter, all);
     List<JSONObject> entries = new ArrayList<>();
@@ -120,6 +130,11 @@ final class Net {
   }
 
   static List<JSONObject> publicList(Context ctx, String filter) throws Exception {
+    return publicList(ctx, filter, false);
+  }
+
+  private static List<JSONObject> publicList(Context ctx, String filter, boolean chain)
+      throws Exception {
     SharedPreferences p = ctx.getSharedPreferences("radar", 0);
     ExecutorService workers = Executors.newFixedThreadPool(2);
     CompletionService<List<JSONObject>> jobs = new ExecutorCompletionService<>(workers);
@@ -138,7 +153,7 @@ final class Net {
             String id = row.getString("id");
             JSONObject old = nodes.get(id);
             if (old == null || row.optLong("checked") > old.optLong("checked")) nodes.put(id, row);
-            if (filter.isEmpty() || filter.equals(row.optString("country")))
+            if (!chain && (filter.isEmpty() || filter.equals(row.optString("country"))))
               deadline = Math.min(deadline, SystemClock.elapsedRealtime() + 350);
           }
         } catch (ExecutionException e) {
@@ -180,7 +195,7 @@ final class Net {
         return decode(data, p.getString("origin", PRIMARY));
       } catch (Failure | JSONException expired) {
       }
-    if (p.getBoolean("consent5", false)) return Direct.load(ctx, filter, false);
+    if (p.getBoolean("consent5", false)) return Direct.load(ctx, filter, chain);
     if (error != null) throw error;
     throw new Failure("Недоступны оба API · проверь сеть");
   }

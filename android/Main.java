@@ -65,7 +65,8 @@ public class Main extends Activity {
 
   void pollTrial() {
     long now = SystemClock.elapsedRealtime();
-    if (p.getBoolean("directFeed", false)
+    if (MultiHop.direction(p) != MultiHop.OFF
+        || p.getBoolean("directFeed", false)
         || !Access.paired(p)
         || sending
         || polling
@@ -382,15 +383,15 @@ public class Main extends Activity {
       return;
     }
     cancelScan();
-    final String[] current = {p.getString("country", "")};
+    final String[] current = {p.getString(MultiHop.pickKey(p), "")};
     AlertDialog dlg =
         new AlertDialog.Builder(this)
-            .setTitle("Страна выхода")
+            .setTitle(MultiHop.direction(p) == MultiHop.TO_RU ? "Страна входа" : "Страна выхода")
             .setMessage("Загрузка проверенных стран…")
             .setNeutralButton(
                 "Авто",
                 (d, i) -> {
-                  p.edit().remove("country").apply();
+                  p.edit().remove(MultiHop.pickKey(p)).apply();
                   home();
                 })
             .setNegativeButton("Закрыть", null)
@@ -435,7 +436,10 @@ public class Main extends Activity {
                 runOnUiThread(
                     () -> {
                       if (dlg.isShowing())
-                        dlg.setMessage("Страны недоступны. Повтори запрос или выбери авто.");
+                        dlg.setMessage(
+                            e instanceof Net.Failure
+                                ? e.getMessage()
+                                : "Страны недоступны. Повтори запрос или выбери авто.");
                     });
               }
             });
@@ -459,12 +463,21 @@ public class Main extends Activity {
         indices.add(i + 1);
       }
     new AlertDialog.Builder(this)
-        .setTitle(names.size() == 1 ? "Страна не найдена" : "Страна · замеры сервера")
+        .setTitle(
+            names.size() == 1
+                ? "Страна не найдена"
+                : MultiHop.direction(p) == MultiHop.TO_RU
+                    ? "Вход · замеры узла"
+                    : MultiHop.direction(p) == MultiHop.FROM_RU
+                        ? "Выход · замеры узла"
+                        : "Страна · замеры сервера")
         .setSingleChoiceItems(
             names.toArray(new String[0]),
             indices.indexOf(selected),
             (dialog, i) -> {
-              p.edit().putString("country", i == 0 ? "" : codes.get(indices.get(i) - 1)).apply();
+              p.edit()
+                  .putString(MultiHop.pickKey(p), i == 0 ? "" : codes.get(indices.get(i) - 1))
+                  .apply();
               dialog.dismiss();
               home();
               if (Tunnel.active) update();
@@ -759,11 +772,14 @@ public class Main extends Activity {
                           home();
                         })
                     .show());
-    String country = p.getString("country", "");
+    int direction = MultiHop.direction(p);
+    String country = p.getString(MultiHop.pickKey(p), "");
+    String place = country.isEmpty() ? "Авто" : Net.flag(country) + " " + country;
     chooseCountry =
         key(
-            "Страна   ·   "
-                + (country.isEmpty() ? "Авто" : Net.flag(country) + " " + country)
+            (direction == MultiHop.OFF
+                    ? "Страна   ·   " + place
+                    : direction == MultiHop.FROM_RU ? "RU → " + place : place + " → RU")
                 + "   ⌄",
             v -> countries());
     add(right, chooseCountry);
@@ -771,10 +787,10 @@ public class Main extends Activity {
 
     recheck =
         key(
-            "Найти новые серверы",
+            direction == MultiHop.OFF ? "Найти новые серверы" : "Найти другой каскад",
             v -> {
               if (sending || (Tunnel.busy && !Tunnel.active)) return;
-              boolean claim = !p.getBoolean("directFeed", false);
+              boolean claim = direction == MultiHop.OFF && !p.getBoolean("directFeed", false);
               if (Tunnel.active) {
                 Tunnel.requestAction(false, claim);
                 notice("Проверяем замену · текущее соединение сохранено");
@@ -1046,6 +1062,50 @@ public class Main extends Activity {
     LinearLayout right = subpage(3, "Настройки");
     add(right, key("Диагностика сети", v -> doctor()));
     add(right, key("Режим   ·   " + Net.modes[mode] + "    ⌄", v -> action.performClick()));
+    add(
+        right,
+        key(
+            "Multi-Hop   ·   " + MultiHop.LABELS[MultiHop.direction(p)],
+            v -> {
+              if (Tunnel.busy) {
+                notice("Отключи VPN перед сменой маршрута");
+                return;
+              }
+              new AlertDialog.Builder(this)
+                  .setTitle("Маршрут VPN")
+                  .setSingleChoiceItems(
+                      MultiHop.LABELS,
+                      MultiHop.direction(p),
+                      (dialog, i) -> {
+                        dialog.dismiss();
+                        if (Tunnel.busy) return;
+                        if (i == MultiHop.OFF) {
+                          p.edit().remove("cascade").apply();
+                          home();
+                          return;
+                        }
+                        new AlertDialog.Builder(this)
+                            .setTitle(MultiHop.LABELS[i])
+                            .setMessage(
+                                "Экспериментальный режим. Проверим два публичных узла VLESS. Страну"
+                                    + " за пределами России можно выбрать на главном экране. Если"
+                                    + " пары нет, подключение не начнётся. Для постоянной защиты"
+                                    + " при сбоях включи блокировку трафика без VPN в настройках"
+                                    + " Android.")
+                            .setNegativeButton("Отмена", null)
+                            .setPositiveButton(
+                                "Выбрать",
+                                (d, button) -> {
+                                  if (!Tunnel.busy) {
+                                    p.edit().putInt("cascade", i).apply();
+                                    home();
+                                  }
+                                })
+                            .show();
+                      })
+                  .setNegativeButton("Закрыть", null)
+                  .show();
+            }));
     toggle(right, "Бесплатная подписка напрямую", "directFeed", false, false);
     add(
         right,
@@ -1266,7 +1326,7 @@ public class Main extends Activity {
                                         + "%.2f Мбит/с    ·    %d мс    ·    %.0f%% стаб.\n"
                                         + "YouTube ✓   ·   %s   ·   %s\n"
                                         + "%s\nПодключить   →",
-                                    Net.country(x),
+                                    MultiHop.path(x),
                                     Net.name(x),
                                     x.optDouble("mbps"),
                                     x.optInt("latency"),
@@ -1344,8 +1404,8 @@ public class Main extends Activity {
           .setMessage(
               (claim
                       ? "Проверим действующую подписку. Если её нет, запросим один бесплатный"
-                            + " пробник без оплаты. Если предложений нет, подключим публичный"
-                            + " VPN.\n\n"
+                          + " пробник без оплаты. Если предложений нет, подключим публичный"
+                          + " VPN.\n\n"
                       : "")
                   + "Владельцы узлов могут видеть адреса сайтов. Не используй их для чувствительных"
                   + " данных. Проверка передаёт тестовый трафик Cloudflare, Google DNS и YouTube."
@@ -1397,6 +1457,8 @@ public class Main extends Activity {
     if (!sending && !Access.paired(p)) sub = Profile.summary(p);
     if (sub.isEmpty() && !Tunnel.busy) sub = "Новый поиск может активировать один пробник";
     if (!sending && p.getBoolean("directFeed", false)) sub = "Напрямую · FreeProxyList";
+    if (MultiHop.direction(p) != MultiHop.OFF)
+      sub = "Multi-Hop · два публичных узла · без пробников";
     recheck.setEnabled(!sending && (!Tunnel.busy || Tunnel.active));
     if (!sub.contentEquals(trialLine.getText())) trialLine.setText(sub);
     trialLine.setVisibility(sub.isEmpty() ? View.GONE : View.VISIBLE);
@@ -1451,8 +1513,10 @@ public class Main extends Activity {
           String.format(
               Locale.US,
               "%s %s   ·   %d мс   ·   %02d:%02d:%02d\n↓ %.2f    ↑ %s  Мбит/с",
-              Net.flag(Tunnel.activeCountry),
-              Tunnel.activeCountry,
+              MultiHop.direction(p) == MultiHop.OFF
+                  ? Net.flag(Tunnel.activeCountry)
+                  : Tunnel.details,
+              MultiHop.direction(p) == MultiHop.OFF ? Tunnel.activeCountry : "",
               Tunnel.latency,
               elapsed / 3600,
               (elapsed / 60) % 60,

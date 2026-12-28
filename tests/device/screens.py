@@ -12,7 +12,7 @@ def shell(*args):
 def screen(label, capture=None, tap=False):
     shell("uiautomator", "dump", "/sdcard/radar-ui.xml")
     root = ET.fromstring(shell("cat", "/sdcard/radar-ui.xml"))
-    node = next((x for x in root.iter("node") if x.get("text", "").startswith(label)), None)
+    node = next((x for x in root.iter("node") if x.get("text", "").casefold().startswith(label.casefold())), None)
     assert node is not None, label
     if capture:
         with open("build/radar-" + capture + ".png", "wb") as f:
@@ -33,6 +33,21 @@ screen("Последние подключения","stats")
 screen("Настройки",tap=True)
 screen("Диагностика сети","settings")
 assert "Привязать подписку" not in shell("cat","/sdcard/radar-ui.xml")
+for route, title in [("Россия → за рубеж","RU → Авто"), ("Из-за рубежа → Россия","Авто → RU")]:
+    screen("Multi-Hop",tap=True)
+    screen(route,tap=True)
+    screen("Выбрать",tap=True)
+    screen(title, "cascade" if title.startswith("RU") else "reverse")
+    screen("Найти другой каскад",tap=True)
+    screen("Публичный VPN")
+    shell("input","keyevent","KEYCODE_BACK")
+    time.sleep(1)
+    screen("Настройки",tap=True)
+screen("Multi-Hop",tap=True)
+screen("Один сервер",tap=True)
+screen("Найти новые серверы")
+print("cascade_menu_verified")
+screen("Настройки",tap=True)
 screen("Тема",tap=True)
 screen("Оформление","themes")
 shell("input","keyevent","KEYCODE_BACK")
