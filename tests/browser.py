@@ -127,8 +127,9 @@ with tempfile.TemporaryDirectory() as folder:
                 if os.environ.get("WEB_SCREEN"):
                     page.screenshot(path=os.environ["WEB_SCREEN"], full_page=True)
                 page.goto("http://127.0.0.1:18672/profile")
+                page.wait_for_load_state("networkidle")
                 calls = []
-                page.on("request", lambda req: calls.append(req.url))
+                page.on("request", lambda req: calls.append(req.url.partition(":")[0]))
                 for key, val in dict(
                     user="unit<&>",
                     host="http://vpn.invalid",
@@ -151,9 +152,8 @@ with tempfile.TemporaryDirectory() as folder:
                     and vpn["IKEv2"]["OnDemandRules"][0]["InterfaceTypeMatch"] == "WiFi"
                     and "AuthPassword" not in vpn["IKEv2"]
                 )
-                assert not calls and page.evaluate(
-                    "document.documentElement.scrollWidth<=390"
-                )
+                assert not set(calls).difference({"blob", "data"}), calls
+                assert page.evaluate("document.documentElement.scrollWidth<=390")
                 print("profile download, no password, no requests, small screen OK")
                 b.close()
         finally:

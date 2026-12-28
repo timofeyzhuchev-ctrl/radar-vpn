@@ -1,6 +1,7 @@
 """Public page smoke test using Linux WebKit. Not an iOS VPN installation."""
 
 import plistlib
+import time
 from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
 
@@ -14,10 +15,15 @@ with sync_playwright() as p:
         page.set_default_timeout(25000)
         response = page.goto(origin + "/iphone", timeout=70000)
         assert response.ok and response.headers.get("x-radar-shell") == "1"
-        page.wait_for_function("!document.querySelector('#lookup').disabled")
+        page.locator("#lookup:enabled").wait_for()
         assert "недоступен" not in page.locator("#state").inner_text()
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
-        page.wait_for_function("navigator.serviceWorker.controller !== null")
+        for _ in range(80):
+            if page.evaluate("!!navigator.serviceWorker.controller"):
+                break
+            time.sleep(0.25)
+        else:
+            raise AssertionError("No controlling service worker")
         cached = page.evaluate("""async () => {
             const names = await caches.keys();
             const cachesByName = await Promise.all(names.map(n => caches.open(n)));
