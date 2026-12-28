@@ -620,73 +620,63 @@ public class Main extends Activity {
     TextView heading = label("Найти новые серверы", tv ? 22 : 19, WHITE);
     heading.setTypeface(Typeface.DEFAULT_BOLD);
     heading.setPadding(d(18), d(24), d(18), d(16));
-    AlertDialog dialog =
-        new AlertDialog.Builder(this)
-            .setCustomTitle(heading)
-            .setAdapter(
-                new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, choices) {
-                  public View getView(int pos, View old, ViewGroup parent) {
-                    TextView row = (TextView) super.getView(pos, old, parent);
-                    row.setSingleLine(false);
-                    row.setTextSize(tv ? 18 : 16);
-                    row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-                    row.setPadding(d(22), d(12), d(22), d(12));
-                    row.setMinHeight(d(tv ? 58 : 52));
-                    row.setLayoutParams(new AbsListView.LayoutParams(-1, -2));
-                    row.setTextColor(
-                        new android.content.res.ColorStateList(
-                            new int[][] {
-                              new int[] {android.R.attr.state_selected},
-                              new int[] {android.R.attr.state_pressed},
-                              new int[0]
-                            },
-                            new int[] {
-                              light ? Color.WHITE : 0xff06151e,
-                              light ? Color.WHITE : 0xff06151e,
-                              pos == 1 ? ICE : WHITE
-                            }));
-                    StateListDrawable bg = new StateListDrawable();
-                    bg.addState(new int[] {android.R.attr.state_pressed}, card(ICE, ICE, 16));
-                    bg.addState(new int[] {android.R.attr.state_selected}, card(ICE, ICE, 16));
-                    bg.addState(
-                        new int[0], card(pos == 1 ? (light ? 0x17006d87 : 0x1738bdf8) : 0, 0, 16));
-                    row.setBackground(bg);
-                    return row;
-                  }
-                },
-                (d, i) -> {
-                  if (i == 0) {
-                    if (Tunnel.active) Tunnel.requestAction(false);
-                    else catalog();
-                  } else if (i == 1) {
-                    p.edit().putBoolean("directFeed", !direct).remove("enc.direct").apply();
-                    home();
-                    if (Tunnel.active) Tunnel.requestAction(false);
-                    else if (!direct) begin(null);
-                  } else if (!paired) pairing();
-                  else if (i == 3 || pending() || p.getBoolean("personal", false))
-                    account("status", "");
-                  else if (i == 2) account("saved", "");
-                  else confirmExtra();
-                })
-            .setNegativeButton("Назад", null)
-            .show();
-    dialog
-        .getWindow()
-        .setBackgroundDrawable(
-            new InsetDrawable(
-                card(light ? 0xfff6fbff : 0xff0e1725, light ? 0xffc0d6df : 0xff283d52, 26), d(12)));
-    dialog.getButton(DialogInterface.BUTTON_NEGATIVE).setTextColor(ICE);
-    ListView list = dialog.getListView();
-    list.setSelector(new ColorDrawable(Color.TRANSPARENT));
-    list.setDivider(null);
-    list.setPadding(d(12), 0, d(12), 0);
-    list.setVerticalScrollBarEnabled(false);
-    list.setOverScrollMode(View.OVER_SCROLL_NEVER);
-    if (tv) {
-      list.requestFocus();
-      list.setSelection(0);
+    Dialog dialog = new Dialog(this);
+    dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+    ScrollView scroller = new ScrollView(this);
+    scroller.setVerticalScrollBarEnabled(false);
+    scroller.setOverScrollMode(View.OVER_SCROLL_NEVER);
+    LinearLayout menu = group(false);
+    menu.setPadding(d(8), d(4), d(8), d(8));
+    scroller.addView(menu);
+    menu.addView(heading, -1, -2);
+    Button initial = null;
+    for (int pos = 0; pos < choices.length; pos++) {
+      final int i = pos;
+      Button row =
+          key(
+              choices[i],
+              v -> {
+                dialog.dismiss();
+                if (i == 0) {
+                  if (Tunnel.active) Tunnel.requestAction(false);
+                  else catalog();
+                } else if (i == 1) {
+                  p.edit().putBoolean("directFeed", !direct).remove("enc.direct").apply();
+                  home();
+                  if (Tunnel.active) Tunnel.requestAction(false);
+                  else if (!direct) begin(null);
+                } else if (!paired) pairing();
+                else if (i == 3 || pending() || p.getBoolean("personal", false))
+                  account("status", "");
+                else if (i == 2) account("saved", "");
+                else confirmExtra();
+              });
+      row.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+      row.setId(View.generateViewId());
+      row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+      row.setPadding(d(18), d(12), d(18), d(12));
+      row.setOnFocusChangeListener(
+          (v, f) -> {
+            row.setTextColor(f ? (light ? Color.WHITE : 0xff06151e) : i == 1 ? ICE : WHITE);
+            row.setBackground(
+                card(f ? ICE : i == 1 ? (light ? 0x17006d87 : 0x1738bdf8) : 0, f ? WHITE : 0, 16));
+          });
+      row.getOnFocusChangeListener().onFocusChange(row, false);
+      if (i == 0) initial = row;
+      add(menu, row);
     }
+    Button back = key("Назад", v -> dialog.dismiss());
+    add(menu, back);
+    dialog.setContentView(scroller);
+    Window win = dialog.getWindow();
+    win.setBackgroundDrawable(
+        card(light ? 0xfff6fbff : 0xff0e1725, light ? 0xffc0d6df : 0xff283d52, 26));
+    dialog.setCanceledOnTouchOutside(true);
+    dialog.show();
+    win.setLayout(
+        Math.min(d(tv ? 470 : 398), getResources().getDisplayMetrics().widthPixels - d(36)),
+        WindowManager.LayoutParams.WRAP_CONTENT);
+    if (tv && initial != null) initial.requestFocus();
   }
 
   void confirmExtra() {

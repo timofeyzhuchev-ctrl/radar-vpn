@@ -61,14 +61,16 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - uses: reactivecircus/android-emulator-runner@v2
         with:
+          disable-animations: false
           api-level: 30
           arch: x86_64
           target: default
           script: |
-            bash android/smoke.sh
+            bash android/smoke.sh || { adb exec-out screencap -p > build/radar-failure.png; adb logcat -b crash -d -t 30; exit 1; }
             bash tests/device/run.sh || echo "::warning::Live external VPN probe inconclusive. See output."
             python tests/device/direct.py || echo "::warning::Direct provider check inconclusive. See output."
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: radar-landscape
           path: build/radar-*.png
