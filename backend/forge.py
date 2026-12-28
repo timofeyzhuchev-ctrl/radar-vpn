@@ -3,7 +3,7 @@
 import time, json, re
 from email.utils import parsedate_to_datetime
 import httpx
-from . import secure
+from . import secure, ai_search
 
 HOSTS = ("gitlab.com", "codeberg.org")
 records = {}
@@ -59,10 +59,13 @@ async def search(c, kind, log):
         return
     # Reserve before network I/O, including operator-forced refreshes.
     slot = state.get("slot", 0)
-    state.update(next=now + 3600, attempt=now, slot=(slot + 1) % 4)
+    state.update(next=now + 3600, attempt=now, slot=(slot + 1) % 24)
     try:
         await secure.save("catalog:" + kind, state)
-        term = ("free vpn", "free vless", "free clash", "free xray")[slot]
+        term = ai_search.catalog_term(
+            kind, slot, ("free vpn", "free vless", "free clash", "free xray")[slot % 4]
+        )
+        state["term"] = term
         gitlab = kind == "gitlab.com"
         if gitlab:
             entries = json.loads(

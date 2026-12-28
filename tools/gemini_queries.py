@@ -10,17 +10,30 @@ ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-f
 PROMPT = (
     "Suggest up to 12 distinct short GitHub repository search queries for legal "
     "free public VPN directories published with permission to redistribute. "
+    "Include official free provider APIs, documented free trials with authorized automation, "
+    "and legal public feeds for different protocols. Avoid payment, resellers, secrets, "
+    "credentials and personal accounts. Do not output any domain names. "
     "Output a JSON array of plain strings. Each has 2-6 words including free or public. "
     "Choose words exclusively from: " + ", ".join(sorted(VOCAB))
 )
 
 
-def suggest(client, key):
+def suggest(client, key, *, successful=(), exhausted=()):
+    prompt = PROMPT
+    # These lists can only contain vocabulary validated for public repository search.
+    for name, values in [
+        ("Explore variants of", successful),
+        ("Avoid repeating", exhausted),
+    ]:
+        phrases = validated(list(values)[:5])
+        if phrases:
+            prompt += "\n" + name + " these queries: " + ", ".join(phrases) + "."
+
     response = client.post(
         ENDPOINT,
         headers={"x-goog-api-key": key},
         json={
-            "contents": [{"parts": [{"text": PROMPT}]}],
+            "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {
                 "responseMimeType": "application/json",
                 "maxOutputTokens": 1500,

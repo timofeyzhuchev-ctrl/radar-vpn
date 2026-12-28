@@ -247,6 +247,7 @@ async def persist():
             cursor=discover.cursor,
             custom_terms=discover.custom_terms,
             term_stats=ai_search.stats,
+            last_good=dict(sorted(last_good.items(), key=lambda pair: -pair[1])[:96]),
             gemini_auto=ai_search.enabled if gemini_allowed else None,
             public_cache=[
                 [owners[row["id"]], row]
@@ -278,7 +279,11 @@ async def check(key, direct):
         good = 0
     if good:
         retry_after.pop(key, None)
+        last_good[key] = clock()
+        if len(last_good) > 192:
+            last_good.pop(min(last_good, key=last_good.get))
     else:
+        last_good.pop(key, None)
         retry_after[key] = clock() + 1200
     name = owners.get(key)
     if name in discover.history:
@@ -315,6 +320,22 @@ async def check(key, direct):
 
 # Failed probes are never advertised. Keep them out of the next exploration batches.
 retry_after = {}
+last_good = {}
+
+
+def restore_hints(saved, now):
+    # Hints are IDs only. A fresh feed must still contain the node and a new probe must pass.
+    for key, at in saved.get("last_good", {}).items():
+        if re.fullmatch("[0-9a-f]{32}", key) and 0 <= now - at < 86400:
+            last_good[key] = at
+    for origin, report in saved.get("public_cache", []):
+        if (
+            origin in sources
+            and origin.startswith("https://")
+            and not report.get("trial")
+            and 0 <= now - report["checked"] < 86400
+        ):
+            last_good[report["id"]] = report["checked"]
 
 
 def next_batch(now, verified, budget, force=False):
@@ -327,13 +348,23 @@ def next_batch(now, verified, budget, force=False):
     ]
     available = {k for k in pool if k not in live_keys and now >= retry_after.get(k, 0)}
     # Dedicate at least half the slots to new candidates even when old winners fail.
-    winners = [
-        k
-        for k, in DB.execute(
-            "select id from stats where ok>0 order by ok*1.0/total desc,ok desc"
+    previous = sorted(
+        (k for k in available if 0 <= now - last_good.get(k, -86400) < 86400),
+        key=last_good.get,
+        reverse=True,
+    )
+    winners = list(
+        dict.fromkeys(
+            previous
+            + [
+                k
+                for k, in DB.execute(
+                    "select id from stats where ok>0 order by ok*1.0/total desc,ok desc"
+                )
+                if k in available
+            ]
         )
-        if k in available
-    ][: budget // 2]
+    )[: budget // 2]
     return due, winners + discover.weighted_sample(
         list(available.difference(winners)), owners, budget - len(winners)
     )
@@ -349,7 +380,15 @@ async def run():
             signals.clear()
             if clock() >= gather or actions.intersection({"discover", "search", "all"}):
                 stage = "sources"
-                if autofind or "search" in actions:
+                # After a cold boot first validate known public feeds, then discover new ones.
+                fast_boot = (
+                    not last
+                    and bool(last_good)
+                    and not live()
+                    and not pool
+                    and "search" not in actions
+                )
+                if not fast_boot and (autofind or "search" in actions):
                     await discover.search(
                         sources,
                         log,
@@ -391,7 +430,7 @@ async def run():
                     for (k,) in DB.execute("select id from cache").fetchall():
                         if k not in pool:
                             DB.execute("delete from cache where id=?", (k,))
-                gather = clock() + settings["discover"]
+                gather = clock() + (45 if fast_boot else settings["discover"])
                 verify = 0
             if clock() >= verify or actions or full:
                 stage = "testing"
@@ -411,7 +450,9 @@ async def run():
                         direct, _ = await trace(c)
                     verified = live()
                     budget = attempts if len(verified) < 8 else min(6, attempts)
-                    due, fresh = next_batch(clock(), verified, budget, bool(actions))
+                    due, fresh = next_batch(
+                        clock(), verified, budget, bool(actions - {"discover"})
+                    )
                     scanning = bool(full)
                     if scanning:
                         fresh = []
@@ -470,6 +511,7 @@ async def life(_):
     if saved:
         sources[:] = saved["sources"]
         settings.update(saved["settings"])
+        restore_hints(saved, clock())
         rules.update(saved["rules"])
         discover.cursor = saved.get("cursor", 0)
         ai_search.stats.update(saved.get("term_stats", {}))
@@ -991,7 +1033,7 @@ def query_suggestions():
     from tools.gemini_queries import suggest
 
     with httpx.Client(timeout=18, trust_env=False, follow_redirects=False) as client:
-        return suggest(client, gemini_key)
+        return suggest(client, gemini_key, **ai_search.guidance())
 
 
 @app.post("/admin/gemini", dependencies=[Depends(admin)])

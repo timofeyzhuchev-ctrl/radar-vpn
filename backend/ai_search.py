@@ -102,3 +102,34 @@ def select(cursor, custom, generated):
     if extra:
         cursor -= (cursor + 2) // 3
     return base[(cursor - 1) % len(base)]
+
+
+def guidance():
+    valid = {}
+    for term, results in list(stats.items()):
+        try:
+            clean = search_terms.validated([term])[0]
+        except (ValueError, IndexError):
+            continue
+        valid[clean] = results
+    ranked = sorted(
+        valid, key=lambda x: valid[x]["new"] / max(1, valid[x]["runs"]), reverse=True
+    )
+    return dict(
+        successful=[x for x in ranked if valid[x]["new"]][:5],
+        exhausted=[x for x in reversed(ranked) if not valid[x]["new"]][:5],
+    )
+
+
+def catalog_term(kind, slot, default):
+    """Reuse existing verified terms across catalogues. No new model calls."""
+    if not enabled or not state.get("terms") or slot % 2 == 0:
+        return default
+    try:
+        terms = search_terms.validated(state["terms"])
+    except ValueError:
+        return default
+    if not terms or not 0 <= time.time() - state.get("at", 0) < DAY:
+        return default
+    index = slot // 2 + (1 if kind == "codeberg.org" else 0)
+    return terms[index % len(terms)]
