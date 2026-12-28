@@ -40,12 +40,17 @@ jobs:
         env:
           STORE_B64: ${{ secrets.STORE_B64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+      - name: Verify APK signing certificate
+        env:
+          RADAR_CERT_SHA256: ${{ vars.RADAR_CERT_SHA256 }}
+        run: bash tools/verify-android.sh build/RadarVPN.apk
       - run: bash tests/device/run.sh build
       - uses: actions/upload-artifact@v4
         with:
           name: radar-apk
           path: |
             build/RadarVPN.apk
+            build/RadarVPN.apk.cert.sha256
             build/RadarCheck.apk
             build/radar-openvpn
             build/assets
@@ -77,10 +82,14 @@ jobs:
         with:
           name: radar-apk
       - env:
+          PIN: ${{ vars.RADAR_CERT_SHA256 }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           VERSION=7.1.${{ github.run_number }}
+          if [[ -n "$PIN" ]]; then
+            [[ "$PIN" =~ ^[0-9a-fA-F]{64}$ && "${PIN,,}" == "$(cat RadarVPN.apk.cert.sha256)" ]]
+          fi
           sha256sum RadarVPN.apk > RadarVPN.apk.sha256
           sha256sum RadarVPN.apk RadarCheck.apk radar-openvpn > SHA256SUMS
-          gh release create "v$VERSION" RadarVPN.apk RadarVPN.apk.sha256 radar-openvpn RadarCheck.apk SHA256SUMS assets/*.txt --target "${{ github.sha }}" --prerelease --latest=false --title "RADAR Android + TV $VERSION beta" --notes "Прямая публичная подписка без привязки, плавный радар, обновлённое меню. Тестовый сертификат. Переход с предыдущей версии может потребовать переустановки со сбросом данных. 4K не гарантируется."
+          gh release create "v$VERSION" RadarVPN.apk RadarVPN.apk.sha256 RadarVPN.apk.cert.sha256 radar-openvpn RadarCheck.apk SHA256SUMS assets/*.txt --target "${{ github.sha }}" --prerelease --latest=false --title "RADAR Android + TV $VERSION beta" --notes "Прямая публичная подписка без привязки, послойная анимация радара, обновлённое меню. Тестовый сертификат. Переход с предыдущей версии может потребовать переустановки со сбросом данных. 4K не гарантируется."

@@ -611,33 +611,82 @@ public class Main extends Activity {
                 ? "Статус подписки"
                 : "Получить ещё один пробник";
     String source = direct ? "Вернуться в каталог RADAR" : "Бесплатная подписка напрямую";
-    new AlertDialog.Builder(this)
-        .setTitle("Найти новые серверы")
-        .setItems(
-            direct
-                ? new String[] {first, source}
-                : paired && !pending() && !p.getBoolean("personal", false)
-                    ? new String[] {
-                      first, source, "Сохранённые подписки", "Статус подписки", second
-                    }
-                    : new String[] {first, source, second},
-            (d, i) -> {
-              if (i == 0) {
-                if (Tunnel.active) Tunnel.requestAction(false);
-                else catalog();
-              } else if (i == 1) {
-                p.edit().putBoolean("directFeed", !direct).remove("enc.direct").apply();
-                home();
-                if (Tunnel.active) Tunnel.requestAction(false);
-                else if (!direct) begin(null);
-              } else if (!paired) pairing();
-              else if (i == 3 || pending() || p.getBoolean("personal", false))
-                account("status", "");
-              else if (i == 2) account("saved", "");
-              else confirmExtra();
-            })
-        .setNegativeButton("Назад", null)
-        .show();
+    String[] choices =
+        direct
+            ? new String[] {first, source}
+            : paired && !pending() && !p.getBoolean("personal", false)
+                ? new String[] {first, source, "Сохранённые подписки", "Статус подписки", second}
+                : new String[] {first, source, second};
+    TextView heading = label("Найти новые серверы", tv ? 22 : 19, WHITE);
+    heading.setTypeface(Typeface.DEFAULT_BOLD);
+    heading.setPadding(d(18), d(24), d(18), d(16));
+    AlertDialog dialog =
+        new AlertDialog.Builder(this)
+            .setCustomTitle(heading)
+            .setAdapter(
+                new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, choices) {
+                  public View getView(int pos, View old, ViewGroup parent) {
+                    TextView row = (TextView) super.getView(pos, old, parent);
+                    row.setSingleLine(false);
+                    row.setTextSize(tv ? 18 : 16);
+                    row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                    row.setPadding(d(22), d(12), d(22), d(12));
+                    row.setMinHeight(d(tv ? 58 : 52));
+                    row.setLayoutParams(new AbsListView.LayoutParams(-1, -2));
+                    row.setTextColor(
+                        new android.content.res.ColorStateList(
+                            new int[][] {
+                              new int[] {android.R.attr.state_selected},
+                              new int[] {android.R.attr.state_pressed},
+                              new int[0]
+                            },
+                            new int[] {
+                              light ? Color.WHITE : 0xff06151e,
+                              light ? Color.WHITE : 0xff06151e,
+                              pos == 1 ? ICE : WHITE
+                            }));
+                    StateListDrawable bg = new StateListDrawable();
+                    bg.addState(new int[] {android.R.attr.state_pressed}, card(ICE, ICE, 16));
+                    bg.addState(new int[] {android.R.attr.state_selected}, card(ICE, ICE, 16));
+                    bg.addState(
+                        new int[0], card(pos == 1 ? (light ? 0x17006d87 : 0x1738bdf8) : 0, 0, 16));
+                    row.setBackground(bg);
+                    return row;
+                  }
+                },
+                (d, i) -> {
+                  if (i == 0) {
+                    if (Tunnel.active) Tunnel.requestAction(false);
+                    else catalog();
+                  } else if (i == 1) {
+                    p.edit().putBoolean("directFeed", !direct).remove("enc.direct").apply();
+                    home();
+                    if (Tunnel.active) Tunnel.requestAction(false);
+                    else if (!direct) begin(null);
+                  } else if (!paired) pairing();
+                  else if (i == 3 || pending() || p.getBoolean("personal", false))
+                    account("status", "");
+                  else if (i == 2) account("saved", "");
+                  else confirmExtra();
+                })
+            .setNegativeButton("Назад", null)
+            .show();
+    dialog
+        .getWindow()
+        .setBackgroundDrawable(
+            new InsetDrawable(
+                card(light ? 0xfff6fbff : 0xff0e1725, light ? 0xffc0d6df : 0xff283d52, 26), d(12)));
+    dialog.getButton(DialogInterface.BUTTON_NEGATIVE).setTextColor(ICE);
+    ListView list = dialog.getListView();
+    list.setSelector(new ColorDrawable(Color.TRANSPARENT));
+    list.setDivider(null);
+    list.setPadding(d(12), 0, d(12), 0);
+    list.setVerticalScrollBarEnabled(false);
+    list.setOverScrollMode(View.OVER_SCROLL_NEVER);
+    if (tv) {
+      list.requestFocus();
+      list.setSelection(0);
+    }
   }
 
   void confirmExtra() {
@@ -1543,19 +1592,89 @@ public class Main extends Activity {
     }
   }
 
-  class Radar extends View {
+  class Radar extends FrameLayout {
     final Typeface face = Typeface.create("sans-serif-medium", Typeface.NORMAL);
     final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     final Path waves = new Path();
     final RectF power = new RectF();
     Shader aura, core, sweep;
     int color;
-    long start = SystemClock.uptimeMillis();
+    private final View rings, beam, center;
+    private final android.view.animation.LinearInterpolator linear =
+        new android.view.animation.LinearInterpolator();
+
+    // Keep each texture still. Only the transform changes, not the button's text or gradients.
+    private View layer(int index) {
+      View v =
+          new View(Main.this) {
+            protected void onDraw(Canvas c) {
+              if (r <= 0 || aura == null) return;
+              c.translate(getWidth() * .5f, getHeight() * .5f);
+              paint.reset();
+              paint.setAntiAlias(true);
+              if (index == 0) drawRings(c);
+              else if (index == 1) drawBeam(c);
+              else drawCore(c);
+            }
+          };
+      v.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+      addView(v, -1, -1);
+      return v;
+    }
+
+    private void spin(View v, long period) {
+      if (!effects
+          || !isAttachedToWindow()
+          || !hasWindowFocus()
+          || !isShown()
+          || getWindowVisibility() != VISIBLE
+          || v.getVisibility() != VISIBLE
+          || (Build.VERSION.SDK_INT >= 26
+              && !android.animation.ValueAnimator.areAnimatorsEnabled())) return;
+      if (v.isHardwareAccelerated()) v.setLayerType(LAYER_TYPE_HARDWARE, null);
+      v.setRotation(v.getRotation() % 360f);
+      v.animate()
+          .rotationBy(360f)
+          .setDuration(period)
+          .setInterpolator(linear)
+          .withEndAction(() -> spin(v, period))
+          .start();
+    }
+
+    private void pauseMotion() {
+      for (View v : new View[] {rings, beam}) {
+        v.animate().cancel();
+        v.setLayerType(LAYER_TYPE_NONE, null);
+      }
+    }
+
+    private void motion() {
+      if (rings == null || beam == null) return;
+      pauseMotion();
+      spin(rings, 24000L);
+      if (scanning) spin(beam, 2400L);
+    }
+
+    protected void onDetachedFromWindow() {
+      pauseMotion();
+      super.onDetachedFromWindow();
+    }
+
+    protected void onWindowVisibilityChanged(int state) {
+      super.onWindowVisibilityChanged(state);
+      motion();
+    }
+
     boolean scanning;
     float r;
 
     Radar() {
       super(Main.this);
+      setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
+      rings = layer(0);
+      beam = layer(1);
+      beam.setVisibility(INVISIBLE);
+      center = layer(2);
       setFocusable(true);
       setClickable(true);
       if (Build.VERSION.SDK_INT >= 26) setDefaultFocusHighlightEnabled(false);
@@ -1578,7 +1697,7 @@ public class Main extends Activity {
         float scale = isPressed() ? .96f : 1;
         animate().scaleX(scale).scaleY(scale).setDuration(isPressed() ? 75 : 160).start();
       }
-      invalidate();
+      if (center != null) center.invalidate();
     }
 
     protected void onSizeChanged(int w, int h, int a, int b) {
@@ -1608,6 +1727,7 @@ public class Main extends Activity {
       int next = tint();
       if (r <= 0 || aura != null && next == color && scanning == search) return;
       color = next;
+      boolean changed = scanning != search;
       scanning = search;
       int accent = !Tunnel.busy && color == 0xff9fb7c9 ? ICE : color;
       int rgb = accent & 0xffffff;
@@ -1634,14 +1754,16 @@ public class Main extends Activity {
               Shader.TileMode.CLAMP);
       sweep =
           new SweepGradient(0, 0, new int[] {rgb, rgb, 0x60000000 | rgb}, new float[] {0, .72f, 1});
-      invalidate();
+      rings.invalidate();
+      center.invalidate();
+      beam.invalidate();
+      if (changed) {
+        beam.setVisibility(scanning ? VISIBLE : INVISIBLE);
+        motion();
+      }
     }
 
-    protected void onDraw(Canvas c) {
-      if (r <= 0 || aura == null) return;
-      c.translate(getWidth() * .5f, getHeight() * .5f);
-      long ms = effects ? SystemClock.uptimeMillis() - start : 0;
-      float t = (ms % 24000L) / 24000f;
+    private void drawRings(Canvas c) {
       paint.setAlpha(255);
       paint.setStyle(Paint.Style.FILL);
       paint.setShader(aura);
@@ -1652,7 +1774,7 @@ public class Main extends Activity {
       paint.setColor(0x394e95ba);
       for (int i = 0; i < 4; i++) c.drawCircle(0, 0, r * (.65f + i * .098f), paint);
       c.save();
-      c.rotate(t * 360);
+
       paint.setColor(Tunnel.active ? GREEN : ICE);
       paint.setAlpha(light ? 94 : 116);
       c.drawPath(waves, paint);
@@ -1661,19 +1783,20 @@ public class Main extends Activity {
       c.rotate(20);
       c.drawPath(waves, paint);
       c.restore();
-      if (scanning) {
-        c.save();
-        c.rotate((ms % 2400L) * .15f);
-        paint.setStyle(Paint.Style.FILL);
-        paint.setAlpha(255);
-        paint.setShader(sweep);
-        c.drawCircle(0, 0, r * .95f, paint);
-        paint.setShader(null);
-        paint.setColor(color);
-        paint.setStrokeWidth(r * .011f);
-        c.drawLine(0, 0, .95f * r, 0, paint);
-        c.restore();
-      }
+    }
+
+    private void drawBeam(Canvas c) {
+      paint.setStyle(Paint.Style.FILL);
+      paint.setAlpha(255);
+      paint.setShader(sweep);
+      c.drawCircle(0, 0, r * .95f, paint);
+      paint.setShader(null);
+      paint.setColor(color);
+      paint.setStrokeWidth(r * .011f);
+      c.drawLine(0, 0, .95f * r, 0, paint);
+    }
+
+    private void drawCore(Canvas c) {
       paint.setStyle(Paint.Style.FILL);
       paint.setAlpha(255);
       paint.setShader(core);
@@ -1697,12 +1820,11 @@ public class Main extends Activity {
         c.drawText("Найти и", 0, .127f * r, paint);
         c.drawText("подключить", 0, .28f * r, paint);
       }
-      if (effects && hasWindowFocus() && isShown()) postInvalidateOnAnimation();
     }
 
     public void onWindowFocusChanged(boolean focused) {
       super.onWindowFocusChanged(focused);
-      if (focused) invalidate();
+      motion();
     }
   }
 }

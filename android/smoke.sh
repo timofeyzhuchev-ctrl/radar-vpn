@@ -3,8 +3,8 @@ set -euo pipefail
 javac -d /tmp/score android/Ranking.java tests/RankingTest.java
 java -cp /tmp/score net.radarvpn.tv.RankingTest
 old=build/previous.apk
-curl --retry 3 -fsSL https://github.com/timofeyzhuchev-ctrl/radar-vpn/releases/download/v7.1.15/RadarVPN.apk -o "$old"
-echo "44b059a350ec08dd500579a5180fca466fb8fb0eada9b3cf39dbf29d7bcbd10c  $old" | sha256sum -c -
+curl --retry 3 -fsSL https://github.com/timofeyzhuchev-ctrl/radar-vpn/releases/download/v7.1.17/RadarVPN.apk?download=1 -o "$old"
+echo "ef24a69aa61950f1ebbbb02c56b8fa07943435f5f1cefdfd089ee713e7014a09  $old" | sha256sum -c -
 adb install "$old"
 if adb install -r build/RadarVPN.apk >build/upgrade.log 2>&1 && grep -q Success build/upgrade.log; then
   echo "upgrade_success"
@@ -22,6 +22,20 @@ adb shell pidof net.radarvpn.tv
 adb shell dumpsys gfxinfo net.radarvpn.tv reset >/dev/null
 sleep 5
 adb shell dumpsys gfxinfo net.radarvpn.tv | grep -E 'Total frames rendered|Janky frames|percentile' | head -10 || true
+adb shell dumpsys gfxinfo net.radarvpn.tv framestats | python -c '
+import sys,statistics
+values=[]
+for line in sys.stdin:
+    row=line.strip().split(",")
+    if row[0]=="Flags": headers=row
+    elif row[0]=="0" and "headers" in globals():
+        fields=dict(zip(headers,row))
+        if fields.get("IntendedVsync","").isdigit():
+            values.append(int(fields["IntendedVsync"]))
+delta=[(b-a)/1e6 for a,b in zip(values,values[1:]) if b>a]
+if len(delta)>10:
+    print("vsync intervals",len(delta),"median_ms",round(statistics.median(delta),2),"p95_ms",round(sorted(delta)[int(len(delta)*0.95)],2),"over_25ms",sum(d>25 for d in delta))
+else: print("insufficient vsync samples")'
 adb exec-out screencap -p >build/radar-portrait.png
 python tests/device/screens.py
 adb shell dumpsys meminfo net.radarvpn.tv | grep -E 'TOTAL PSS|TOTAL RSS|TOTAL ' || true
