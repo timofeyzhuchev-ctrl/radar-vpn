@@ -1,0 +1,35 @@
+name: Publish tested 7.1.17 beta
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-717.yml']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52299725075
+          name: radar-apk
+      - name: Verify exact bytes of the original tested build and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PIN: ${{ vars.RADAR_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          echo 'ef24a69aa61950f1ebbbb02c56b8fa07943435f5f1cefdfd089ee713e7014a09  RadarVPN.apk' > RadarVPN.apk.sha256
+          cp RadarVPN.apk.sha256 SHA256SUMS
+          echo '15dfc1a7675584d4514126b7c576a01aef53d61dc0026fa4d79a95bc95ebc209  RadarCheck.apk' >> SHA256SUMS
+          echo '71d97af8c3537e567269f7c9b3dc75e72b22f813186cbed0063407e517e5dc80  radar-openvpn' >> SHA256SUMS
+          sha256sum -c SHA256SUMS
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          cert=$("$signer" verify --print-certs RadarVPN.apk | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          [[ "$cert" == a9416b8eacc4172db9c33648ba47dd7dbe363522100210ee23009f42deb96d35 ]]
+          [[ -z "$PIN" || "${PIN,,}" == "$cert" ]]
+          echo "$cert" > RadarVPN.apk.cert.sha256
+          gh release create v7.1.17 RadarVPN.apk RadarVPN.apk.sha256 RadarVPN.apk.cert.sha256 radar-openvpn RadarCheck.apk SHA256SUMS assets/*.txt --target "$GITHUB_SHA" --prerelease --latest=false --title "RADAR Android + TV 7.1.17 beta" --notes "Сборка 018ab5d51c66a3710d69c5d993f788c15a78d6b4, запуск 52299725075. Добавлены прямая публичная подписка без привязки и новое меню. Подпись тестовая. Переход с 7.1.15 требует переустановки со сбросом локальных данных. 4K не подтверждено."
