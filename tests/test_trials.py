@@ -459,6 +459,12 @@ class Trials(unittest.IsolatedAsyncioTestCase):
                 other.click.assert_not_awaited()
 
     async def test_bot_simulation(self):
+        await self.bot_delivery(False)
+
+    async def test_extra_trial_from_http_to_single_bot_and_back(self):
+        await self.bot_delivery(True)
+
+    async def bot_delivery(self, extra):
         from types import SimpleNamespace
         from unittest.mock import AsyncMock
         from backend import telegram_source as tg, subscription as sub, app
@@ -492,8 +498,47 @@ class Trials(unittest.IsolatedAsyncioTestCase):
         ), patch.object(
             tg.asyncio, "sleep", AsyncMock()
         ):
-            await self.request()
+            if extra:
+                import httpx
+
+                body = await self.held_offer()
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app.app),
+                    base_url="https://localhost",
+                ) as c:
+                    headers = {"Authorization": "Bearer " + self.key}
+                    responses = await asyncio.gather(
+                        *(
+                            c.post("/v1/trial", json=body, headers=headers)
+                            for _ in range(10)
+                        )
+                    )
+                    self.assertEqual(sum(r.status_code == 200 for r in responses), 1)
+                    self.assertTrue(
+                        all(r.status_code in (200, 409, 429) for r in responses)
+                    )
+                await trials.load()
+            else:
+                await self.request()
             await sub.cycle(names, lambda doc: [], lambda label: None, AsyncMock())
+            await trials.load()
+            if extra:
+                self.assertEqual(set(trials.state["used"].values()), {11, 1234})
+                self.assertNotIn("previous", trials.state)
+                self.assertEqual(trials.state["source"], names[0])
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app.app),
+                    base_url="https://localhost",
+                ) as c:
+                    status = await c.post(
+                        "/v1/trial", json={"action": "status"}, headers=headers
+                    )
+                    self.assertEqual(len(status.json()["servers"]), 1)
+                    self.assertEqual(status.json()["servers"][0]["country"], "DE")
+                    self.assertNotIn(
+                        status.json()["servers"][0]["id"],
+                        (await c.get("/v1/servers")).text,
+                    )
             self.assertEqual((await self.request())["phase"], "held")
             self.assertEqual(trials.status()["total"], 2)
             testbot.send_message.assert_awaited_once()
