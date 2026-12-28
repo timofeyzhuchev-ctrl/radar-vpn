@@ -64,10 +64,13 @@ with tempfile.TemporaryDirectory() as folder:
                     page.set_viewport_size({"width": 1440, "height": 910})
                     page.screenshot(path=os.environ["SITE_SCREEN"])
                     page.set_viewport_size({"width": 390, "height": 844})
-                assert page.locator("#views button").count() == 9
+                assert page.locator("#views button").count() == 10
                 for button in page.locator("#views button").all():
                     button.click()
                     page.evaluate("document.querySelector('#shot').decode()")
+                page.locator("#views button").filter(has_text="Поиск на ТВ").click()
+                assert "подписка напрямую" in page.locator("#shotGuide").text_content()
+                assert page.evaluate("document.documentElement.scrollWidth<=390")
                 page.locator("#lang").click()
                 page.locator("html[lang=en]").wait_for()
                 assert page.locator("#title").text_content() == "Find.Verify.Connect."

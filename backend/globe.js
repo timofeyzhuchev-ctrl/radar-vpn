@@ -20,14 +20,24 @@ if(apple){
 }else{
  cta.textContent=/Android TV|GoogleTV|SMART-TV/.test(ua)?t('Скачать для ТВ','Download for TV'):t('Скачать для Android','Download for Android');
 }
-const shots={phone:'Android',find:t('Новые серверы','Find servers'),tv:'Android TV',countries:t('Страны','Countries'),settings:t('Настройки','Settings'),themes:t('Темы','Themes'),stats:t('История','History'),ios:'Web',windows:'Windows'};
+const shots={phone:'Android',find:t('Новые серверы','Find servers'),tv:'Android TV','menu-tv':t('Поиск на ТВ','TV search'),countries:t('Страны','Countries'),settings:t('Настройки','Settings'),themes:t('Темы','Themes'),stats:t('История','History'),ios:'Web',windows:'Windows'};
+const guide={
+ phone:t('Нажми на радар и подтверди запрос Android. Чтобы задать страну до подключения, открой «Страна».','Tap the radar and accept the Android prompt. Use Country to select an exit before connecting.'),
+ find:t('Для работы без Render выбери «Бесплатная подписка напрямую». RADAR запомнит выбор. Личный пробник не расходуется.','Choose Direct free subscription to work without Render. RADAR remembers your choice. This uses no private trial.'),
+ tv:t('Кнопкой OK запусти подключение. Стрелка вправо открывает доступ к выбору страны и режима.','Press OK to connect. Move right to reach the country and mode controls.'),
+ 'menu-tv':t('В меню «Найти новые серверы» выбери стрелками «Бесплатная подписка напрямую» и нажми OK. Telegram на ТВ не нужен.','Open Find new servers, select Direct free subscription with the remote and press OK. No Telegram app is needed.'),
+ countries:t('В режиме «Авто» учитываются все страны. При выборе конкретной страны RADAR не меняет её без твоего согласия.','Auto considers all countries. When you choose one, RADAR restricts the search to that country.'),
+};
 function option(parent,label,fn){
  const b=document.createElement('button');b.className='opt';b.textContent=label;
  b.onclick=()=>{for(const a of parent.children)a.setAttribute('aria-pressed',String(a===b));fn()};
  parent.append(b);return b;
 }
+const hint=document.createElement('p');
+hint.id='shotGuide';hint.setAttribute('aria-live','polite');hint.textContent=guide.phone;
+$('views').after(hint);
 for(const [key,name] of Object.entries(shots)){
- let b=option($('views'),name,()=>{$('shot').src='/screens/'+key+'.png';$('shot').alt=name});
+ let b=option($('views'),name,()=>{$('shot').src='/screens/'+key+'.png';$('shot').alt=name;hint.hidden=!guide[key];hint.textContent=guide[key]||''});
  b.setAttribute('aria-pressed',String(key==='phone'));
 }
 const canvas=$('earth'),ctx=canvas.getContext('2d'),D=Math.PI/180;

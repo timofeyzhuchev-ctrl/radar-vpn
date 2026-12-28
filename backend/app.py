@@ -648,7 +648,7 @@ def admin(req: Request):
 @app.get("/health")
 async def health():
     return dict(
-        version="7.1.17",
+        version="7.1.19",
         openvpn=bool(shutil.which(os.getenv("RADAR_OPENVPN", "./radar-openvpn"))),
         stage=stage,
         last=last,
@@ -756,7 +756,7 @@ async def screens(name: str):
     }:
         raise HTTPException(404)
     root = Path(__file__).resolve().parents[1] / "docs"
-    file = root / "7.1.17" / (name + ".png")
+    file = root / "7.1.19" / (name + ".png")
     if not file.is_file():
         file = root / "7.1.15" / (name + ".png")
     if not file.is_file():
@@ -794,7 +794,7 @@ async def index():
 
 REPO = "timofeyzhuchev-ctrl/radar-vpn"
 release_base = f"https://github.com/{REPO}/releases/download/"
-release_url = release_base + "v7.1.17/RadarVPN.apk"
+release_url = release_base + "v7.1.19/RadarVPN.apk"
 release_lock = asyncio.Lock()
 release_until = 0
 
