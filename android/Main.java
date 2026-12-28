@@ -65,8 +65,13 @@ public class Main extends Activity {
 
   void pollTrial() {
     long now = SystemClock.elapsedRealtime();
-    if (!Access.paired(p) || sending || polling || !pending() || now < nextPoll || now >= stopPoll)
-      return;
+    if (p.getBoolean("directFeed", false)
+        || !Access.paired(p)
+        || sending
+        || polling
+        || !pending()
+        || now < nextPoll
+        || now >= stopPoll) return;
     nextPoll = now + 8000;
     polling = true;
     new Thread(
@@ -138,6 +143,9 @@ public class Main extends Activity {
 
   Button key(String name, View.OnClickListener listener) {
     Button b = new Button(this);
+    b.setStateListAnimator(null);
+    b.setElevation(0);
+    if (Build.VERSION.SDK_INT >= 26) b.setDefaultFocusHighlightEnabled(false);
     b.setText(name);
     b.setTextSize(tv ? 18 : 15);
     b.setAllCaps(false);
@@ -167,6 +175,10 @@ public class Main extends Activity {
   LinearLayout page() {
     ScrollView scroll = new ScrollView(this);
     scroll.setFillViewport(true);
+    scroll.setVerticalScrollBarEnabled(false);
+    scroll.setHorizontalScrollBarEnabled(false);
+    scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+    scroll.setVerticalFadingEdgeEnabled(false);
     scroll.setBackground(
         new GradientDrawable(
             GradientDrawable.Orientation.TL_BR,
@@ -183,12 +195,14 @@ public class Main extends Activity {
                       background
                     }));
     LinearLayout body = group(false);
+    if (!tv || section != 0) body.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
     body.setPadding(d(tv ? 32 : 12), d(tv ? 8 : 16), d(tv ? 32 : 12), d(tv ? 8 : 16));
     scroll.addView(body);
     LinearLayout screen = group(false);
+    screen.setBackgroundColor(background);
     screen.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
     LinearLayout bar = group(true);
-    bar.setPadding(d(4), d(4), d(4), d(6));
+    bar.setPadding(d(8), d(5), d(8), d(6));
     bar.setBackgroundColor(light ? 0xffe4f5fc : 0xff09121e);
     String[] names = {"Главная", "Серверы", "Статистика", "Настройки"};
     for (int i = 0; i < 4; i++) {
@@ -197,26 +211,34 @@ public class Main extends Activity {
           key(
               names[i],
               v -> {
+                if (position == section) {
+                  scroll.smoothScrollTo(0, 0);
+                  return;
+                }
                 if (position == 0) home();
                 if (position == 1) catalog();
                 if (position == 2) history();
                 if (position == 3) settings();
               });
-      nav.setPadding(d(1), 0, d(1), 0);
-      nav.setTextSize(tv ? 17 : 12);
-      nav.setSelected(i == section);
+      nav.setPadding(0, d(5), 0, d(5));
+      nav.setTextSize(tv ? 16 : 11);
+      nav.setSingleLine();
+      nav.setMinWidth(0);
+      nav.setLetterSpacing(0);
+      nav.setIncludeFontPadding(false);
+      nav.setGravity(Gravity.CENTER);
+      nav.setSelected(position == section);
+      nav.setCompoundDrawablePadding(d(4));
       nav.setOnFocusChangeListener(
           (v, f) -> {
-            nav.setTextColor(
-                f ? (light ? Color.WHITE : 0xff06151e) : position == section ? ICE : MUTED);
+            int color = f ? (light ? Color.WHITE : 0xff06151e) : position == section ? ICE : MUTED;
+            nav.setTextColor(color);
+            nav.setCompoundDrawables(null, new Glyph(position, color), null, null);
             nav.setBackground(
-                card(
-                    f ? ICE : position == section ? 0x2438bdf8 : 0,
-                    position == section ? ICE : 0,
-                    16));
+                card(f ? ICE : position == section ? (light ? 0x14006d87 : 0x1638bdf8) : 0, 0, 17));
           });
       nav.getOnFocusChangeListener().onFocusChange(nav, false);
-      bar.addView(nav, new LinearLayout.LayoutParams(0, d(tv ? 50 : 48), 1));
+      bar.addView(nav, new LinearLayout.LayoutParams(0, d(tv ? 63 : 54), 1));
     }
     screen.addView(bar, -1, -2);
     if (Build.VERSION.SDK_INT >= 30)
@@ -230,8 +252,11 @@ public class Main extends Activity {
             return insets;
           });
     setContentView(screen);
-    if (effects) scroll.setAlpha(.2f);
-    scroll.animate().alpha(1).setDuration(190).start();
+    if (effects) {
+      body.setAlpha(.7f);
+      body.setTranslationY(d(4));
+      body.animate().translationY(0).alpha(1).setDuration(150).start();
+    }
     return body;
   }
 
@@ -264,7 +289,8 @@ public class Main extends Activity {
           .start();
     tv = getResources().getConfiguration().orientation == 2;
     getWindow().setStatusBarColor(0xff080b12);
-    getWindow().setNavigationBarColor(0xff080b12);
+    getWindow().setNavigationBarColor(light ? 0xffe4f5fc : 0xff09121e);
+    if (Build.VERSION.SDK_INT >= 29) getWindow().setNavigationBarContrastEnforced(false);
     home();
     if (saved == null && this instanceof Quick) {
       begin(null);
@@ -575,6 +601,7 @@ public class Main extends Activity {
   void update() {
     if (sending) return;
     boolean paired = Access.paired(p);
+    boolean direct = p.getBoolean("directFeed", false);
     String first =
         Tunnel.active ? "Сменить сервер без нового пробника" : "Проверить доступные серверы";
     String second =
@@ -583,20 +610,30 @@ public class Main extends Activity {
             : pending() || p.getBoolean("personal", false)
                 ? "Статус подписки"
                 : "Получить ещё один пробник";
+    String source = direct ? "Вернуться в каталог RADAR" : "Бесплатная подписка напрямую";
     new AlertDialog.Builder(this)
         .setTitle("Найти новые серверы")
         .setItems(
-            paired && !pending() && !p.getBoolean("personal", false)
-                ? new String[] {first, "Сохранённые подписки", "Статус подписки", second}
-                : new String[] {first, second},
+            direct
+                ? new String[] {first, source}
+                : paired && !pending() && !p.getBoolean("personal", false)
+                    ? new String[] {
+                      first, source, "Сохранённые подписки", "Статус подписки", second
+                    }
+                    : new String[] {first, source, second},
             (d, i) -> {
               if (i == 0) {
                 if (Tunnel.active) Tunnel.requestAction(false);
                 else catalog();
+              } else if (i == 1) {
+                p.edit().putBoolean("directFeed", !direct).remove("enc.direct").apply();
+                home();
+                if (Tunnel.active) Tunnel.requestAction(false);
+                else if (!direct) begin(null);
               } else if (!paired) pairing();
-              else if (i == 2 || pending() || p.getBoolean("personal", false))
+              else if (i == 3 || pending() || p.getBoolean("personal", false))
                 account("status", "");
-              else if (i == 1) account("saved", "");
+              else if (i == 2) account("saved", "");
               else confirmExtra();
             })
         .setNegativeButton("Назад", null)
@@ -620,10 +657,10 @@ public class Main extends Activity {
     servers = false;
     section = 0;
     LinearLayout page = page(), layout = group(tv), left = group(false), right = group(false);
-    TextView logo = label("◉    R A D A R     /     V P N", tv ? 21 : 17, WHITE);
+    TextView logo = label("R A D A R", tv ? 23 : 19, WHITE);
     logo.setTypeface(Typeface.DEFAULT_BOLD);
     page.addView(logo);
-    if (getResources().getDisplayMetrics().heightPixels > d(tv ? 460 : 820))
+    if (getResources().getDisplayMetrics().heightPixels > d(tv ? 540 : 850))
       page.addView(label("Найдёт. Проверит. Подключит.", tv ? 15 : 13, MUTED));
     if (tv) {
       layout.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
@@ -634,13 +671,19 @@ public class Main extends Activity {
     }
     page.addView(layout, -1, -2);
     radar = new Radar();
-    int side = Math.min(d(tv ? 306 : 232), getResources().getDisplayMetrics().widthPixels - d(38));
+    int side = Math.min(d(tv ? 306 : 304), getResources().getDisplayMetrics().widthPixels - d(38));
+    if (!tv)
+      side =
+          Math.min(
+              side, Math.max(d(188), getResources().getDisplayMetrics().heightPixels - d(430)));
     if (tv)
       side =
           Math.min(
               side, Math.max(d(170), getResources().getDisplayMetrics().heightPixels - d(218)));
+    left.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
     left.addView(radar, side, side);
     status = label("", tv ? 21 : 18, ICE);
+    status.setMinHeight(d(tv ? 48 : 42));
     add(left, status);
     stats = label("", tv ? 17 : 15, MUTED);
     stats.setMinHeight(d(62));
@@ -690,7 +733,7 @@ public class Main extends Activity {
     add(right, recheck);
     trialLine = label("", tv ? 16 : 14, ICE);
     right.addView(trialLine);
-    if (!tv || p.getBoolean("expert", false)) {
+    if (p.getBoolean("expert", false)) {
       if (!Tunnel.busy && mode != 3)
         add(
             right,
@@ -939,6 +982,7 @@ public class Main extends Activity {
   void settings() {
     LinearLayout right = subpage(3, "Настройки");
     add(right, key("Диагностика сети", v -> doctor()));
+    toggle(right, "Бесплатная подписка напрямую", "directFeed", false, false);
     add(
         right,
         key(
@@ -1269,7 +1313,8 @@ public class Main extends Activity {
     String sub = sending ? "Отправляем запрос…" : Access.summary(p);
     if (!sending && pending() && SystemClock.elapsedRealtime() >= stopPoll)
       sub = "Проверка затянулась · открой статус подписки";
-    if (!sending && !Access.paired(p)) sub = "Без регистрации · для пробника нужна привязка";
+    if (!sending && !Access.paired(p)) sub = "";
+    if (!sending && p.getBoolean("directFeed", false)) sub = "Напрямую · FreeProxyList";
     recheck.setEnabled(!sending && (!Tunnel.busy || Tunnel.active));
     if (!sub.contentEquals(trialLine.getText())) trialLine.setText(sub);
     trialLine.setVisibility(sub.isEmpty() ? View.GONE : View.VISIBLE);
@@ -1323,7 +1368,7 @@ public class Main extends Activity {
       graph.setVisibility(Device.series().isEmpty() ? View.GONE : View.VISIBLE);
       graph.invalidate();
     }
-    radar.invalidate();
+    radar.sync();
   }
 
   Runnable tick =
@@ -1427,13 +1472,93 @@ public class Main extends Activity {
     }
   }
 
+  class Glyph extends Drawable {
+    final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
+    final Path path = new Path();
+
+    Glyph(int index, int color) {
+      setBounds(0, 0, d(tv ? 23 : 20), d(tv ? 23 : 20));
+      ink.setColor(color);
+      ink.setStyle(Paint.Style.STROKE);
+      ink.setStrokeWidth(1.8f);
+      ink.setStrokeCap(Paint.Cap.ROUND);
+      ink.setStrokeJoin(Paint.Join.ROUND);
+      switch (index) {
+        case 0:
+          path.moveTo(3, 10);
+          path.lineTo(12, 3);
+          path.lineTo(21, 10);
+          path.lineTo(21, 20);
+          path.lineTo(15, 20);
+          path.lineTo(15, 14);
+          path.lineTo(9, 14);
+          path.lineTo(9, 20);
+          path.lineTo(3, 20);
+          path.close();
+          break;
+        case 1:
+          path.addCircle(12, 12, 9, Path.Direction.CW);
+          path.addOval(8, 3, 16, 21, Path.Direction.CW);
+          path.moveTo(3, 12);
+          path.lineTo(21, 12);
+          break;
+        case 2:
+          for (int i = 0; i < 4; i++) {
+            path.moveTo(4 + 5 * i, 20);
+            path.lineTo(4 + 5 * i, new int[] {15, 8, 12, 4}[i]);
+          }
+          break;
+        case 3:
+          for (int i = 0; i < 3; i++) {
+            float y = 5 + 7 * i, x = i == 1 ? 8 : 16;
+            path.moveTo(3, y);
+            path.lineTo(x - 2.4f, y);
+            path.addCircle(x, y, 2.4f, Path.Direction.CW);
+            path.moveTo(x + 2.4f, y);
+            path.lineTo(21, y);
+          }
+          break;
+      }
+    }
+
+    public void draw(Canvas c) {
+      c.save();
+      c.translate(getBounds().left, getBounds().top);
+      float k = getBounds().width() / 24f;
+      c.scale(k, k);
+      c.drawPath(path, ink);
+      c.restore();
+    }
+
+    public void setAlpha(int a) {
+      ink.setAlpha(a);
+    }
+
+    public void setColorFilter(ColorFilter filter) {
+      ink.setColorFilter(filter);
+    }
+
+    public int getOpacity() {
+      return PixelFormat.TRANSLUCENT;
+    }
+  }
+
   class Radar extends View {
-    Paint paint = new Paint(3);
+    final Typeface face = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+    final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    final Path waves = new Path();
+    final RectF power = new RectF();
+    Shader aura, core, sweep;
+    int color;
+    long start = SystemClock.uptimeMillis();
+    boolean scanning;
+    float r;
 
     Radar() {
       super(Main.this);
       setFocusable(true);
       setClickable(true);
+      if (Build.VERSION.SDK_INT >= 26) setDefaultFocusHighlightEnabled(false);
       setOnTouchListener(
           (v, e) -> {
             if (e.getActionMasked() == MotionEvent.ACTION_DOWN && isFocusableInTouchMode())
@@ -1447,107 +1572,137 @@ public class Main extends Activity {
           });
     }
 
-    protected void onDraw(Canvas c) {
-      float r = getWidth() / 2f;
-      c.translate(r, r);
-      float t = effects ? SystemClock.elapsedRealtime() / 1000f : 0;
-      int tint = tint();
-      paint.setStyle(Paint.Style.FILL);
-      paint.setShader(
+    protected void drawableStateChanged() {
+      super.drawableStateChanged();
+      if (effects && isAttachedToWindow()) {
+        float scale = isPressed() ? .96f : 1;
+        animate().scaleX(scale).scaleY(scale).setDuration(isPressed() ? 75 : 160).start();
+      }
+      invalidate();
+    }
+
+    protected void onSizeChanged(int w, int h, int a, int b) {
+      r = Math.min(w, h) * .5f;
+      if (r <= 0) return;
+      waves.reset();
+      for (int j = 0; j < 4; j++)
+        for (int i = 0; i <= 180; i++) {
+          double angle = i * Math.PI / 90;
+          double radius =
+              r
+                  * (.75
+                      + j * .046
+                      + .039 * Math.sin(4 * angle + j * .7)
+                      + .014 * Math.cos(7 * angle));
+          float x = (float) (radius * Math.cos(angle)), y = (float) (radius * Math.sin(angle));
+          if (i == 0) waves.moveTo(x, y);
+          else waves.lineTo(x, y);
+        }
+      power.set(-.11f * r, -.26f * r, .11f * r, -.04f * r);
+      aura = null;
+      sync();
+    }
+
+    void sync() {
+      boolean search = Tunnel.busy && !Tunnel.active;
+      int next = tint();
+      if (r <= 0 || aura != null && next == color && scanning == search) return;
+      color = next;
+      scanning = search;
+      int accent = !Tunnel.busy && color == 0xff9fb7c9 ? ICE : color;
+      int rgb = accent & 0xffffff;
+      aura =
           new RadialGradient(
               0,
               0,
               r,
-              Tunnel.active
-                  ? new int[] {0xff138968, 0x9532f5a0, 0x00080b12}
-                  : new int[] {0xff162849, 0x66244f85, 0x00080b12},
+              new int[] {0x55000000 | rgb, 0x41000000 | rgb, rgb},
+              new float[] {0, .58f, 1},
+              Shader.TileMode.CLAMP);
+      core =
+          new LinearGradient(
+              -r * .49f,
+              -r * .55f,
+              r * .49f,
+              r * .55f,
+              new int[] {
+                !Tunnel.busy && color == 0xff9fb7c9 ? (light ? 0xff006d87 : 0xffa1f2ff) : accent,
+                accent,
+                Tunnel.active ? 0xff10c79c : VIOLET
+              },
               null,
-              Shader.TileMode.CLAMP));
+              Shader.TileMode.CLAMP);
+      sweep =
+          new SweepGradient(0, 0, new int[] {rgb, rgb, 0x60000000 | rgb}, new float[] {0, .72f, 1});
+      invalidate();
+    }
+
+    protected void onDraw(Canvas c) {
+      if (r <= 0 || aura == null) return;
+      c.translate(getWidth() * .5f, getHeight() * .5f);
+      long ms = effects ? SystemClock.uptimeMillis() - start : 0;
+      float t = (ms % 24000L) / 24000f;
+      paint.setAlpha(255);
+      paint.setStyle(Paint.Style.FILL);
+      paint.setShader(aura);
       c.drawCircle(0, 0, r, paint);
       paint.setShader(null);
       paint.setStyle(Paint.Style.STROKE);
-      paint.setStrokeWidth(d(1));
-      paint.setColor(0x334995ce);
-      for (int i = 1; i < 5; i++) c.drawCircle(0, 0, r * (.48f + i * .115f), paint);
-      if (Tunnel.busy && !Tunnel.active) {
-        String stage = Tunnel.state;
-        int progress =
-            stage.startsWith("Подключение")
-                ? 6
-                : stage.contains("скорост")
-                    ? 5
-                    : stage.contains("YouTube")
-                        ? 4
-                        : stage.contains("DNS")
-                            ? 3
-                            : stage.contains("IP") ? 2 : stage.contains("Проверка") ? 1 : 0;
-        paint.setColor(ICE);
-        paint.setStrokeWidth(d(3));
-        for (int i = 0; i < progress; i++)
-          c.drawArc(
-              new RectF(-.965f * r, -.965f * r, .965f * r, .965f * r),
-              -90 + i * 60,
-              55,
-              false,
-              paint);
+      paint.setStrokeWidth(Math.max(1, r * .004f));
+      paint.setColor(0x394e95ba);
+      for (int i = 0; i < 4; i++) c.drawCircle(0, 0, r * (.65f + i * .098f), paint);
+      c.save();
+      c.rotate(t * 360);
+      paint.setColor(Tunnel.active ? GREEN : ICE);
+      paint.setAlpha(light ? 94 : 116);
+      c.drawPath(waves, paint);
+      paint.setColor(VIOLET);
+      paint.setAlpha(67);
+      c.rotate(20);
+      c.drawPath(waves, paint);
+      c.restore();
+      if (scanning) {
         c.save();
-        c.rotate(t * 125);
+        c.rotate((ms % 2400L) * .15f);
         paint.setStyle(Paint.Style.FILL);
-        paint.setShader(new SweepGradient(0, 0, 0x0038bdf8, 0x6638bdf8));
-        c.drawCircle(0, 0, r * .94f, paint);
+        paint.setAlpha(255);
+        paint.setShader(sweep);
+        c.drawCircle(0, 0, r * .95f, paint);
         paint.setShader(null);
-        paint.setStrokeWidth(d(2));
-        paint.setColor(ICE);
-        c.drawLine(0, 0, .94f * r, 0, paint);
+        paint.setColor(color);
+        paint.setStrokeWidth(r * .011f);
+        c.drawLine(0, 0, .95f * r, 0, paint);
         c.restore();
       }
       paint.setStyle(Paint.Style.FILL);
-      for (int i = 0; i < 132; i++) {
-        double a = i * Math.PI / 66;
-        for (int j = 0; j < 6; j++) {
-          double w =
-              .75
-                  + j * .028
-                  + .046 * Math.sin(4 * a + t * 1.35 + j * .4)
-                  + .025 * Math.cos(7 * a - t);
-          paint.setColor(j < 3 ? VIOLET : tint);
-          paint.setAlpha(70 + j * 27);
-          c.drawCircle(
-              (float) (r * w * Math.cos(a)), (float) (r * w * Math.sin(a)), r * .006f, paint);
-        }
-      }
-      paint.setShader(
-          new LinearGradient(
-              -r / 2,
-              -r / 2,
-              r / 2,
-              r / 2,
-              tint,
-              light
-                  ? 0xff064c76
-                  : Tunnel.active
-                      ? 0xff16ae9d
-                      : Tunnel.busy ? VIOLET : tint == 0xff9fb7c9 ? 0xff77a7ba : tint,
-              Shader.TileMode.CLAMP));
-      c.drawCircle(0, 0, r * .595f, paint);
+      paint.setAlpha(255);
+      paint.setShader(core);
+      c.drawCircle(0, 0, r * .59f, paint);
       paint.setShader(null);
-      if (isFocused()) {
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(d(3));
-        paint.setColor(WHITE);
-        c.drawCircle(0, 0, r * .64f, paint);
-      }
+      paint.setStyle(Paint.Style.STROKE);
+      paint.setStrokeWidth(r * (isFocused() && tv ? .023f : .007f));
+      paint.setColor(isFocused() && tv ? WHITE : 0x95d6f9ff);
+      c.drawCircle(0, 0, r * (isFocused() && tv ? .646f : .589f), paint);
+      paint.setColor(light ? Color.WHITE : 0xff051724);
+      paint.setStrokeWidth(r * .022f);
+      paint.setStrokeCap(Paint.Cap.ROUND);
+      c.drawArc(power, -55, 290, false, paint);
+      c.drawLine(0, -.28f * r, 0, -.17f * r, paint);
       paint.setStyle(Paint.Style.FILL);
-      paint.setColor(light ? Color.WHITE : 0xff071126);
       paint.setTextAlign(Paint.Align.CENTER);
-      paint.setTextSize(.14f * r);
-      paint.setTypeface(Typeface.DEFAULT_BOLD);
-      if (Tunnel.busy) c.drawText(Tunnel.active ? "Отключить" : "Отменить", 0, .05f * r, paint);
+      paint.setTextSize(.129f * r);
+      paint.setTypeface(face);
+      if (Tunnel.busy) c.drawText(Tunnel.active ? "Отключить" : "Отменить", 0, .15f * r, paint);
       else {
-        c.drawText("Найти и", 0, -.035f * r, paint);
-        c.drawText("подключить", 0, .14f * r, paint);
+        c.drawText("Найти и", 0, .127f * r, paint);
+        c.drawText("подключить", 0, .28f * r, paint);
       }
-      if (effects && Tunnel.busy && !Tunnel.active) postInvalidateDelayed(48);
+      if (effects && hasWindowFocus() && isShown()) postInvalidateOnAnimation();
+    }
+
+    public void onWindowFocusChanged(boolean focused) {
+      super.onWindowFocusChanged(focused);
+      if (focused) invalidate();
     }
   }
 }

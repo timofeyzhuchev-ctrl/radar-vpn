@@ -1,45 +1,4 @@
-import subprocess, re, time
-from xml.etree import ElementTree as ET
-
-
-def shell(*args):
-    return subprocess.check_output(
-        ["adb", "shell", *args], text=True, timeout=18
-    ).strip()
-
-
-def probe(before):
-    shell(
-        "am",
-        "start",
-        "-W",
-        "-n",
-        "net.radarvpn.probe/.Probe",
-        "--ez",
-        "before",
-        str(before).lower(),
-    )
-    for _ in range(45):
-        time.sleep(1)
-        s = shell("logcat", "-d", "-s", "RadarProbe:I")
-        if "failed_" in s:
-            raise RuntimeError(re.findall(r"failed_\w+", s)[-1])
-        ok = "baseline_ok" if before else "tun_dns_ip_youtube_ok"
-        if ok in s:
-            print(next(line.split("RadarProbe")[-1] for line in s.splitlines() if ok in line), flush=True)
-            return
-    raise RuntimeError("probe timeout")
-
-
-def ui():
-    shell("uiautomator", "dump", "/sdcard/live.xml")
-    return ET.fromstring(shell("cat", "/sdcard/live.xml"))
-
-
-def click(node):
-    x, y, r, b = map(int, re.findall(r"\d+", node.get("bounds")))
-    shell("input", "tap", str((x + r) // 2), str((y + b) // 2))
-
+from network_check import probe, ui, shell, click, time, re
 
 probe(True)
 shell("am", "start", "-W", "-n", "net.radarvpn.tv/.Main")
@@ -61,7 +20,9 @@ for _ in range(60):
     if "active" in events:
         print(events, flush=True)
         if "connect_ms" in events:
-            print("verified_timing", re.findall(r"connect_ms=\d+",events)[-1],flush=True)
+            print(
+                "verified_timing", re.findall(r"connect_ms=\d+", events)[-1], flush=True
+            )
         probe(False)
         break
     if "stopped:" in events:
@@ -105,10 +66,12 @@ for _ in range(36):
     time.sleep(3)
     events = shell("logcat", "-d", "-s", "RadarTest:I").split("waiting_network")[-1]
     if "active" in events:
-        print("recovery_timings", re.findall(r"connect_ms=\d+",events),flush=True)
+        print("recovery_timings", re.findall(r"connect_ms=\d+", events), flush=True)
         shell("logcat", "-c")
         if "connect_ms" in events:
-            print("verified_timing", re.findall(r"connect_ms=\d+",events)[-1],flush=True)
+            print(
+                "verified_timing", re.findall(r"connect_ms=\d+", events)[-1], flush=True
+            )
         probe(False)
         print("reconnect_verified", flush=True)
         break

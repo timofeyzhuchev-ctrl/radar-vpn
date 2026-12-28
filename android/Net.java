@@ -88,6 +88,7 @@ final class Net {
   static List<JSONObject> fetch(Context ctx, boolean request, boolean all) throws Exception {
     SharedPreferences p = ctx.getSharedPreferences("radar", 0);
     String filter = all ? "" : p.getString("country", "");
+    if (p.getBoolean("directFeed", false)) return Direct.load(ctx, filter, all);
     List<JSONObject> entries = new ArrayList<>();
     try {
       entries.addAll(Access.privateList(p, request));
@@ -169,7 +170,12 @@ final class Net {
       data = Vault.open(p, "cache");
     } catch (Exception ignored) {
     }
-    if (data != null) return decode(data, p.getString("origin", PRIMARY));
+    if (data != null)
+      try {
+        return decode(data, p.getString("origin", PRIMARY));
+      } catch (Failure | JSONException expired) {
+      }
+    if (p.getBoolean("consent5", false)) return Direct.load(ctx, filter, false);
     throw new Failure("Недоступны оба API · проверь сеть");
   }
 

@@ -309,6 +309,51 @@ class Trials(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("saved", trials.state["saved"][0])
         self.assertEqual(len(trials.state["used"]), 2)
 
+    async def test_reuse_on_expired_no_telegram(self):
+        from backend import subscription as sub
+        from unittest.mock import AsyncMock
+
+        await self.two_offers()
+        await trials.finish(2, remaining=0)
+        response = await self.request("connect", 2)
+        self.assertEqual(response["phase"], "checking")
+        self.assertEqual(response["source"], "bot:current")
+        self.assertFalse(response["servers"])
+        with patch.object(sub, "messages", AsyncMock()) as send, patch.dict(
+            sub.rules, {"bot:current": {"auto": True}}
+        ), patch.object(sub, "identity", lambda n: n["id"]), patch.object(
+            sub, "trace", AsyncMock(return_value=("baseline", "DE"))
+        ), patch.object(
+            sub,
+            "probe",
+            AsyncMock(return_value=dict(checked=time.time(), country="DE")),
+        ) as check:
+            await sub.cycle(
+                ["bot:current"], lambda doc: [], lambda msg: None, AsyncMock()
+            )
+            send.assert_not_awaited()
+            check.assert_awaited_once()
+        await trials.load()
+        self.assertEqual((await self.request("status"))["servers"][0]["id"], "original")
+        self.assertEqual(len(trials.state["used"]), 2)
+        self.assertFalse(trials.state["saved"])
+
+    async def test_capacity_blocks_before_activation(self):
+        from fastapi import HTTPException
+
+        body = await self.held_offer()
+        stored = [
+            dict(trials.snapshot(trials.state), source="bot:saved" + str(i))
+            for i in range(3)
+        ]
+        await trials.commit(dict(trials.state, saved=stored))
+        with self.assertRaises(HTTPException):
+            await trials.device(self.key, body, True)
+        await trials.load()
+        self.assertEqual(trials.state["phase"], "held")
+        self.assertEqual(len(trials.state["saved"]), 3)
+        self.assertFalse(await trials.reserve("bot:fifth", 15))
+
     async def test_switch_rollback_and_cleanup(self):
         body = await self.two_offers()
         await trials.device(self.key, body, False)

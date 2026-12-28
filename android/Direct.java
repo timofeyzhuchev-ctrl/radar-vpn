@@ -1,0 +1,222 @@
+package net.radarvpn.tv;
+
+import android.content.*;
+import android.net.Uri;
+import java.io.*;
+import java.net.*;
+import java.security.MessageDigest;
+import java.util.*;
+import javax.net.ssl.HttpsURLConnection;
+import org.json.*;
+
+/** Device-only public subscription. Unchecked rows never leave this class or enter the UI. */
+final class Direct {
+  static final String ROOT =
+      "https://raw.githubusercontent.com/nikita29a/FreeProxyList/main/mirror/";
+
+  static String param(Uri u, String key, String fallback) throws IOException {
+    String s = u.getQueryParameter(key);
+    if (s == null || s.isEmpty()) return fallback;
+    if (s.length() > 256 || s.matches("(?s).*\\p{Cntrl}.*")) throw new IOException();
+    return s;
+  }
+
+  static JSONObject parse(String line) throws Exception {
+    if (line.length() > 4096 || !line.startsWith("vless://")) throw new IOException();
+    Uri u = Uri.parse(line);
+    String host = u.getHost(), id = u.getUserInfo();
+    if (host == null
+        || !host.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")
+        || id == null
+        || !UUID.fromString(id).toString().equalsIgnoreCase(id)
+        || u.getPort() < 1
+        || u.getPort() > 65535) throw new IOException();
+    InetAddress addr = InetAddress.getByName(host);
+    int a = addr.getAddress()[0] & 255, b = addr.getAddress()[1] & 255;
+    if (!addr.getHostAddress().equals(host)
+        || a == 0
+        || a >= 224
+        || a == 100 && b >= 64 && b <= 127
+        || a == 198 && (b == 18 || b == 19 || b == 51)
+        || a == 192 && (b == 0 || b == 88)
+        || a == 203 && b == 0
+        || addr.isSiteLocalAddress()
+        || addr.isLinkLocalAddress()
+        || addr.isLoopbackAddress()) throw new IOException();
+    String security = param(u, "security", ""),
+        type = param(u, "type", "tcp"),
+        sni = param(u, "sni", "");
+    if (!sni.matches("[a-zA-Z0-9.-]{1,253}")
+        || !type.matches("tcp|raw|ws|grpc")
+        || !security.matches("reality|tls")
+        || !param(u, "encryption", "none").equals("none")
+        || !param(u, "allowInsecure", "0").matches("0|false")
+        || !param(u, "insecure", "0").matches("0|false")) throw new IOException();
+    JSONObject n =
+        new JSONObject()
+            .put("proto", "vless")
+            .put("auth", id)
+            .put("host", host)
+            .put("port", u.getPort())
+            .put("security", security)
+            .put("network", type)
+            .put("sni", sni);
+    if (security.equals("reality")) {
+      String pk = param(u, "pbk", ""), sid = param(u, "sid", "");
+      if (!pk.matches("[A-Za-z0-9_-]{43}") || !sid.matches("([a-fA-F0-9]{2}){0,8}"))
+        throw new IOException();
+      n.put("pbk", pk).put("sid", sid);
+    }
+    if ("xtls-rprx-vision".equals(param(u, "flow", ""))) n.put("flow", "xtls-rprx-vision");
+    if (type.equals("ws")) {
+      String domain = param(u, "host", sni), path = param(u, "path", "/");
+      if (!domain.matches("[a-zA-Z0-9.-]{1,253}") || !path.startsWith("/")) throw new IOException();
+      n.put("wsHost", domain).put("path", path);
+    }
+    if (type.equals("grpc")) n.put("service", param(u, "serviceName", ""));
+    byte[] hash = MessageDigest.getInstance("SHA-256").digest(n.toString().getBytes("UTF-8"));
+    return new JSONObject()
+        .put("node", n)
+        .put("id", UUID.nameUUIDFromBytes(hash).toString())
+        .put("localPending", true);
+  }
+
+  // Require an answer from 1.1.1.1 via Xray's authenticated local SOCKS UDP relay.
+  static void dns(int port, String password) throws Exception {
+    InetAddress loop = InetAddress.getByName("127.0.0.1");
+    try (Socket control = new Socket()) {
+      control.connect(new InetSocketAddress(loop, port), 1500);
+      control.setSoTimeout(2000);
+      DataInputStream in = new DataInputStream(control.getInputStream());
+      DataOutputStream out = new DataOutputStream(control.getOutputStream());
+      out.write(new byte[] {5, 1, 2});
+      if (in.readUnsignedShort() != 1282) throw new IOException();
+      out.writeByte(1);
+      out.writeByte(5);
+      out.writeBytes("radar");
+      out.writeByte(password.length());
+      out.writeBytes(password);
+      if (in.readUnsignedShort() != 256) throw new IOException();
+      out.write(new byte[] {5, 3, 0, 1, 0, 0, 0, 0, 0, 0});
+      if (in.readInt() != 0x05000001) throw new IOException();
+      int bound = in.readInt(), relay = in.readUnsignedShort();
+      if ((bound != 0 && bound != 0x7f000001) || relay < 1024) throw new IOException();
+      try (DatagramSocket s = new DatagramSocket(0, loop)) {
+        s.connect(loop, relay);
+        s.setSoTimeout(1600);
+        byte[] query = {
+          0, 0, 0, 1, 1, 1, 1, 1, 0, 53, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 3, 119, 119, 119, 7,
+          121, 111, 117, 116, 117, 98, 101, 3, 99, 111, 109, 0, 0, 1, 0, 1
+        };
+        byte[] id = new byte[2];
+        new java.security.SecureRandom().nextBytes(id);
+        query[10] = id[0];
+        query[11] = id[1];
+        s.send(new DatagramPacket(query, query.length));
+        byte[] answer = new byte[2048];
+        DatagramPacket packet = new DatagramPacket(answer, answer.length);
+        s.receive(packet);
+        if (packet.getLength() < query.length
+            || (answer[12] & 128) == 0
+            || (answer[13] & 15) != 0
+            || (answer[16] == 0 && answer[17] == 0)) throw new IOException();
+        for (int i = 0; i < 12; i++) if (query[i] != answer[i]) throw new IOException();
+      }
+    }
+  }
+
+  static List<JSONObject> read(int index) throws Exception {
+    HttpsURLConnection conn = (HttpsURLConnection) new URL(ROOT + index + ".txt").openConnection();
+    conn.setInstanceFollowRedirects(false);
+    conn.setUseCaches(false);
+    conn.setConnectTimeout(5000);
+    conn.setReadTimeout(7000);
+    LinkedHashMap<String, JSONObject> pool = new LinkedHashMap<>();
+    long until = android.os.SystemClock.elapsedRealtime() + 12000;
+    try {
+      if (conn.getResponseCode() != 200) throw new IOException();
+      try (BufferedInputStream in = new BufferedInputStream(conn.getInputStream())) {
+        ByteArrayOutputStream line = new ByteArrayOutputStream();
+        for (int i = 0; i < 2800000 && pool.size() < 320; i++) {
+          if ((i & 8191) == 0) {
+            Device.checkCancelled();
+            if (android.os.SystemClock.elapsedRealtime() > until) break;
+          }
+          int c = in.read();
+          if (c < 0 || c == 10) {
+            if (line.size() <= 4096)
+              try {
+                JSONObject n = parse(line.toString("UTF-8").trim());
+                pool.put(n.getString("id"), n);
+              } catch (Exception ignored) {
+              }
+            line.reset();
+            if (c < 0) break;
+          } else if (line.size() <= 4096) line.write(c);
+        }
+      }
+    } finally {
+      conn.disconnect();
+    }
+    List<JSONObject> list = new ArrayList<>(pool.values());
+    Collections.shuffle(list);
+    list.sort(
+        (x, y) ->
+            Boolean.compare(
+                !x.optJSONObject("node").optString("security").equals("reality"),
+                !y.optJSONObject("node").optString("security").equals("reality")));
+    return list;
+  }
+
+  static List<JSONObject> load(Context ctx, String filter, boolean all) throws Exception {
+    SharedPreferences p = ctx.getSharedPreferences("radar", 0);
+    int mode = p.getInt("mode", 0);
+    List<JSONObject> list = new ArrayList<>();
+    try {
+      String cache = Vault.open(p, "direct");
+      if (cache != null) {
+        JSONArray saved = new JSONArray(cache);
+        for (int i = 0; i < saved.length(); i++) {
+          JSONObject x = saved.getJSONObject(i);
+          if (Net.valid(x) && (filter.isEmpty() || filter.equals(x.optString("country"))))
+            list.add(x);
+        }
+      }
+    } catch (Exception ignored) {
+    }
+    if (!list.isEmpty() && !all) return list;
+    if (!p.getBoolean("consent5", false))
+      throw new Net.Failure("Сначала подтверди проверку публичных VPN");
+    if (Tunnel.busy && !Tunnel.active) Tunnel.state = "Получение бесплатной подписки";
+    List<JSONObject> raw = new ArrayList<>();
+    for (int i = 1; i <= 2 && raw.isEmpty(); i++) {
+      try {
+        raw = read(i);
+      } catch (IOException unavailable) {
+      }
+    }
+    if (raw.isEmpty() && list.isEmpty()) throw new Net.Failure("Публичная подписка недоступна");
+    go.Seq.setContext(ctx.getApplicationContext());
+    libv2ray.Libv2ray.initCoreEnv(ctx.getFilesDir().getAbsolutePath(), "");
+    String ip = Net.ip(Net.read(Net.TRACE, 16384));
+    for (JSONObject x : raw) x.put("wanted", filter);
+    if (Tunnel.busy && !Tunnel.active) Tunnel.state = "Проверка серверов на устройстве";
+    List<JSONObject> good =
+        Device.rank(ctx, raw, ip, mode, new HashSet<>(), all ? 6 : 2, Tunnel.busy);
+    if (!good.isEmpty()) {
+      try {
+        p.edit()
+            .putString("enc.direct", Vault.seal("direct", new JSONArray(good).toString()))
+            .apply();
+      } catch (Exception ignored) {
+      }
+      android.util.Log.i("RadarTest", "direct_verified=" + good.size());
+      return good;
+    }
+    if (!list.isEmpty()) return list;
+    throw new Net.Failure(
+        filter.isEmpty()
+            ? "В подписке нет доступных серверов"
+            : "Нет серверов " + filter + " · выбери другую страну");
+  }
+}

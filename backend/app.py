@@ -1,4 +1,4 @@
-import asyncio, time, os, re, sqlite3, json, random, hmac, collections, logging, ssl, shutil, statistics, ipaddress
+import asyncio, time, os, re, sqlite3, json, hmac, collections, logging, ssl, shutil, statistics, ipaddress
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -412,7 +412,8 @@ async def run():
                     verified = live()
                     budget = attempts if len(verified) < 8 else min(6, attempts)
                     due, fresh = next_batch(clock(), verified, budget, bool(actions))
-                    if full:
+                    scanning = bool(full)
+                    if scanning:
                         fresh = []
                         for _ in range(min(attempts, len(full))):
                             k = full.popleft()
@@ -427,7 +428,7 @@ async def run():
                     for i in range(0, len(todo), 2):
                         if (
                             i >= len(due)
-                            and not full
+                            and not scanning
                             and not actions
                             and time.monotonic() >= deadline
                         ):

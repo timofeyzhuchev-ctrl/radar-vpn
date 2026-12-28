@@ -230,6 +230,8 @@ async def setting(mode, enabled=None):
             new.pop("owner", None)
             new.pop("pin", None)
             new.update(enabled=False, saved=[])
+            if new.get("switching") and new.get("previous"):
+                new.update(phase="paused")
         if mode == "enable":
             new.update(enabled=enabled is True)
         if not new.get("enabled") and new["phase"] == "seeking":
@@ -268,9 +270,19 @@ async def device(key, body, connected):
             await commit(new)
         elif not hmac.compare_digest(state.get("owner", ""), owner):
             raise HTTPException(401)
-        elif action == "switch":
+        elif action == "switch" or (
+            action == "connect"
+            and state.get("source") != "personal"
+            and state["phase"] in ("held", "expired", "paused")
+            and expired(state)
+            and saved_offers(state)
+        ):
             items = saved_offers(state)
-            target = next((x for x in items if slot(x) == body.get("code")), None)
+            target = (
+                items[0]
+                if action == "connect"
+                else next((x for x in items if slot(x) == body.get("code")), None)
+            )
             if (
                 not target
                 or not state.get("enabled")
@@ -284,6 +296,9 @@ async def device(key, body, connected):
                 if not expired(state) and (state.get("nodes") or state.get("link"))
                 else {}
             )
+            country = str(body.get("country", ""))
+            if not re.fullmatch("[A-Z]{2}|", country):
+                raise HTTPException(400)
             await commit(
                 dict(
                     snapshot(target),
@@ -299,7 +314,7 @@ async def device(key, body, connected):
                     switching=True,
                     extra=True,
                     lastExtra=state.get("lastExtra", 0),
-                    country="",
+                    country=country,
                     retries=0,
                 )
             )

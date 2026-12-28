@@ -82,7 +82,9 @@ final class Device implements CoreCallbackHandler {
       boolean connect)
       throws Exception {
     List<JSONObject> out = new ArrayList<>(), ready = new ArrayList<>();
-    for (JSONObject x : list) if (Net.valid(x) && !failed.contains(x.getString("id"))) ready.add(x);
+    for (JSONObject x : list)
+      if ((Net.valid(x) || x.optBoolean("localPending")) && !failed.contains(x.getString("id")))
+        ready.add(x);
     if (ready.isEmpty()) return out;
     int width = mode == 7 || ready.size() == 1 ? 1 : 2;
     synchronized (mutex) {
@@ -150,11 +152,26 @@ final class Device implements CoreCallbackHandler {
             .put("log", new JSONObject().put("loglevel", "none"))
             .put("inbounds", new JSONArray().put(Tunnel.listener(port, password)))
             .put("outbounds", new JSONArray().put(outbound));
+    if (x.optBoolean("localPending"))
+      cfg.getJSONArray("inbounds")
+          .getJSONObject(0)
+          .getJSONObject("settings")
+          .put("udp", true)
+          .put("ip", "127.0.0.1");
     CoreController core = Libv2ray.newCoreController(new Device());
     try {
       checkCancelled();
       core.startLoop(cfg.toString(), 0);
       String trace = Tunnel.request(port, password, Net.TRACE, 200, 0);
+      if (x.optBoolean("localPending")) {
+        String country = "";
+        for (String line : trace.split("\n"))
+          if (line.matches("loc=[A-Z]{2}")) country = line.substring(4);
+        if (country.isEmpty()
+            || !x.optString("wanted").isEmpty() && !country.equals(x.optString("wanted")))
+          throw new IOException();
+        x.put("country", country);
+      }
       Net.confirmCountry(trace, x);
       String ip = Net.ip(trace);
       if (ip.equals(direct) || ip.contains(":") != direct.contains(":")) throw new IOException();
@@ -169,6 +186,7 @@ final class Device implements CoreCallbackHandler {
                   0));
       if (dns.optInt("Status", -1) != 0 || dns.getJSONArray("Answer").length() == 0)
         throw new IOException();
+      if (x.optBoolean("localPending")) Direct.dns(port, password);
       long total = 0, min = Long.MAX_VALUE, max = 1;
       for (int i = 0; i < 2; i++) {
         checkCancelled();
@@ -182,6 +200,11 @@ final class Device implements CoreCallbackHandler {
       checkCancelled();
       double mbps =
           mode == 3 ? ultra(port, password) : speed(port, password, mode == 7 ? 65536 : 524288);
+      if (x.optBoolean("localPending")) {
+        x.remove("localPending");
+        x.remove("wanted");
+        x.put("youtube", true).put("checked", Net.now()).put("directFeed", true);
+      }
       x.put("videoMeasured", mode == 3);
       x.put("tested", Net.now())
           .put("probeExit", ip)

@@ -62,6 +62,7 @@ jobs:
           script: |
             bash android/smoke.sh
             bash tests/device/run.sh || echo "::warning::Live external VPN probe inconclusive. See output."
+            python tests/device/direct.py || echo "::warning::Direct provider check inconclusive. See output."
       - uses: actions/upload-artifact@v4
         with:
           name: radar-landscape
@@ -82,4 +83,4 @@ jobs:
           VERSION=7.1.${{ github.run_number }}
           sha256sum RadarVPN.apk > RadarVPN.apk.sha256
           sha256sum RadarVPN.apk RadarCheck.apk radar-openvpn > SHA256SUMS
-          gh release create "candidate-$VERSION" RadarVPN.apk RadarVPN.apk.sha256 radar-openvpn RadarCheck.apk SHA256SUMS assets/*.txt --target "${{ github.sha }}" --prerelease --latest=false --title "Кандидат $VERSION для тестирования" --notes "Тестовая подпись. Для установки используйте финальную сборку на сайте RADAR после проверки сертификата."
+          gh release create "v$VERSION" RadarVPN.apk RadarVPN.apk.sha256 radar-openvpn RadarCheck.apk SHA256SUMS assets/*.txt --target "${{ github.sha }}" --prerelease --latest=false --title "RADAR Android + TV $VERSION beta" --notes "Прямая публичная подписка без привязки, плавный радар, обновлённое меню. Тестовый сертификат. Переход с предыдущей версии может потребовать переустановки со сбросом данных. 4K не гарантируется."

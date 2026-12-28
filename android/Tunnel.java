@@ -475,7 +475,10 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
         }
         state = "Обнаружено серверов · " + list.size();
         Smart.prepare(this, list, mode);
-        if (requested == null && !recovering) {
+        if (requested == null
+            && !recovering
+            && !(list.get(0).optBoolean("directFeed")
+                && Net.now() - list.get(0).optLong("tested") < 5)) {
           state = "Проверка из этой сети";
           List<JSONObject> ranked =
               Device.rank(this, list, direct, mode, failed, mode == 7 ? 1 : 2, true);
