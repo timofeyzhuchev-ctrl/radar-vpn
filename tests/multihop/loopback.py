@@ -1,4 +1,5 @@
 """Local sockets only. Two independent VLESS/REALITY servers, origin-restricted exit."""
+
 import contextlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -35,11 +36,19 @@ class Resolver(socketserver.BaseRequestHandler):
 def dns_probe(resolver, n):
     before = len(resolver.observed)
     subprocess.run(
-        ["java", "-cp", os.environ["RADAR_CP"], "net.radarvpn.tv.MultiHopTest", "udp", str(n)],
-        env=dict(os.environ, RADAR_LAB_AUTH=AUTH), check=True, timeout=8,
+        [
+            "java",
+            "-cp",
+            os.environ["RADAR_CP"],
+            "net.radarvpn.tv.MultiHopTest",
+            "udp",
+            str(n),
+        ],
+        env=dict(os.environ, RADAR_LAB_AUTH=AUTH),
+        check=True,
+        timeout=8,
     )
     assert resolver.observed[before:] == ["127.0.0.3"], "UDP did not use exit"
-
 
 
 def port():
@@ -85,8 +94,13 @@ def terminate(proc):
 @contextlib.contextmanager
 def core(config, n, binary=XR):
     args = [binary, "run", "-c", "stdin:" if binary == XR else "stdin"]
-    p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, text=True)
+    p = subprocess.Popen(
+        args,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
     try:
         p.stdin.write(json.dumps(config))
         p.stdin.close()
@@ -104,55 +118,132 @@ def server(decoy, exit_node, vision):
     flow = "xtls-rprx-vision" if vision else ""
     user = str(uuid.uuid4())
     meta = dict(auth=user, pbk=public, port=n, flow=flow)
-    sec = dict(target=f"{LO}:{decoy}", serverNames=["radar.test"],
-               privateKey=private, shortIds=["aba1"])
-    inbound = dict(listen=LO, port=n, protocol="vless",
-                   settings=dict(clients=[dict(id=user, flow=flow)], decryption="none"),
-                   streamSettings=dict(network="tcp", security="reality", realitySettings=sec))
-    config = dict(log=dict(loglevel="none"), inbounds=[inbound],
-                  outbounds=[dict(protocol="freedom", tag="forward",
-                                  sendThrough="127.0.0.3" if exit_node else "127.0.0.2")])
+    sec = dict(
+        target=f"{LO}:{decoy}",
+        serverNames=["radar.test"],
+        privateKey=private,
+        shortIds=["aba1"],
+    )
+    inbound = dict(
+        listen=LO,
+        port=n,
+        protocol="vless",
+        settings=dict(clients=[dict(id=user, flow=flow)], decryption="none"),
+        streamSettings=dict(network="tcp", security="reality", realitySettings=sec),
+    )
+    config = dict(
+        log=dict(loglevel="none"),
+        inbounds=[inbound],
+        outbounds=[
+            dict(
+                protocol="freedom",
+                tag="forward",
+                sendThrough="127.0.0.3" if exit_node else "127.0.0.2",
+            )
+        ],
+    )
     if exit_node:
         config["outbounds"].append(dict(protocol="blackhole", tag="reject"))
-        config["routing"] = dict(rules=[
-            dict(type="field", source=["127.0.0.2/32"], outboundTag="forward"),
-            dict(type="field", network="tcp,udp", outboundTag="reject")])
+        config["routing"] = dict(
+            rules=[
+                dict(type="field", source=["127.0.0.2/32"], outboundTag="forward"),
+                dict(type="field", network="tcp,udp", outboundTag="reject"),
+            ]
+        )
     return meta, config
 
 
 def client(pair, n, engine):
     if engine == XR:
-        obs = json.loads(subprocess.check_output(
-            ["java", "-cp", os.environ["RADAR_CP"], "net.radarvpn.tv.MultiHopTest", "lab"],
-            input=json.dumps(pair), text=True, timeout=8))
-        return dict(log=dict(loglevel="none"),
-                    inbounds=[dict(protocol="socks", listen=LO, port=n,
-                        settings=dict(auth="password", accounts=[dict(user="radar", **{"pass": AUTH})],
-                                      ip=LO, udp=True))], outbounds=obs)
+        obs = json.loads(
+            subprocess.check_output(
+                [
+                    "java",
+                    "-cp",
+                    os.environ["RADAR_CP"],
+                    "net.radarvpn.tv.MultiHopTest",
+                    "lab",
+                ],
+                input=json.dumps(pair),
+                text=True,
+                timeout=8,
+            )
+        )
+        return dict(
+            log=dict(loglevel="none"),
+            inbounds=[
+                dict(
+                    protocol="socks",
+                    listen=LO,
+                    port=n,
+                    settings=dict(
+                        auth="password",
+                        accounts=[dict(user="radar", **{"pass": AUTH})],
+                        ip=LO,
+                        udp=True,
+                    ),
+                )
+            ],
+            outbounds=obs,
+        )
 
     def hop(h, tag):
-        return dict(type="vless", tag=tag, server=LO, server_port=h["port"],
-                    uuid=h["auth"], flow=h["flow"],
-                    tls=dict(enabled=True, server_name="radar.test",
-                             utls=dict(enabled=True, fingerprint="chrome"),
-                             reality=dict(enabled=True, public_key=h["pbk"], short_id="aba1")))
+        return dict(
+            type="vless",
+            tag=tag,
+            server=LO,
+            server_port=h["port"],
+            uuid=h["auth"],
+            flow=h["flow"],
+            tls=dict(
+                enabled=True,
+                server_name="radar.test",
+                utls=dict(enabled=True, fingerprint="chrome"),
+                reality=dict(enabled=True, public_key=h["pbk"], short_id="aba1"),
+            ),
+        )
+
     a, b = hop(pair[0], "entry"), hop(pair[1], "exit")
     b["detour"] = "entry"
-    return dict(log=dict(disabled=True), inbounds=[dict(type="socks", listen=LO, listen_port=n)],
-                outbounds=[b, a], route=dict(final="exit"))
+    return dict(
+        log=dict(disabled=True),
+        inbounds=[dict(type="socks", listen=LO, listen_port=n)],
+        outbounds=[b, a],
+        route=dict(final="exit"),
+    )
 
 
 def probe(http, n, engine, expected=True):
     before = len(http.observed)
     login = ["--proxy-user", "radar:" + AUTH] if engine == XR else []
-    r = subprocess.run(["curl", *login, "--noproxy", "", "--proxy", f"socks5h://{LO}:{n}",
-                        "--max-time", "4", "-sf", f"http://{LO}:{http.server_port}/test"],
-                       stdout=subprocess.PIPE, timeout=6)
+    r = subprocess.run(
+        [
+            "curl",
+            *login,
+            "--noproxy",
+            "",
+            "--proxy",
+            f"socks5h://{LO}:{n}",
+            "--max-time",
+            "4",
+            "-sf",
+            f"http://{LO}:{http.server_port}/test",
+        ],
+        stdout=subprocess.PIPE,
+        timeout=6,
+    )
     if expected:
-        assert r.returncode == 0 and r.stdout == PAYLOAD, ("transfer failed", r.returncode)
-        assert http.observed[before:] == ["127.0.0.3"], "direct or entry address reached sink"
+        assert r.returncode == 0 and r.stdout == PAYLOAD, (
+            "transfer failed",
+            r.returncode,
+        )
+        assert http.observed[before:] == [
+            "127.0.0.3"
+        ], "direct or entry address reached sink"
     else:
-        assert r.returncode in (28, 52, 56, 97) and len(http.observed) == before, "unexpected fallback"
+        assert (
+            r.returncode in (28, 52, 56, 97) and len(http.observed) == before
+        ), "unexpected fallback"
 
 
 def run(http, resolver, decoy, engine, vision):
@@ -160,20 +251,47 @@ def run(http, resolver, decoy, engine, vision):
     b, last = server(decoy, True, vision)
     # Allow exactly the next loopback listener. Keep all other destinations blocked.
     for config, target in ((first, b["port"]), (last, http.server_port)):
-        config["outbounds"][0]["settings"] = dict(firewall=[
-            dict(action="allow",network="tcp",ip=["127.0.0.1/32"],port=str(target)),
-            dict(action="block",network="tcp,udp")])
+        config["outbounds"][0]["settings"] = dict(
+            firewall=[
+                dict(
+                    action="allow", network="tcp", ip=["127.0.0.1/32"], port=str(target)
+                ),
+                dict(action="block", network="tcp,udp"),
+            ]
+        )
     # Translate only the lab DNS probe at the exit. Forwarding is restricted
     # to the controlled loopback listener, including on negative paths.
     dns_port = resolver.server_address[1]
-    last["outbounds"].append(dict(
-        protocol="freedom", tag="resolver", sendThrough="127.0.0.3",
-        settings=dict(redirect=f"{LO}:{dns_port}", firewall=[
-            dict(action="allow", network="udp", ip=["127.0.0.1/32"], port=str(dns_port)),
-            dict(action="block", network="tcp,udp")])))
-    last["routing"]["rules"].insert(0, dict(
-        type="field", network="udp", source=["127.0.0.2/32"], ip=["1.1.1.1/32"],
-        port="53", outboundTag="resolver"))
+    last["outbounds"].append(
+        dict(
+            protocol="freedom",
+            tag="resolver",
+            sendThrough="127.0.0.3",
+            settings=dict(
+                redirect=f"{LO}:{dns_port}",
+                firewall=[
+                    dict(
+                        action="allow",
+                        network="udp",
+                        ip=["127.0.0.1/32"],
+                        port=str(dns_port),
+                    ),
+                    dict(action="block", network="tcp,udp"),
+                ],
+            ),
+        )
+    )
+    last["routing"]["rules"].insert(
+        0,
+        dict(
+            type="field",
+            network="udp",
+            source=["127.0.0.2/32"],
+            ip=["1.1.1.1/32"],
+            port="53",
+            outboundTag="resolver",
+        ),
+    )
     n = port()
     cfg = client([a, b], n, engine)
     with core(first, a["port"]) as entry, core(last, b["port"]) as exit_proc:
@@ -181,7 +299,9 @@ def run(http, resolver, decoy, engine, vision):
             probe(http, n, engine)
             if engine == XR:
                 dns_probe(resolver, n)
-                print("Android Direct.dns via two VLESS hops and test-only UDP resolver passed")
+                print(
+                    "Android Direct.dns via two VLESS hops and test-only UDP resolver passed"
+                )
             terminate(entry)
             probe(http, n, engine, False)
         # Rebuild the client controller on failover, just like Android. In-flight
@@ -193,8 +313,12 @@ def run(http, resolver, decoy, engine, vision):
                 probe(http, n, engine, False)
             with core(last, b["port"]), core(cfg, n, engine):
                 probe(http, n, engine)
-    print(Path(engine).name, "Vision" if vision else "VLESS", "REALITY",
-          "3 × 524288 bytes, exit source verified, both outages blocked, both restarts passed")
+    print(
+        Path(engine).name,
+        "Vision" if vision else "VLESS",
+        "REALITY",
+        "3 × 524288 bytes, exit source verified, both outages blocked, both restarts passed",
+    )
 
 
 class Cover(socketserver.BaseRequestHandler):
@@ -208,17 +332,39 @@ class Cover(socketserver.BaseRequestHandler):
 
 
 def main():
-    with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer((LO, 0), Handler) as http:
+    with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(
+        (LO, 0), Handler
+    ) as http:
         key = str(Path(folder) / "key.pem")
         cert = str(Path(folder) / "cert.pem")
-        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-                        "-days", "1", "-subj", "/CN=radar.test", "-keyout", key,
-                        "-out", cert], check=True, timeout=10, stderr=subprocess.DEVNULL)
-        with socketserver.ThreadingTCPServer((LO, 0), Cover) as cover, socketserver.UDPServer((LO, 0), Resolver) as resolver:
+        subprocess.run(
+            [
+                "openssl",
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-days",
+                "1",
+                "-subj",
+                "/CN=radar.test",
+                "-keyout",
+                key,
+                "-out",
+                cert,
+            ],
+            check=True,
+            timeout=10,
+            stderr=subprocess.DEVNULL,
+        )
+        with socketserver.ThreadingTCPServer(
+            (LO, 0), Cover
+        ) as cover, socketserver.UDPServer((LO, 0), Resolver) as resolver:
             resolver.observed = []
             cover.daemon_threads = True
             cover.ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            cover.ctx.load_cert_chain(cert,key)
+            cover.ctx.load_cert_chain(cert, key)
             cover.ctx.set_alpn_protocols(["h2"])
             cover.ctx.set_ecdh_curve("X25519")
             http.observed = []
