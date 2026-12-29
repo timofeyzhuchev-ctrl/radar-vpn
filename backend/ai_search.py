@@ -14,9 +14,10 @@ state = {"status": "waiting", "terms": [], "at": 0}
 
 
 class Queries(list):
-    def __init__(self, terms, classes):
+    def __init__(self, terms, classes, telegram=None):
         super().__init__(terms)
         self.classes = classes
+        self.telegram = telegram or {}
 
 
 def issue(exc):
@@ -67,6 +68,7 @@ async def refresh(generate, log, cursor=1):
             at=now,
             first=cursor,
             classes=getattr(result, "classes", []),
+            **getattr(result, "telegram", {}),
         )
     except Exception as exc:
         state = dict(status=issue(exc), terms=[], at=now)

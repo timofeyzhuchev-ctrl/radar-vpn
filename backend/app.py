@@ -10,6 +10,7 @@ from .probe import probe, trace, XR
 from .telegram_source import box, messages, rules
 from . import (
     ai_search,
+    tg_metrics,
     bot_formats,
     ios,
     search_terms,
@@ -272,6 +273,34 @@ async def collect(s):
         return records
 
 
+def snapshot_stats():
+    # Persist bounded counters only. Public reports already have a separate encrypted cache.
+    return DB.execute(
+        "select id,ok,total from stats where total>0 and ok between 0 and total "
+        "order by (ok>0) desc, rowid desc limit 2048"
+    ).fetchall()
+
+
+def restore_stats(saved):
+    rows = saved.get("node_stats")
+    if not isinstance(rows, list):
+        return
+    with DB:
+        for row in rows[:2048]:
+            if not isinstance(row, (list, tuple)) or len(row) != 3:
+                continue
+            key, ok, total = row
+            if not (isinstance(key, str) and re.fullmatch("[0-9a-f]{32}", key)
+                    and type(ok) is int and type(total) is int
+                    and 0 <= ok <= total < 2**63 and total > 0):
+                continue
+            DB.execute(
+                "insert into stats values(?,?,?) on conflict(id) do update "
+                "set ok=excluded.ok,total=excluded.total where stats.total<excluded.total",
+                (key, ok, total),
+            )
+
+
 async def persist():
     await secure.save(
         "operator",
@@ -284,9 +313,11 @@ async def persist():
             roots=list(discover.roots),
             autofind=autofind,
             checks=list(checks),
+            node_stats=snapshot_stats(),
             cursor=discover.cursor,
             custom_terms=discover.custom_terms,
             term_stats=ai_search.stats,
+            tg_metrics=tg_metrics.snapshot(),
             telegram_partners=bot_partner.directory,
             last_good=dict(sorted(last_good.items(), key=lambda pair: -pair[1])[:96]),
             gemini_auto=ai_search.enabled if gemini_allowed else None,
@@ -459,7 +490,7 @@ async def run():
                         log,
                         "search" in actions,
                         generate=(
-                            query_suggestions
+                            (lambda: query_suggestions(daily=True))
                             if autofind and gemini_allowed and ai_search.enabled
                             else None
                         ),
@@ -580,6 +611,8 @@ async def life(_):
         sources[:] = saved["sources"]
         settings.update(saved["settings"])
         restore_hints(saved, clock())
+        restore_stats(saved)
+        tg_metrics.restore(saved.get("tg_metrics", {}))
         rules.update(saved["rules"])
         discover.cursor = saved.get("cursor", 0)
         ai_search.stats.update(saved.get("term_stats", {}))
@@ -605,7 +638,7 @@ async def life(_):
                     or any(
                         flag in report for flag in ("individual", "trial", "private")
                     )
-                    or clock() - report["checked"] > min(360, settings["recheck"] + 60)
+                    or not 0 <= clock() - report["checked"] < min(360, settings["recheck"] + 60)
                 ):
                     continue
                 if report.get("expires") and report["expires"] <= clock():
@@ -1060,6 +1093,7 @@ async def status():
         telegramDelivery=bot_partner.enabled(),
         insights=public_insights.overview(ai_search.state.get("classes", [])),
         termStats=ai_search.stats,
+        telegramReport=tg_metrics.report(ai_search.state),
         autofind=autofind,
         telegram=secure.status(),
         trial=trials.status(),
@@ -1124,19 +1158,21 @@ async def private_import(body: dict):
         return {"count": len(new.get("nodes", []))}
 
 
-def query_suggestions():
+def query_suggestions(*, daily=False):
     from tools.gemini_queries import suggest
 
     with httpx.Client(timeout=18, trust_env=False, follow_redirects=False) as client:
         classes = []
+        telegram = {} if daily else None
         terms = suggest(
             client,
             gemini_key,
             **ai_search.guidance(),
             groups=public_insights.batch(),
             classifications=classes,
+            telegram=telegram,
         )
-        return ai_search.Queries(terms, classes)
+        return ai_search.Queries(terms, classes, telegram)
 
 
 @app.post("/admin/gemini", dependencies=[Depends(admin)])

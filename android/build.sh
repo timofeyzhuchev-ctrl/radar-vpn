@@ -1,6 +1,20 @@
 #!/usr/bin/env bash
+set +x
 set -euo pipefail
 cd "$(dirname "$0")/.."
+bash tools/signing-mode.sh
+umask 077
+sign_dir=$(mktemp -d)
+trap 'rm -rf -- "$sign_dir"' EXIT
+store="$sign_dir/sign.p12"
+if [[ "${RADAR_SIGNING_MODE:-release}" == preview ]]; then
+  export STORE_PASSWORD=$(openssl rand -hex 32)
+  keytool -genkeypair -keystore "$store" -storetype PKCS12 -storepass:env STORE_PASSWORD \
+    -alias radar -keyalg RSA -keysize 3072 -validity 7300 -dname "CN=Radar VPN Preview"
+else
+  printf %s "$STORE_B64" | base64 -d > "$store"
+  unset STORE_B64
+fi
 sdk=${ANDROID_HOME:?}
 tools="$sdk/build-tools/35.0.0"
 android="$sdk/platforms/android-35/android.jar"
@@ -28,12 +42,9 @@ if [[ ! -d assets ]];then mkdir assets;cp ovpn-src/LICENSE assets/OpenVPN-MPL-2.
 zip -qr app.apk lib assets
 zip -qj app.apk dex/classes.dex
 "$tools/zipalign" -f 4 app.apk aligned.apk
-umask 077
-if [[ -n "${STORE_B64:-}" ]]; then
- printf %s "$STORE_B64" | base64 -d > local.p12
-else
- export STORE_PASSWORD=$(openssl rand -hex 32)
- keytool -genkeypair -keystore local.p12 -storepass:env STORE_PASSWORD -alias radar -keyalg RSA -keysize 3072 -validity 7300 -dname "CN=Radar VPN Preview"
-fi
-"$tools/apksigner" sign --ks local.p12 --ks-pass env:STORE_PASSWORD --out RadarVPN.apk aligned.apk
-"$tools/apksigner" verify --verbose RadarVPN.apk
+# Only expose the final APK after the signature and certificate check.
+"$tools/apksigner" sign --ks "$store" --ks-pass env:STORE_PASSWORD --out "$sign_dir/signed.apk" aligned.apk
+unset STORE_PASSWORD
+APKSIGNER="$tools/apksigner" bash ../tools/verify-android.sh "$sign_dir/signed.apk"
+mv "$sign_dir/signed.apk" RadarVPN.apk
+mv "$sign_dir/signed.apk.cert.sha256" RadarVPN.apk.cert.sha256

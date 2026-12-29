@@ -167,15 +167,27 @@ def status():
 
 async def backoff(seconds):
     global cooldown
-    cooldown = int(time.time()) + max(1, seconds)
-    await save("cooldown", cooldown)
+    cooldown = max(cooldown, int(time.time()) + max(1, seconds) + 1)
+    try:
+        async with asyncio.timeout(4):
+            await save("cooldown", cooldown)
+    except Exception:
+        # Keep the process-wide deadline even when the shared store is offline.
+        logging.warning("radar telegram_cooldown local_only")
 
 
 async def discard():
     global flow
     old, flow = flow, None
     if old:
-        await old["client"].disconnect()
+        timer = old.get("timer")
+        if timer is not None and timer is not asyncio.current_task():
+            timer.cancel()
+        try:
+            async with asyncio.timeout(4):
+                await old["client"].disconnect()
+        except Exception:
+            logging.warning("radar telegram_login disconnect_failed")
 
 
 async def expire_flow(nonce):
@@ -259,7 +271,7 @@ async def authorize(body):
                         code_hash=sent.phone_code_hash,
                         step="code",
                     )
-                    asyncio.create_task(expire_flow(nonce))
+                    flow["timer"] = asyncio.create_task(expire_flow(nonce))
                     return dict(step="code", nonce=nonce, delivery=delivery)
                 if (
                     not flow
@@ -307,8 +319,10 @@ async def authorize(body):
         except errors.PasswordHashInvalidError:
             return dict(error="password")
         except errors.FloodWaitError as e:
-            await backoff(e.seconds)
-            await discard()
+            try:
+                await backoff(e.seconds)
+            finally:
+                await discard()
             return dict(status(), error="rate")
         except (errors.PhoneCodeExpiredError, errors.PhoneCodeHashEmptyError):
             await discard()
@@ -327,12 +341,16 @@ async def authorize(body):
             return dict(error="connection")
         finally:
             if tg and (not flow or flow["client"] is not tg) and tg.is_connected():
-                await tg.disconnect()
+                try:
+                    async with asyncio.timeout(4):
+                        await tg.disconnect()
+                except Exception:
+                    logging.warning("radar telegram_login disconnect_failed")
 
 
 async def discover(term, skip=None, *, individual_only=False):
     from .telegram_source import permission
-    from . import trials, bot_partner
+    from . import trials, bot_partner, tg_metrics
 
     global current, checked
     if not session or time.time() < cooldown:
@@ -347,6 +365,7 @@ async def discover(term, skip=None, *, individual_only=False):
             current = "online"
             checked = int(time.time())
             res = await tg(functions.contacts.SearchRequest(q=term, limit=18))
+            tg_metrics.results(term, res.users, individual_only)
             out = []
             reviewed = 0
             opened = 0
@@ -367,6 +386,7 @@ async def discover(term, skip=None, *, individual_only=False):
                     ]
 
                 entries = public_bots(res)
+                tg_metrics.count("blocked", sum(bool(getattr(u, "bot", False)) for u in res.users)-len(entries))
                 # SearchRequest is a name search. A long phrase can match no usernames.
                 # This is still one discovery window with one profile review budget.
                 if (
@@ -375,9 +395,9 @@ async def discover(term, skip=None, *, individual_only=False):
                     and bot_partner.enabled()
                     and time.time() >= cooldown
                 ):
-                    entries = public_bots(
-                        await tg(functions.contacts.SearchRequest(q="vpn", limit=18))
-                    )
+                    fallback = await tg(functions.contacts.SearchRequest(q="vpn", limit=18))
+                    tg_metrics.results("vpn", fallback.users, True)
+                    entries = public_bots(fallback)
                     logging.warning(
                         "radar individual_short_search matches=%d", len(entries)
                     )
@@ -410,6 +430,8 @@ async def discover(term, skip=None, *, individual_only=False):
                     name + " " + str(getattr(entry, "title", "")),
                     re.I,
                 ):
+                    if individual_only:
+                        tg_metrics.count("paid")
                     continue
                 src = kind + ":" + name
                 grant = None
@@ -422,11 +444,13 @@ async def discover(term, skip=None, *, individual_only=False):
                 ):
                     reviewed += 1
                     if individual_only:
+                        tg_metrics.count("reviewed")
                         await remote.set(review_key(entry), time.time_ns(), ex=86400)
                     try:
                         profile = (
                             await tg(functions.users.GetFullUserRequest(entry))
                         ).full_user
+                        tg_metrics.observe(name, profile)
                         if bot_partner.enabled() and not trials.eligible(src):
                             item = bot_partner.descriptor(entry, profile)
                             if individual_only and not item and opened < 2:
@@ -434,7 +458,9 @@ async def discover(term, skip=None, *, individual_only=False):
                                 if candidate:
                                     opened += 1
                                     if await bot_partner.inspect_menu(tg, entry, candidate):
+                                        tg_metrics.count("compatible")
                                         break
+                                    tg_metrics.count("menu")
                                     continue
                             if (
                                 item
@@ -446,14 +472,20 @@ async def discover(term, skip=None, *, individual_only=False):
                                     or await tg.get_messages(entry, limit=1)
                                 )
                             ):
+                                if individual_only:
+                                    tg_metrics.count("existing")
                                 continue
                         if not trials.eligible(src) and bot_partner.register(
                             entry, profile
                         ):
                             if individual_only:
+                                tg_metrics.count("compatible")
                                 break
                             continue
                         if individual_only:
+                            about = (getattr(profile, "about", "") or "") + " " + (
+                                getattr(getattr(profile, "bot_info", None), "description", "") or "")
+                            tg_metrics.count("restricted" if bot_partner.restricted(about) else "unsupported")
                             continue
                         cmd = (
                             await permission(tg, entry, profile)
@@ -465,7 +497,8 @@ async def discover(term, skip=None, *, individual_only=False):
                     except errors.FloodWaitError:
                         raise
                     except Exception:
-                        pass
+                        if individual_only:
+                            tg_metrics.count("error")
                 out.append((src, grant))
             if individual_only:
                 logging.warning(
@@ -475,6 +508,8 @@ async def discover(term, skip=None, *, individual_only=False):
                 )
             return out
         except errors.FloodWaitError as e:
+            if individual_only:
+                tg_metrics.count("flood")
             await backoff(e.seconds)
             return []
         finally:

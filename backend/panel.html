@@ -37,8 +37,14 @@ input:not([type=checkbox]),select{width:100%;margin:5px 0 10px}input[type=checkb
 <p id="aiStatus" role="status">Проверяем настройки…</p>
 <label id="aiAutoRow" hidden><input type="checkbox" id="aiAuto"> Обновлять фразы раз в сутки при автоматическом поиске</label>
 <p id="aiTerms"></p>
+<details><summary>Поиск ботов · последние 24 часа</summary>
+<p id="tgSummary"></p><p id="tgReasons"></p><p id="tgAdvice"></p>
+<h3>Фразы Telegram</h3><p id="tgPhrases"></p><p id="tgRank"></p>
+<h3>Подсказки по публичным описаниям</h3>
+<p>Проверяйте условия у провайдера. Метки не запускают выдачу.</p><div id="tgLabels"></div>
+</details>
 <p id="providerCount"></p><p id="tgDelivery"></p>
-<p>Gemini получает только словарные фразы и признаки открытой документации. Доступ к Telegram, ключам и активации подписок исключён. Поиск VLESS/REALITY не подтверждает страну сервера.</p>
+<p>Gemini получает словарные фразы, признаки публичных описаний и общие счётчики. Доступ к Telegram, ключам и активации подписок исключён. Поиск VLESS/REALITY не подтверждает страну сервера.</p>
 <details><summary>Признаки в описаниях и документации</summary><p>Подсказки Gemini требуют проверки. Повторное обнаружение не подтверждает работоспособность.</p><div id="insights"></div></details>
 <button type="button" id="aiSuggest" disabled>Предложить фразы</button>
 <p id="aiResult" role="status"></p><div id="aiPreview"></div></article>
@@ -85,7 +91,20 @@ function renderInsights(id,rows){
    return item
  }))
 }
+function paintTelegram(r){
+ const c=r.counts||{}
+ const reasons={paid:'Платное название',restricted:'Ограничения в описании',existing:'Уже использован или открыт диалог',unsupported:'Нет совместимого формата',menu:'Меню недоступно или не подходит',blocked:'Исключено до просмотра',timeout:'Тайм-аут',flood:'Лимит Telegram',error:'Ошибка проверки'}
+ const explain={no_data:'Для вывода пока мало запросов.',no_matches:'Мало совпадений. Проверьте короткие фразы.',filters:'Проверьте условия и формат выдачи найденных ботов.',menu:'Проверьте совместимость кнопок меню.',timeout:'Проверьте длительность ответов Telegram.',flood:'Соблюдайте паузу Telegram.',error:'Проверьте журнал ошибок.',compatible:'Найдены подходящие боты. Выдача зависит от провайдера.'}
+ label('tgSummary',['Запросов '+(c.searches||0),'совпадений '+(c.matches||0),'новых '+(c.new||0),'просмотрено '+(c.reviewed||0),'совместимо '+(c.compatible||0)].join(' · '))
+ label('tgReasons',Object.entries(reasons).map(([k,s])=>s+' '+(c[k]||0)).join(' · '))
+ label('tgAdvice',r.diagnosis?'Gemini · '+new Date(r.at*1000).toLocaleString('ru-RU')+' · '+explain[r.diagnosis]:'Суточная оценка ещё не получена.')
+ label('tgPhrases',(r.terms||[]).join(' · ')||'Используются встроенные фразы.')
+ label('tgRank',(r.ranking||[]).map(([q,n,added])=>q+' — новых ботов '+added+', запросов '+n).join(' · '))
+ const tags={trial:'Есть признаки пробного доступа',paid_only:'Только платно',partner_api:'Возможен партнёрский API',unknown:'Неясно'}
+ $('tgLabels').replaceChildren(...(r.bots||[]).map(b=>{const el=document.createElement('p');el.textContent='@'+b.name+' · '+(tags[b.kind]||tags.unknown);return el}))
+}
 function paint(d){
+ paintTelegram(d.telegramReport||{})
  const ai=d.geminiState||{}
  label('providerCount',d.partners?'Настроено партнёров для личной выдачи · '+d.partners:'Партнёры для личной выдачи не настроены. Без привязки доступен публичный каталог.')
  label('tgDelivery',d.telegramDelivery?'Ботов с разрешением на отдельную выдачу · '+(d.telegramPartners||0)+'. Получение только по запросу устройства.':'Индивидуальная выдача Telegram отключена или сессия недоступна.')

@@ -5,7 +5,7 @@ import getpass
 import sys
 import httpx
 from backend.search_terms import VOCAB, validated
-from backend import public_insights
+from backend import public_insights, tg_metrics
 
 ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent"
 PROMPT = (
@@ -22,7 +22,14 @@ PROMPT = (
 
 
 def suggest(
-    client, key, *, successful=(), exhausted=(), groups=(), classifications=None
+    client,
+    key,
+    *,
+    successful=(),
+    exhausted=(),
+    groups=(),
+    classifications=None,
+    telegram=None
 ):
     prompt = PROMPT
     # These lists can only contain vocabulary validated for public repository search.
@@ -73,6 +80,45 @@ def suggest(
                 },
             },
         }
+    if telegram is not None:
+        if not signals:
+            schema = {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["queries"],
+                "properties": {"queries": queries},
+            }
+        groups = tg_metrics.validated_groups(tg_metrics.signals())
+        counts = tg_metrics.totals()
+        props = schema["properties"]
+        props["telegram"] = {
+            "type": "array",
+            "minItems": 20,
+            "maxItems": 30,
+            "items": {"type": "string"},
+        }
+        props["diagnosis"] = {"type": "string", "enum": list(tg_metrics.DIAG)}
+        prompt += (
+            "\nAlso return telegram: 20-30 distinct public Telegram search keywords, "
+            "each one or two words, e.g. vpn bot, впн, vless. Use only "
+            + ", ".join(sorted(tg_metrics.WORDS))
+            + ". Include a protocol or VPN word. "
+            "Return diagnosis for individual discovery from aggregate counters only. "
+            "Use no_data only when all counters are zero. Counters: " + json.dumps(counts)
+        )
+        if groups:
+            props["botClasses"] = {
+                "type": "array",
+                "minItems": len(groups),
+                "maxItems": len(groups),
+                "items": {"type": "string", "enum": list(tg_metrics.TAGS)},
+            }
+            prompt += (
+                "\nReturn botClasses, one advisory label per public description signal group. "
+                "Use unknown if ambiguous. Never assume consent. Groups: "
+                + json.dumps(groups)
+            )
+        schema["required"] = list(props)
     response = client.post(
         ENDPOINT,
         headers={"x-goog-api-key": key},
@@ -90,6 +136,28 @@ def suggest(
     phrases = json.loads(
         "".join(p.get("text", "") for p in parts if not p.get("thought"))
     )
+    if telegram is not None:
+        if not isinstance(phrases, dict) or set(phrases) != set(schema["properties"]):
+            raise ValueError("schema")
+        hints = phrases.pop("botClasses", [])
+        if not isinstance(hints, list) or len(hints) != len(groups):
+            raise ValueError("schema")
+        labels = [
+            dict(signals=row, type=tg_metrics.category(tag, row))
+            for tag, row in zip(hints, groups)
+        ]
+        diagnosis = phrases.pop("diagnosis")
+        if diagnosis not in tg_metrics.DIAG:
+            raise ValueError("diagnosis")
+        if not any(counts.values()):
+            diagnosis = "no_data"
+        telegram.update(
+            telegram=tg_metrics.terms(phrases.pop("telegram")),
+            botClasses=labels,
+            diagnosis=diagnosis,
+        )
+        if not signals:
+            phrases = phrases["queries"]
     if signals:
         if (
             not isinstance(phrases, dict)

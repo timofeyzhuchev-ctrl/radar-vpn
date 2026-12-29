@@ -46,6 +46,8 @@ jobs:
         env:
           STORE_B64: ${{ secrets.STORE_B64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          RADAR_CERT_SHA256: ${{ vars.RADAR_CERT_SHA256 }}
+          RADAR_SIGNING_MODE: ${{ (inputs.publish || vars.RADAR_CERT_SHA256 != '' || secrets.STORE_B64 != '' || secrets.STORE_PASSWORD != '') && 'release' || 'preview' }}
       - name: Verify APK signing certificate
         env:
           RADAR_CERT_SHA256: ${{ vars.RADAR_CERT_SHA256 }}

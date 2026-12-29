@@ -229,8 +229,8 @@ def register(target, profile):
 
 
 async def discover_for_claim(db):
-    """Read profiles once across all installations. Do not send or click here."""
-    from . import discovery, ai_search
+    """One bounded discovery window. No trial button clicks during discovery."""
+    from . import discovery, ai_search, tg_metrics
 
     if not enabled() or secure.lock.locked() or time.time() < secure.cooldown:
         logging.warning("radar individual_discovery busy_or_offline")
@@ -250,13 +250,19 @@ async def discover_for_claim(db):
     term = terms[slot % len(terms)]
     if slot % 2:
         term = ai_search.trial_term(slot + 1, 2, term)
+    if ai_search.enabled:
+        term = tg_metrics.choose(ai_search.state, slot, term)
     try:
         async with asyncio.timeout(7):
             await secure.discover(
                 term, {x.casefold() for x in discovery.blocked}, individual_only=True
             )
-    except (TimeoutError, ValueError, OSError, errors.RPCError):
-        logging.warning("radar individual_discovery interrupted")
+    except TimeoutError:
+        tg_metrics.count("timeout")
+        logging.warning("radar individual_discovery interrupted reason=timeout")
+    except (ValueError, OSError, errors.RPCError):
+        tg_metrics.count("error")
+        logging.warning("radar individual_discovery interrupted reason=error")
     ready = providers()
     logging.warning("radar individual_discovery compatible=%d", len(ready))
     return ready

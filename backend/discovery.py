@@ -3,7 +3,7 @@
 import asyncio, re, time, os, ssl, html, json
 from urllib.parse import urlsplit, urljoin
 import httpx
-from . import secure, trials, forge, ai_search, public_insights
+from . import secure, trials, forge, ai_search, public_insights, tg_metrics
 from .telegram_source import rules
 
 RAW = "https://raw.githubusercontent.com/"
@@ -289,6 +289,8 @@ async def search(sources, log, force=False, *, generate=None):
                             trials.state.get("round", 0),
                             term,
                         )
+                    elif ai_search.enabled and cursor % 2:
+                        term = tg_metrics.choose(ai_search.state, cursor, term)
                     found = await asyncio.wait_for(secure.discover(term, skip), 30)
                     added = 0
                     for name, grant in found:
