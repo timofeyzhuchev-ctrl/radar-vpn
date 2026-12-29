@@ -36,6 +36,21 @@ def enabled():
     )
 
 
+def agreed(uid, text):
+    """Out-of-band agreements for specific Telegram IDs, never usernames."""
+    ids = os.getenv("RADAR_TRIAL_BOT_IDS", "").strip().split(",")
+    return (
+        type(uid) is int and uid > 0
+        and str(uid) in {v.strip() for v in ids}
+        and not bot_formats.RISK.search(text)
+        and not re.search(
+            r"запрещ|нельзя|не разреш|только|личн|персональн|автоспис|карт[ау]|недоступ|"
+            r"\b(?:no|not|only|private|personal|prohibited|forbidden|disabled|revoked|denied)\b",
+            text, re.I,
+        )
+    )
+
+
 def descriptor(target, profile):
     """Only an explicit public grant and both advertised RPCs count. No inference."""
     name = getattr(target, "username", None)
@@ -78,7 +93,13 @@ def descriptor(target, profile):
         return None
     command = candidates[0]
     policy = trials.policy(about + "\n" + commands[command[1:]] + "\n" + command)
-    if policy != command or not re.search(r"бесплат|free", commands[command[1:]], re.I):
+    description = commands[command[1:]]
+    if policy != command and not (
+        agreed(uid, about + "\n" + description)
+        and re.search(r"\bfree (?:vpn )?(?:trial|test)\b|\bбесплатн\w* (?:пробн|тест)", description, re.I)
+    ):
+        return None
+    if not re.search(r"бесплат|free", description, re.I):
         return None
     if re.search(
         r"отключ|недоступ|исключ|аннулир|карт[ау]|автопрод|на человека|персональн|ручн|\b(disabled|revoked|except|unavailable|manual|denied|per (user|person)|activation fee)\b",
@@ -134,7 +155,9 @@ def free_button(menu, uid, start):
         or menu.fwd_from or menu.via_bot_id or menu.media or getattr(menu, "noforwards", False)):
         return None
     text = menu.raw_text or ""
-    if bot_formats.RISK.search(text) or trials.policy(text + "\n/start") != "/start":
+    if bot_formats.RISK.search(text) or (
+        trials.policy(text + "\n/start") != "/start" and not agreed(uid, text)
+    ):
         return None
     found = []
     for row in menu.buttons or []:
@@ -145,8 +168,8 @@ def free_button(menu, uid, start):
             if (bot_formats.LABEL.fullmatch(label) or label in {
                 "попробовать бесплатно", "активировать бесплатный пробный период",
                 "подключить бесплатный пробный период", "получить бесплатный пробный доступ",
-            }) and isinstance(button.button, types.KeyboardButtonCallback) and (
-                not button.button.requires_password and button.button.data in
+            }) and isinstance(button.button, types.KeyboardInlineButton) and isinstance(button.button.type, types.InlineButtonTypeCallback) and (
+                not button.button.type.requires_password and button.button.type.data in
                 {c[1:].encode() for c in bot_formats.COMMANDS[:-1]}
             ):
                 found.append(button)

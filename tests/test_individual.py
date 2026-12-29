@@ -799,8 +799,8 @@ class Individual(unittest.IsolatedAsyncioTestCase):
         paid = Item(username="OtherVpnBot", id=1234, bot=True)
         def button():
             return Item(text="Попробовать бесплатно", click=AsyncMock(),
-                button=bot_partner.types.KeyboardButtonCallback(
-                    text="Попробовать бесплатно", data=b"trial"))
+                button=bot_partner.types.KeyboardInlineButton(
+                    text="Попробовать бесплатно", type=bot_partner.types.InlineButtonTypeCallback(data=b"trial")))
         good, bad = button(), button()
         def message(uid, text, btn):
             return Item(id=42, sender_id=uid, out=False, reply_to_msg_id=None,
@@ -826,3 +826,14 @@ class Individual(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(bot_partner.free_button(price, 1234, 41))
         offer.raw_text = "VPN free trial"
         self.assertIsNone(bot_partner.free_button(offer, 7521, 41))
+
+    async def test_agreement_pinned_to_id_no_magic_phrase(self):
+        tg = self.standard_bot()
+        self.profile.about = "VPN"
+        with patch.dict(os.environ, RADAR_TRIAL_BOT_IDS="*,75210"):
+            self.assertIsNone(bot_partner.descriptor(self.target, self.profile))
+        with patch.dict(os.environ, RADAR_TRIAL_BOT_IDS="1234, 7521"):
+            for text in ("Оплата 300 ₽", "только для личного пользования", "No automation"):
+                self.assertFalse(bot_partner.agreed(7521, text))
+            self.assertEqual((await self.call(self.a)).json()["phase"], "active")
+            tg.send_message.assert_awaited_once()
