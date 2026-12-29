@@ -9,6 +9,9 @@ import socket
 import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
+from types import SimpleNamespace as Item
+from telethon import functions
+from backend import bot_partner, trials
 import httpx
 import redis.asyncio as redis
 from backend import app, individual as personal, secure
@@ -378,3 +381,213 @@ class Individual(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(issued, restored)
         self.assertTrue(all(len(group) == 1 for group in issued))
         self.assertEqual(len(set().union(*issued)), len(devices))
+
+    def telegram(self):
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                RADAR_PRIVATE_OFFERS="1",
+                RADAR_EDGE="0",
+                RADAR_FREE_PARTNERS="[]",
+            )
+        )
+        tg = AsyncMock()
+        self.enterContext(
+            patch.multiple(
+                secure,
+                client=lambda: tg,
+                lock=asyncio.Lock(),
+                session=True,
+                cooldown=0,
+                current="online",
+                checked=0,
+            )
+        )
+        self.enterContext(
+            patch.object(trials, "state", {"phase": "idle", "enabled": True})
+        )
+        self.enterContext(patch.multiple(bot_partner, directory={}, POLL_DELAYS=(0,)))
+        target = Item(username="ExampleVpnBot", id=7521, bot=True)
+        self.target = target
+        self.profile = Item(
+            about=bot_partner.GRANT,
+            bot_info=Item(
+                description="",
+                commands=[
+                    Item(command=c, description="Free trial")
+                    for c in bot_partner.COMMANDS
+                ],
+            ),
+        )
+        tg.side_effect = lambda req: (
+            Item(chats=[], users=[target])
+            if isinstance(req, functions.contacts.SearchRequest)
+            else Item(full_user=self.profile)
+        )
+        tg.is_user_authorized.return_value = True
+        tg.get_entity.return_value = target
+        tg.send_message.return_value = Item(id=41)
+        self.overrides = {}
+
+        def reply(*args, **kwargs):
+            body = json.loads(tg.send_message.await_args.args[1].split(" ", 1)[1])
+            data = receipt(body, body["subject"][:20])
+            data.update(self.overrides)
+            return [
+                Item(
+                    raw_text=json.dumps(data),
+                    id=42,
+                    sender_id=7521,
+                    reply_to_msg_id=41,
+                    out=False,
+                    buttons=None,
+                    media=None,
+                    fwd_from=None,
+                    via_bot_id=None,
+                    edit_date=None,
+                )
+            ]
+
+        tg.get_messages.side_effect = reply
+        return tg
+
+    async def test_telegram_redis_ten_taps_two_devices_and_restart(self):
+        tg = self.telegram()
+        await self.call(self.a, "status")
+        await self.call(self.a, confirm=False)
+        tg.connect.assert_not_awaited()
+        await asyncio.gather(*(self.call(self.a) for _ in range(10)))
+        first = (await self.call(self.a, "status")).json()
+        self.assertEqual(first["phase"], "active")
+        health = await self.client.get("/health")
+        self.assertIs(health.json()["offersListed"], True)
+        self.assertNotIn("examplevpnbot", health.text.lower())
+        self.assertNotIn("tg_7521", health.text)
+        self.assertEqual(len(first["servers"]), 2)
+        self.assertEqual(first["remaining"], 9216)
+        tg.send_message.assert_awaited_once()
+        sent = tg.send_message.await_args.args[1]
+        self.assertTrue(sent.startswith("/radar_trial "))
+        self.assertNotIn(self.a, sent)
+        self.assertEqual(
+            set(json.loads(sent.split(" ", 1)[1])),
+            {"subject", "operation", "free_only", "auto_renew"},
+        )
+        await self.call(self.b)
+        tg.send_message.assert_awaited_once()
+        await self.db.delete(personal.PREFIX + "tg-send")
+        second = (await self.call(self.b)).json()
+        self.assertEqual(second["phase"], "active")
+        secret = first["servers"][0]["node"]["auth"]
+        self.assertNotIn(secret, json.dumps(second))
+        self.assertNotIn(secret, (await self.client.get("/v1/servers")).text)
+        bot_partner.directory.clear()
+        await self.db.delete(personal.PREFIX + "tg-send")
+        with patch.object(personal, "now", return_value=personal.now() + 90):
+            restored = (await self.call(self.a)).json()
+        self.assertEqual(restored["phase"], "active")
+        self.assertEqual(tg.send_message.await_count, 3)
+        self.assertEqual(
+            tg.send_message.await_args.args[1],
+            sent.replace("/radar_trial ", "/radar_status "),
+        )
+        self.send.assert_not_called()
+
+    async def test_telegram_uncertain_reply_is_never_claimed_again(self):
+        tg = self.telegram()
+        tg.get_messages.side_effect = None
+        tg.get_messages.return_value = []
+        self.assertEqual((await self.call(self.a)).json()["servers"], [])
+        await self.call(self.a)
+        tg.send_message.assert_awaited_once()
+        bot_partner.directory.clear()
+        await self.db.delete(personal.PREFIX + "tg-send")
+        with patch.object(personal, "now", return_value=personal.now() + 90):
+            await self.call(self.a)
+        self.assertEqual(tg.send_message.await_count, 2)
+        self.assertTrue(tg.send_message.await_args.args[1].startswith("/radar_status "))
+
+    async def test_telegram_no_ungranted_delivery_or_changed_bot(self):
+        tg = self.telegram()
+        self.profile.about = "Free VPN trial"
+        await self.call(self.a)
+        tg.send_message.assert_not_awaited()
+        for grant in [
+            bot_partner.GRANT + "\npaid",
+            bot_partner.GRANT + "\nзапрещено",
+            bot_partner.GRANT_RU + "\nОплата",
+        ]:
+            self.profile.about = grant
+            self.assertFalse(bot_partner.register(self.target, self.profile))
+        self.profile.about = bot_partner.GRANT_RU
+        self.assertTrue(bot_partner.register(self.target, self.profile))
+        tg.get_entity.return_value = Item(
+            id=9999, username=self.target.username, bot=True
+        )
+        await self.call(self.a)
+        tg.send_message.assert_not_awaited()
+        tg.get_entity.return_value = self.target
+        self.assertTrue(bot_partner.register(self.target, self.profile))
+        self.profile.about = "Free VPN trial"
+        await self.db.delete(personal.PREFIX + "tg-send")
+        await self.call(self.b)
+        tg.send_message.assert_not_awaited()
+        self.assertFalse(bot_partner.providers())
+
+    async def test_telegram_rejects_wrong_subject_prices_and_renewals(self):
+        tg = self.telegram()
+        for overrides in (
+            dict(subject="other"),
+            dict(operation="other"),
+            dict(charged_minor=1),
+            dict(auto_renew=True),
+            dict(redirect="https://example.invalid"),
+            dict(free_trial=False),
+        ):
+            await self.db.delete(personal.PREFIX + "tg-send")
+            self.overrides = overrides
+            self.assertEqual(
+                (await self.call(secrets.token_hex(36))).json()["servers"], []
+            )
+        self.assertEqual(tg.send_message.await_count, 6)
+        personal.probe.assert_not_called()
+
+    async def test_telegram_operator_switch_and_inbox_isolation(self):
+        from backend import telegram_source
+
+        tg = self.telegram()
+        trials.state["enabled"] = False
+        await self.call(self.a)
+        tg.connect.assert_not_awaited()
+        trials.state["enabled"] = True
+        trials.state["used"] = {"bot:old": self.target.id}
+        self.assertFalse(bot_partner.register(self.target, self.profile))
+        trials.state["used"] = {}
+        self.assertEqual((await self.call(self.a)).json()["phase"], "active")
+        self.assertTrue(
+            await self.db.exists("radar:personal:tg-inbox:" + str(self.target.id))
+        )
+        src = "bot:" + self.target.username
+        with patch.dict(telegram_source.rules, {src: dict(auto=True)}), patch.object(
+            telegram_source, "client", return_value=tg
+        ):
+            self.assertEqual(bot_partner.providers(), [])
+            with self.assertRaisesRegex(ValueError, "individual_inbox"):
+                await telegram_source.messages(src)
+        tg.send_message.assert_awaited_once()
+
+    async def test_telegram_refuse_ambiguous_reply_and_unsafe_receipts(self):
+        tg = self.telegram()
+        await self.call(self.a)
+        reply = tg.get_messages.side_effect()[0]
+        for key, value in [
+            ("sender_id", 1),
+            ("reply_to_msg_id", 2),
+            ("edit_date", 1),
+            ("buttons", [[1]]),
+            ("reply_markup", True),
+            ("raw_text", '{"status":"active","status":"expired"}'),
+        ]:
+            with patch.object(reply, key, value, create=True):
+                with self.assertRaises(ValueError):
+                    await bot_partner.receipt(reply, 41, 7521)

@@ -45,8 +45,8 @@ async def refresh(generate, log, cursor=1):
     try:
         cached = await secure.read(CACHE)
         if cached and 0 <= now - cached["at"] < DAY:
-            state = dict(cached, terms=search_terms.validated(cached["terms"]))
-            return state["terms"]
+            state = dict(cached, terms=prioritize(cached["terms"]))
+            return state["terms"] if enabled else []
         # Reserve the daily attempt before contacting Google, even across redeploys.
         if not await secure.remote.set(LEASE, "1", nx=True, ex=DAY):
             return []
@@ -58,7 +58,7 @@ async def refresh(generate, log, cursor=1):
     try:
         async with asyncio.timeout(22):
             result = await asyncio.to_thread(generate)
-            terms = search_terms.validated(result)
+            terms = prioritize(result)
         if not terms:
             raise ValueError()
         state = dict(
@@ -132,6 +132,22 @@ def guidance():
         successful=[x for x in ranked if valid[x]["new"]][:5],
         exhausted=[x for x in reversed(ranked) if not valid[x]["new"]][:5],
     )
+
+
+def prioritize(terms):
+    """Place both search goals in the next round. Keep other legal queries in rotation."""
+    terms = search_terms.validated(terms)
+    ranked = []
+    for words in (
+        {"reality", "russia", "russian", "multihop"},
+        {"trial", "trials", "api"},
+    ):
+        pick = next(
+            (q for q in terms if q not in ranked and set(q.split()) & words), None
+        )
+        if pick:
+            ranked.append(pick)
+    return ranked + [q for q in terms if q not in ranked]
 
 
 def catalog_term(kind, slot, default):

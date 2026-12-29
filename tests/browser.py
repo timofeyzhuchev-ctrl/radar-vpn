@@ -58,6 +58,7 @@ with tempfile.TemporaryDirectory() as folder:
                 time.sleep(3)
                 page.goto("http://127.0.0.1:18672/")
                 page.locator("#api").filter(has_text="Доступен").wait_for()
+                page.locator("#offers").filter(has_text="нет партнёров").wait_for()
                 assert page.evaluate("document.documentElement.scrollWidth<=390")
                 page.locator("#motion").click()
                 if os.environ.get("SITE_SCREEN"):

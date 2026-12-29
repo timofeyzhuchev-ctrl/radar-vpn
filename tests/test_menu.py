@@ -180,3 +180,16 @@ class MenuTests(unittest.IsolatedAsyncioTestCase):
             client.send_message.assert_awaited_once_with(
                 user, "/start trial", parse_mode=None
             )
+
+    async def test_more_free_terms_do_not_authorize_payment(self):
+        for text in [
+            "Попробовать VPN бесплатно на 3 дня",
+            "Test VPN free for 48 hours",
+            "Забрать пробник на 24 часа бесплатно",
+        ]:
+            callback = tg.types.InlineButtonTypeCallback(data=b"trial")
+            button = Item(text=text, button=Item(type=callback))
+            msg = Item(out=False, media=None, raw_text="VPN", buttons=[[button]])
+            self.assertEqual(tg.menu_actions(msg, {}), [button])
+            callback.data = b"checkout_trial"
+            self.assertEqual(tg.menu_actions(msg, {}), [])

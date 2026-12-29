@@ -23,7 +23,7 @@ VOCAB = frozenset(
         "servers server list nodes configs configurations provider providers api github "
         "aggregator feed feeds daily updated yaml json links mirrors directory catalog "
         "official trial trials integration developer documentation authorized redistribution client "
-        "auto verified checked active working global collection"
+        "auto verified checked active working global collection reality tcp vision russia russian multihop"
     ).split()
 )
 

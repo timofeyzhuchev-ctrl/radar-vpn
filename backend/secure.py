@@ -330,9 +330,9 @@ async def authorize(body):
                 await tg.disconnect()
 
 
-async def discover(term, skip=None):
+async def discover(term, skip=None, *, individual_only=False):
     from .telegram_source import permission
-    from . import trials
+    from . import trials, bot_partner
 
     global current, checked
     if not session or time.time() < cooldown:
@@ -375,12 +375,25 @@ async def discover(term, skip=None):
                     kind == "bot"
                     and skip is not None
                     and src.casefold() not in skip
-                    and trials.eligible(src)
+                    and (trials.eligible(src) or bot_partner.enabled())
                     and reviewed < 3
                 ):
                     reviewed += 1
                     try:
-                        cmd = await permission(tg, entry)
+                        profile = (
+                            await tg(functions.users.GetFullUserRequest(entry))
+                        ).full_user
+                        if bot_partner.register(entry, profile):
+                            if individual_only:
+                                break
+                            continue
+                        if individual_only:
+                            continue
+                        cmd = (
+                            await permission(tg, entry, profile)
+                            if trials.eligible(src)
+                            else None
+                        )
                         if cmd and not await tg.get_messages(entry, limit=1):
                             grant = dict(command=cmd, provider=entry.id, auto=True)
                     except errors.FloodWaitError:

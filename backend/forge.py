@@ -3,7 +3,7 @@
 import time, json, re
 from email.utils import parsedate_to_datetime
 import httpx
-from . import secure, ai_search
+from . import secure, ai_search, public_insights
 
 HOSTS = ("gitlab.com", "codeberg.org")
 records = {}
@@ -121,6 +121,10 @@ async def search(c, kind, log):
                     continue
                 raise
             reviewed += 1
+            if not public_insights.record(
+                kind + "/" + repo, entry.get("description"), text
+            ):
+                continue
             if FREE.search(text[:3000]) and not PAID.search(text[:1000]):
                 for link in urls(text, root)[:5]:
                     if link.startswith(root):

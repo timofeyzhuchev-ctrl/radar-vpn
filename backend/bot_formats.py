@@ -19,6 +19,10 @@ COMMANDS = (
     "/trial_access",
     "/get_free_trial",
     "/start_free_trial",
+    "/get_trial_vpn",
+    "/free_trial_vpn",
+    "/activate_free_trial",
+    "/try_free",
     "/start",
 )
 
@@ -31,6 +35,9 @@ LABEL = re.compile(
     r"|(?:try (?:vpn )?for free|(?:get |activate |start |claim )?(?:[1-9]\d?[- ]days? )?free (?:vpn|access|test|trial|vpn trial))"
     r"|(?:(?:включить|получить|активировать|запустить|попробовать) )?(?:тест|vpn|впн|пробник|пробный доступ) (?:на )?[1-9][0-9]? (?:час|часа|часов|день|дня|дней|суток) бесплатно"
     r"|(?:try|activate|claim|get|start) (?:a )?(?:free (?:vpn )?trial (?:for )?[1-9][0-9]? (?:hours?|days?)|[1-9][0-9]?[- ](?:hour|day)s? free (?:vpn )?trial)"
+    r"|(?:(?:получить|включить|активировать|забрать|попробовать) )?(?:бесплатный )?(?:пробный vpn|тестовый vpn|пробник|впн|vpn|тестовый доступ|пробную подписку) (?:на )?[1-9][0-9]? (?:ч|час|часа|часов|день|дня|дней|сутки|суток) бесплатно"
+    r"|(?:попробовать|протестировать) (?:vpn|впн) бесплатно(?: на [1-9][0-9]? (?:день|дня|дней|часа|часов))?"
+    r"|(?:try|test) (?:vpn )?free for [1-9][0-9]? (?:hours?|days?)"
     r"|(?:ücretsiz deneme|kostenlos testen|prueba gratis|essai gratuit|безкоштовний пробний період|спробувати безкоштовно)"
 )
 RISK = re.compile(

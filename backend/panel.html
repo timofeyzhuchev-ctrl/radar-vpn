@@ -37,7 +37,8 @@ input:not([type=checkbox]),select{width:100%;margin:5px 0 10px}input[type=checkb
 <p id="aiStatus" role="status">Проверяем настройки…</p>
 <label id="aiAutoRow" hidden><input type="checkbox" id="aiAuto"> Обновлять фразы раз в сутки при автоматическом поиске</label>
 <p id="aiTerms"></p>
-<p id="providerCount"></p>
+<p id="providerCount"></p><p id="tgDelivery"></p>
+<p>Gemini получает только словарные фразы и признаки открытой документации. Доступ к Telegram, ключам и активации подписок исключён. Поиск VLESS/REALITY не подтверждает страну сервера.</p>
 <details><summary>Признаки в описаниях и документации</summary><p>Подсказки Gemini требуют проверки. Повторное обнаружение не подтверждает работоспособность.</p><div id="insights"></div></details>
 <button type="button" id="aiSuggest" disabled>Предложить фразы</button>
 <p id="aiResult" role="status"></p><div id="aiPreview"></div></article>
@@ -87,6 +88,7 @@ function renderInsights(id,rows){
 function paint(d){
  const ai=d.geminiState||{}
  label('providerCount',d.partners?'Настроено партнёров для личной выдачи · '+d.partners:'Партнёры для личной выдачи не настроены. Без привязки доступен публичный каталог.')
+ label('tgDelivery',d.telegramDelivery?'Ботов с разрешением на отдельную выдачу · '+(d.telegramPartners||0)+'. Получение только по запросу устройства.':'Индивидуальная выдача Telegram отключена или сессия недоступна.')
  renderInsights("insights",d.insights)
  visible('aiAutoRow',d.geminiAllowed)
  if(!init)$('aiAuto').checked=!!d.geminiAuto

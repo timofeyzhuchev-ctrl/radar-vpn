@@ -11,10 +11,12 @@ ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-f
 PROMPT = (
     "Suggest up to 12 distinct short GitHub repository search queries for legal "
     "free public VPN directories published with permission to redistribute. "
+    "Include a query for Russia VLESS REALITY TCP, one for authorized provider trial APIs, "
+    "and one for public multihop nodes. Country words are only discovery clues. "
     "Include official free provider APIs, documented free trials with authorized automation, "
     "and legal public feeds for different protocols. Avoid payment, resellers, secrets, "
     "credentials and personal accounts. Do not output any domain names. "
-    "Output a JSON array of plain strings. Each has 2-6 words including free or public. "
+    "Use plain strings for each query. Each has 2-6 words including free or public. "
     "Choose words exclusively from: " + ", ".join(sorted(VOCAB))
 )
 
@@ -39,6 +41,38 @@ def suggest(
             "Classify these public documentation indicators as trial-api, public-feed, documentation, unclear, or exclude. "
             "Do not infer eligibility or approval. Signal lists: " + json.dumps(signals)
         )
+    # Constrain the model response independently of the local allowlist.
+    queries = {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 12,
+        "items": {"type": "string"},
+    }
+    schema = queries
+    if signals:
+        schema = {
+            "type": "object",
+            "required": ["queries", "classes"],
+            "additionalProperties": False,
+            "properties": {
+                "queries": queries,
+                "classes": {
+                    "type": "array",
+                    "minItems": len(signals),
+                    "maxItems": len(signals),
+                    "items": {
+                        "type": "string",
+                        "enum": [
+                            "trial-api",
+                            "public-feed",
+                            "documentation",
+                            "unclear",
+                            "exclude",
+                        ],
+                    },
+                },
+            },
+        }
     response = client.post(
         ENDPOINT,
         headers={"x-goog-api-key": key},
@@ -46,6 +80,7 @@ def suggest(
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {
                 "responseMimeType": "application/json",
+                "responseJsonSchema": schema,
                 "maxOutputTokens": 1500,
             },
         },
@@ -55,7 +90,14 @@ def suggest(
     phrases = json.loads(
         "".join(p.get("text", "") for p in parts if not p.get("thought"))
     )
-    if signals and isinstance(phrases, dict):
+    if signals:
+        if (
+            not isinstance(phrases, dict)
+            or set(phrases) != {"queries", "classes"}
+            or not isinstance(phrases["classes"], list)
+            or len(phrases["classes"]) != len(signals)
+        ):
+            raise ValueError("schema")
         if classifications is not None:
             classifications.extend(
                 public_insights.categories(phrases.get("classes"), signals)

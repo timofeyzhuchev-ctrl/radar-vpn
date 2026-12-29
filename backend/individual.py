@@ -1,4 +1,4 @@
-"""Opt-in individual providers. No Telegram owner, shared trial or public catalog access."""
+"""Per-installation delivery. Never export a shared trial or publish individual nodes."""
 
 import asyncio
 from datetime import datetime
@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import HTTPException
 
-from . import secure, adapters, subscription
+from . import secure, adapters, subscription, bot_partner
 from .probe import trace, probe
 from .protocols import identity
 
@@ -76,6 +76,8 @@ def providers():
                 for code in countries
             ):
                 continue
+            if re.fullmatch("tg_[0-9]+", p["name"]):
+                continue
             if p["kind"] == "device" and p.get("per_installation") is True:
                 endpoint(p["claim"])
                 endpoint(p["status"])
@@ -118,7 +120,7 @@ async def request(url, token=None, body=None, feed=False):
 
 async def subject_for(p, owner):
     installation = digest(p["name"] + ":" + owner)
-    if p["kind"] == "device":
+    if p["kind"] in ("device", "telegram"):
         return installation
     result = await request(
         p["eligibility"], p["eligibility_token"], {"installation": installation}
@@ -173,16 +175,13 @@ async def fetch(p, record, first):
         doc, (expiry, left) = await request(record["url"], feed=True)
         expiry = min(expiry or record["expires"], record["expires"])
     else:
-        raw = await request(
-            p["claim" if first else "status"],
-            p["token"],
-            {
-                "subject": subject,
-                "operation": operation,
-                "free_only": True,
-                "auto_renew": False,
-            },
+        body = dict(
+            subject=subject, operation=operation, free_only=True, auto_renew=False
         )
+        if p["kind"] == "telegram":
+            raw = await bot_partner.exchange(p, body, first)
+        else:
+            raw = await request(p["claim" if first else "status"], p["token"], body)
         if (
             raw.get("subject") != subject
             or raw.get("operation") != operation
@@ -275,8 +274,8 @@ async def access(auth, body):
         or (action == "claim" and body.get("confirm") is not True)
     ):
         raise HTTPException(400)
-    partners = providers()
-    if not partners:
+    partners = providers() + bot_partner.providers()
+    if not partners and not bot_partner.enabled():
         return view(None)
     db = secure.remote
     if db is None or not secure.shared:
@@ -330,8 +329,14 @@ async def perform(db, key, owner, partners, action, country):
     if not row or view(row)["phase"] == "expired":
         if action != "claim":
             return view(row)
+        if not partners:
+            partners = await bot_partner.discover_for_claim(db)
         for p in partners:
             if country and p.get("countries") and country not in p["countries"]:
+                continue
+            if p["kind"] == "telegram" and (
+                secure.cooldown > time.time() or secure.lock.locked()
+            ):
                 continue
             subject = await subject_for(p, owner)
             if not subject:
@@ -341,15 +346,22 @@ async def perform(db, key, owner, partners, action, country):
             marker = PREFIX + "used:" + operation
             if await db.exists(marker):
                 continue
+            if p["kind"] == "telegram" and not await db.set(
+                PREFIX + "tg-send", "1", nx=True, ex=15
+            ):
+                return {"phase": "unavailable", "servers": []}
             if not await db.set(key + ":cooldown", "1", nx=True, ex=60):
                 return {"phase": "checking", "servers": []}
             row = dict(
                 provider=p["name"],
+                kind=p["kind"],
                 subject=subject,
                 operation=operation,
                 at=now(),
                 reports=[],
             )
+            if p["kind"] == "telegram":
+                row["bot"] = p
             async with db.pipeline() as tx:
                 await tx.watch(marker)
                 if await tx.exists(marker):
@@ -364,9 +376,19 @@ async def perform(db, key, owner, partners, action, country):
             return view(row)
     else:
         p = next((x for x in partners if x["name"] == row["provider"]), None)
-        if not p:
+        # The encrypted installation row survives cold starts and directory expiry.
+        # Revalidate the current Telegram ID and permission before any status message.
+        if not p and row.get("kind") == "telegram" and bot_partner.enabled():
+            p = row.get("bot")
+        if not p or p["kind"] != row.get("kind", p["kind"]):
             return {"phase": "unavailable", "servers": []}
         if now() - row["at"] < 60:
+            return view(row)
+        if p["kind"] == "telegram" and (
+            secure.lock.locked()
+            or secure.cooldown > time.time()
+            or not await db.set(PREFIX + "tg-send", "1", nx=True, ex=15)
+        ):
             return view(row)
         row["at"] = now()
         await save()

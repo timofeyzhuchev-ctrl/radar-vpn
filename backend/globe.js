@@ -138,6 +138,9 @@ async function update(){
   $('regions').textContent=data.length;
   $('api').textContent=api.core?t('Доступен','Online'):t('Проверка недоступна','Checks offline');
   $('lamp').classList.toggle('ready',api.core&&data.length>0);
+  $('offers').textContent=api.offersListed===true
+    ?t('Есть партнёр по выдаче пробников. Доступ подтверждает провайдер.','Trial provider listed. Eligibility depends on the provider.')
+    :api.offersListed===false?t('Сейчас в каталоге нет партнёров по выдаче пробников.','No trial providers are currently listed.'):t('Статус пробников неизвестен.','Trial status unavailable.');
   $('places').replaceChildren();
   if(!data.some(x=>x.code===selected))selected='';
   for(const x of data){
@@ -150,6 +153,7 @@ async function update(){
   }
   caption();paint();
  }catch{
+  $('offers').textContent=t('Статус пробников неизвестен.','Trial status unavailable.');
   data=[];selected='';$('places').replaceChildren();paint();$('lamp').classList.remove('ready');
   $('count').textContent=$('regions').textContent='—';
   $('location').textContent=t('Проверка временно недоступна','Temporarily unavailable');$('api').textContent=t('Нет ответа','Unavailable');

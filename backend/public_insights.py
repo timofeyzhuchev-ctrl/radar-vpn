@@ -14,6 +14,10 @@ PATTERNS = {
     "restricted": r"private use|personal only|no redistribution|запрещ|только для личного",
     "documentation": r"documentation|документац|quickstart",
     "vless": r"\bvless\b",
+    "reality": r"\breality\b",
+    "vision": r"\bvision\b",
+    "tcp": r"\btcp\b",
+    "russia": r"\brussia(?:n)?\b|росси[яи]|🇷🇺",
     "vmess": r"\bvmess\b",
     "shadowsocks": r"shadowsocks",
     "trojan": r"\btrojan\b",
@@ -32,7 +36,9 @@ seen = {}
 def record(name, description, readme):
     text = (str(description or "")[:500] + " " + readme[:10000]).lower()
     flags = [key for key, pattern in PATTERNS.items() if re.search(pattern, text)]
-    if "free" not in flags or not re.fullmatch(r"[\w.-]+/[\w.-]+", name):
+    if "free" not in flags or not re.fullmatch(
+        r"(?:(?:gitlab\.com|codeberg\.org)/)?[\w.-]+(?:/[\w.-]+){1,4}", name
+    ):
         return False
     if "payment" in flags or "restricted" in flags:
         seen.pop(name, None)
@@ -71,6 +77,8 @@ def categories(data, groups):
             continue
         # Suggestions are for review only. Neither approval nor URLs come from the model.
         if tag == "trial-api" and not {"trial", "api"}.issubset(groups[i]):
+            tag = "unclear"
+        if tag == "public-feed" and "subscription" not in groups[i]:
             tag = "unclear"
         rows.append({"signals": groups[i], "type": tag})
     return rows

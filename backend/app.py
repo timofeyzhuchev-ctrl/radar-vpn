@@ -8,7 +8,15 @@ import httpx
 from .protocols import parse, rows, identity, resolve
 from .probe import probe, trace, XR
 from .telegram_source import box, messages, rules
-from . import ai_search, bot_formats, ios, search_terms, individual, public_insights
+from . import (
+    ai_search,
+    bot_formats,
+    ios,
+    search_terms,
+    individual,
+    public_insights,
+    bot_partner,
+)
 from . import (
     forge,
     secure,
@@ -279,6 +287,7 @@ async def persist():
             cursor=discover.cursor,
             custom_terms=discover.custom_terms,
             term_stats=ai_search.stats,
+            telegram_partners=bot_partner.directory,
             last_good=dict(sorted(last_good.items(), key=lambda pair: -pair[1])[:96]),
             gemini_auto=ai_search.enabled if gemini_allowed else None,
             public_cache=[
@@ -405,11 +414,15 @@ def next_batch(now, verified, budget, force=False):
     )[: budget // 2]
     free = available.difference(winners)
     priority = []
-    if budget >= 4 and cascade_hints and not any(
-        row.get("country") == "RU"
-        and row.get("node", {}).get("proto") == "vless"
-        and row.get("node", {}).get("network") in ("tcp", "raw")
-        for row in verified
+    if (
+        budget >= 4
+        and cascade_hints
+        and not any(
+            row.get("country") == "RU"
+            and row.get("node", {}).get("proto") == "vless"
+            and row.get("node", {}).get("network") in ("tcp", "raw")
+            for row in verified
+        )
     ):
         # Preserve the recheck queue, startup winners and total probe budget.
         # An untrusted label can earn at most two slots, never an API listing.
@@ -570,6 +583,7 @@ async def life(_):
         rules.update(saved["rules"])
         discover.cursor = saved.get("cursor", 0)
         ai_search.stats.update(saved.get("term_stats", {}))
+        bot_partner.directory.update(saved.get("telegram_partners", {}))
         try:
             discover.custom_terms[:] = search_terms.validated(
                 saved.get("custom_terms", [])
@@ -709,6 +723,13 @@ def admin(req: Request):
 async def health():
     return dict(
         version="7.1.21",
+        # Availability of a delivery channel only. Never expose partners or access data.
+        offersListed=bool(
+            not edge
+            and secure.shared
+            and secure.remote is not None
+            and (individual.providers() or bot_partner.providers())
+        ),
         openvpn=bool(shutil.which(os.getenv("RADAR_OPENVPN", "./radar-openvpn"))),
         stage=stage,
         last=last,
@@ -1034,7 +1055,9 @@ async def status():
         geminiAllowed=gemini_allowed,
         geminiAuto=ai_search.enabled,
         geminiState=ai_search.state,
-        partners=len(individual.providers()),
+        partners=len(individual.providers()) + len(bot_partner.providers()),
+        telegramPartners=len(bot_partner.providers()),
+        telegramDelivery=bot_partner.enabled(),
         insights=public_insights.overview(ai_search.state.get("classes", [])),
         termStats=ai_search.stats,
         autofind=autofind,

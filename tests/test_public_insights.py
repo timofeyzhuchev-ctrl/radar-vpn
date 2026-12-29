@@ -66,3 +66,41 @@ class PublicInsights(unittest.TestCase):
         self.assertEqual(
             insights.safe_groups([["private-id", "trial"]] * 12), [["trial"]] * 8
         )
+
+    def test_cascade_terms_schema_and_catalogue_privacy(self):
+        from backend import ai_search
+
+        for host in ("gitlab.com", "codeberg.org"):
+            self.assertTrue(
+                insights.record(
+                    host + "/foo/repo", "free Russia VLESS REALITY TCP Vision", ""
+                )
+            )
+        self.assertEqual(len(insights.batch()), 1)
+        for flag in ("russia", "reality", "tcp", "vision"):
+            self.assertIn(flag, insights.batch()[0])
+
+        def respond(req):
+            schema = json.loads(req.content)["generationConfig"]["responseJsonSchema"]
+            classes = schema["properties"]["classes"]
+            self.assertEqual((classes["minItems"], classes["maxItems"]), (1, 1))
+            self.assertNotIn(b"foo/repo", req.content)
+            result = dict(queries=["public vless tcp"], classes=[])
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {"content": {"parts": [{"text": json.dumps(result)}]}}
+                    ]
+                },
+            )
+
+        with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+            with self.assertRaises(ValueError):
+                suggest(client, "unused", groups=insights.batch())
+        self.assertEqual(
+            ai_search.prioritize(
+                ["public vpn", "free trial api", "free russia vless reality tcp"]
+            ),
+            ["free russia vless reality tcp", "free trial api", "public vpn"],
+        )

@@ -10,10 +10,17 @@ from .secure import box, client, lock
 rules = {}
 
 
-async def permission(tg, target):
-    data = (await tg(functions.users.GetFullUserRequest(target))).full_user
+async def permission(tg, target, data=None):
+    if data is None:
+        data = (await tg(functions.users.GetFullUserRequest(target))).full_user
     info = getattr(data, "bot_info", None)
     text = (data.about or "") + "\n" + (getattr(info, "description", None) or "")
+    # Never treat an installation-specific integration as a generic /start menu.
+    if any(
+        x.command in ("radar_trial", "radar_status")
+        for x in getattr(info, "commands", None) or []
+    ):
+        return None
     direct = trials.policy(text)
     if direct or os.getenv("RADAR_PRIVATE_OFFERS") != "1":
         return direct
@@ -45,6 +52,10 @@ async def messages(src, activate=False, diagnosis=None):
                 config = rules.get(src, {})
                 if not config.get("auto"):
                     return ""
+                if secure.remote is not None and await secure.remote.exists(
+                    "radar:personal:tg-inbox:" + str(target.id)
+                ):
+                    raise ValueError("individual_inbox")
                 if config.get("adapter") == "seven" and src == "bot:sevenvpn_bot":
                     from .seven import receive
 
