@@ -17,6 +17,29 @@ XR = os.getenv("XRAY", "./xray")
 SB = os.environ.get("SING_BOX")
 LO = "127.0.0.1"
 PAYLOAD = os.urandom(524288)
+AUTH = uuid.uuid4().hex
+
+
+class Resolver(socketserver.BaseRequestHandler):
+    # A test-only A record. No upstream DNS or external name resolution.
+    def handle(self):
+        msg, sock = self.request
+        if msg[12:] != b"\x03www\x07youtube\x03com\x00\x00\x01\x00\x01":
+            return
+        self.server.observed.append(self.client_address[0])
+        header = msg[:2] + bytes.fromhex("81800001000100000000")
+        answer = bytes.fromhex("c00c000100010000001e0004c0000201")
+        sock.sendto(header + msg[12:] + answer, self.client_address)
+
+
+def dns_probe(resolver, n):
+    before = len(resolver.observed)
+    subprocess.run(
+        ["java", "-cp", os.environ["RADAR_CP"], "net.radarvpn.tv.MultiHopTest", "udp", str(n)],
+        env=dict(os.environ, RADAR_LAB_AUTH=AUTH), check=True, timeout=8,
+    )
+    assert resolver.observed[before:] == ["127.0.0.3"], "UDP did not use exit"
+
 
 
 def port():
@@ -103,7 +126,9 @@ def client(pair, n, engine):
             ["java", "-cp", os.environ["RADAR_CP"], "net.radarvpn.tv.MultiHopTest", "lab"],
             input=json.dumps(pair), text=True, timeout=8))
         return dict(log=dict(loglevel="none"),
-                    inbounds=[dict(protocol="socks", listen=LO, port=n)], outbounds=obs)
+                    inbounds=[dict(protocol="socks", listen=LO, port=n,
+                        settings=dict(auth="password", accounts=[dict(user="radar", **{"pass": AUTH})],
+                                      ip=LO, udp=True))], outbounds=obs)
 
     def hop(h, tag):
         return dict(type="vless", tag=tag, server=LO, server_port=h["port"],
@@ -117,9 +142,10 @@ def client(pair, n, engine):
                 outbounds=[b, a], route=dict(final="exit"))
 
 
-def probe(http, n, expected=True):
+def probe(http, n, engine, expected=True):
     before = len(http.observed)
-    r = subprocess.run(["curl", "--noproxy", "", "--proxy", f"socks5h://{LO}:{n}",
+    login = ["--proxy-user", "radar:" + AUTH] if engine == XR else []
+    r = subprocess.run(["curl", *login, "--noproxy", "", "--proxy", f"socks5h://{LO}:{n}",
                         "--max-time", "4", "-sf", f"http://{LO}:{http.server_port}/test"],
                        stdout=subprocess.PIPE, timeout=6)
     if expected:
@@ -129,7 +155,7 @@ def probe(http, n, expected=True):
         assert r.returncode in (28, 52, 56, 97) and len(http.observed) == before, "unexpected fallback"
 
 
-def run(http, decoy, engine, vision):
+def run(http, resolver, decoy, engine, vision):
     a, first = server(decoy, False, vision)
     b, last = server(decoy, True, vision)
     # Allow exactly the next loopback listener. Keep all other destinations blocked.
@@ -137,22 +163,36 @@ def run(http, decoy, engine, vision):
         config["outbounds"][0]["settings"] = dict(firewall=[
             dict(action="allow",network="tcp",ip=["127.0.0.1/32"],port=str(target)),
             dict(action="block",network="tcp,udp")])
+    # Translate only the lab DNS probe at the exit. Forwarding is restricted
+    # to the controlled loopback listener, including on negative paths.
+    dns_port = resolver.server_address[1]
+    last["outbounds"].append(dict(
+        protocol="freedom", tag="resolver", sendThrough="127.0.0.3",
+        settings=dict(redirect=f"{LO}:{dns_port}", firewall=[
+            dict(action="allow", network="udp", ip=["127.0.0.1/32"], port=str(dns_port)),
+            dict(action="block", network="tcp,udp")])))
+    last["routing"]["rules"].insert(0, dict(
+        type="field", network="udp", source=["127.0.0.2/32"], ip=["1.1.1.1/32"],
+        port="53", outboundTag="resolver"))
     n = port()
     cfg = client([a, b], n, engine)
     with core(first, a["port"]) as entry, core(last, b["port"]) as exit_proc:
         with core(cfg, n, engine):
-            probe(http, n)
+            probe(http, n, engine)
+            if engine == XR:
+                dns_probe(resolver, n)
+                print("Android Direct.dns via two VLESS hops and test-only UDP resolver passed")
             terminate(entry)
-            probe(http, n, False)
+            probe(http, n, engine, False)
         # Rebuild the client controller on failover, just like Android. In-flight
         # retries from an old controller must not overlap the next measurement.
         with core(first, a["port"]):
             with core(cfg, n, engine):
-                probe(http, n)
+                probe(http, n, engine)
                 terminate(exit_proc)
-                probe(http, n, False)
+                probe(http, n, engine, False)
             with core(last, b["port"]), core(cfg, n, engine):
-                probe(http, n)
+                probe(http, n, engine)
     print(Path(engine).name, "Vision" if vision else "VLESS", "REALITY",
           "3 × 524288 bytes, exit source verified, both outages blocked, both restarts passed")
 
@@ -174,20 +214,22 @@ def main():
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
                         "-days", "1", "-subj", "/CN=radar.test", "-keyout", key,
                         "-out", cert], check=True, timeout=10, stderr=subprocess.DEVNULL)
-        with socketserver.ThreadingTCPServer((LO, 0), Cover) as cover:
+        with socketserver.ThreadingTCPServer((LO, 0), Cover) as cover, socketserver.UDPServer((LO, 0), Resolver) as resolver:
+            resolver.observed = []
             cover.daemon_threads = True
             cover.ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             cover.ctx.load_cert_chain(cert,key)
             cover.ctx.set_alpn_protocols(["h2"])
             cover.ctx.set_ecdh_curve("X25519")
             http.observed = []
-            for srv in (cover, http):
+            for srv in (cover, http, resolver):
                 threading.Thread(target=srv.serve_forever, daemon=True).start()
             try:
                 for engine in filter(None, [XR, SB]):
                     for vision in (False, True):
-                        run(http, cover.server_address[1], engine, vision)
+                        run(http, resolver, cover.server_address[1], engine, vision)
             finally:
+                resolver.shutdown()
                 cover.shutdown()
                 http.shutdown()
 

@@ -134,6 +134,10 @@ public final class MultiHopTest {
       run();
       return;
     }
+    if (args[0].equals("udp")) {
+      Direct.dns(Integer.parseInt(args[1]), System.getenv("RADAR_LAB_AUTH"));
+      return;
+    }
     // Fixtures for the isolated loopback test, never deployed to an APK.
     JSONArray nodes =
         new JSONArray(new BufferedReader(new InputStreamReader(System.in)).readLine());

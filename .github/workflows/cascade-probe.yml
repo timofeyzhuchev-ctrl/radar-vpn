@@ -1,0 +1,39 @@
+name: Multi-Hop • check both directions in the exact 7.2 candidate
+on:
+  push:
+    branches: [main]
+    paths: ['tests/multihop/emulator.py', '.github/workflows/cascade-probe.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 13
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52412698547
+          name: radar-apk
+          path: build
+      - run: |
+          echo '364ad3110c97090619916f386ce759a63dcee9166c97bf11aeea79c583d5a080  build/RadarVPN.apk' | sha256sum -c -
+          echo 'afb50c20935a16a748da1c8c110571ef2c58c49eb6f69a9b9e412a4430fef070  build/RadarCheck.apk' | sha256sum -c -
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          target: default
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
+          script: |
+            adb install build/RadarVPN.apk
+            adb install build/RadarCheck.apk
+            PYTHONPATH=tests/device python -u tests/multihop/emulator.py
