@@ -1124,3 +1124,43 @@ class Individual(unittest.IsolatedAsyncioTestCase):
         ]:
             btn.text = name
             self.assertEqual(ot.choices([msg]), [])
+
+    async def test_registered_bot_bound_https_feed(self):
+        tg = self.standard_bot()
+        url = "https://sub.example.test/sub/secretSubscriptionLink"
+        self.reply.raw_text = "Free trial\n" + url
+        nodes = {
+            "edge": {"proto": "trojan", "host": "edge.invalid", "auth": "private-auth"}
+        }
+        with patch.object(
+            personal.subscription, "download", new_callable=AsyncMock
+        ) as get:
+            get.return_value = (nodes, personal.now() + 120, 5000)
+            data = (await self.call(self.a)).json()
+            self.assertEqual(data["phase"], "active")
+            self.assertEqual(data["remaining"], 5000)
+            self.assertNotIn(url, str(data))
+            get.assert_awaited_once_with(url, private=True)
+        tg.send_message.assert_awaited_once()
+        for unsafe in [
+            url + "?pay=1",
+            url.replace("/sub/", "/checkout/"),
+            url + " " + url,
+            "Оплатите " + url,
+            url.replace("https://", "http://"),
+        ]:
+            self.reply.raw_text = unsafe
+            self.assertIsNone(
+                bot_partner.subscription_link(self.reply, {"single": "/trial"}, {})
+            )
+
+    def test_encoded_feed_diagnostic_has_no_credentials(self):
+        import base64
+
+        clear = "vless://private-secret@hidden.invalid:443?security=reality&type=xhttp#label"
+        encoded = base64.b64encode(clear.encode()).decode()
+        with self.assertLogs(level="WARNING") as logs:
+            self.assertEqual(personal.subscription.private_format(encoded), clear)
+        self.assertIn("type_xhttp", str(logs.output))
+        for private in (encoded, "private-secret", "hidden.invalid", "label"):
+            self.assertNotIn(private, str(logs.output))

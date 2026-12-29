@@ -164,6 +164,16 @@ async def fetch(p, record, first, save=None):
         expiry, left, doc = await bot_partner.exchange(
             p, None, first, record=record, save=save
         )
+        if isinstance(doc, bot_partner.SubscriptionLink):
+            # No Telegram lock during DNS, HTTPS or parsing. The original URL stays in the sealed row.
+            records, until, remaining = await subscription.download(
+                doc.url, private=True
+            )
+            if not until or until > now() + 366 * 86400 or not records:
+                raise ValueError("feed")
+            expiry = min(expiry or until, until)
+            quotas = [x for x in (left, remaining) if x >= 0]
+            return expiry, min(quotas, default=-1), list(records.values())
     elif p["kind"] == "hex":
         if first:
             receipt = hex_receipt(

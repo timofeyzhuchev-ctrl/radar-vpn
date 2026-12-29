@@ -105,6 +105,83 @@ async def acquire(src, activate, allowed):
     )
 
 
+def private_format(doc):
+    """Bounded classification only. Never log message content or endpoint fields."""
+    import logging
+    from .protocols import decode
+    from urllib.parse import parse_qs
+
+    text = doc.strip()
+    decoded = False
+    if "://" not in text and not text.startswith(("[", "{", "proxies:")):
+        try:
+            text = decode(text).strip()
+            decoded = True
+        except (ValueError, UnicodeError):
+            pass
+    flags = []
+    for name, pattern in (
+        ("device", "hwid|идентификатор устройства|device.?id|лимит устройств"),
+        (
+            "client",
+            "обновите приложение|unsupported client|не поддерживается|установите happ|неподдерживаем",
+        ),
+        ("inactive", "просрочен|ист[её]к|expired|неактивн"),
+        ("json", r"^\s*[\[{]"),
+        ("clash", r"(?m)^proxies:"),
+        ("xray", r'"streamSettings"'),
+        ("singbox", r'"server_port"'),
+        ("html", "<html"),
+        ("happ", "happ://"),
+        ("base64", r"^[A-Za-z0-9_+/=-]{30,}$"),
+    ):
+        if re.search(pattern, text, re.I):
+            flags.append(name)
+    for proto in (
+        "vless",
+        "vmess",
+        "ss",
+        "trojan",
+        "hysteria2",
+        "hy2",
+        "tuic",
+        "wireguard",
+    ):
+        n = text.count(proto + "://")
+        if n:
+            flags.append(proto + str(n))
+    issues = set()
+    for link in re.findall(r'vless://[^<>"\s]+', text)[:64]:
+        try:
+            u = urlsplit(link)
+            q = parse_qs(u.query)
+            for key, options in (
+                (
+                    "type",
+                    ("tcp", "raw", "grpc", "ws", "xhttp", "httpupgrade", "splithttp"),
+                ),
+                ("security", ("tls", "reality", "none")),
+            ):
+                v = q.get(key, [""])[0]
+                issues.add(key + "_" + (v if v in options else "other"))
+            if not u.port or not u.hostname:
+                issues.add("endpoint")
+            if u.hostname and ":" in u.hostname:
+                issues.add("ipv6")
+            if q.get("security") == ["reality"] and len(q.get("pbk", [""])[0]) != 43:
+                issues.add("key_length")
+            if not re.fullmatch(r"[a-fA-F0-9-]{32,36}", u.username or ""):
+                issues.add("uuid_format")
+        except ValueError:
+            issues.add("invalid_uri")
+    logging.warning(
+        "radar trial_shape decoded=%d flags=%s",
+        decoded,
+        "_".join(flags + sorted(issues)) or "unknown",
+    )
+    return text if decoded else doc
+
+
 async def download(url, private=False):
     import logging
 
@@ -136,11 +213,13 @@ async def download(url, private=False):
             )
         )
         logging.warning("radar trial_format_%s", kind)
-    return (
-        await asyncio.to_thread(private_records, buf.decode("utf-8-sig"), 64),
-        exp,
-        left,
-    )
+    doc = buf.decode("utf-8-sig")
+    records = await asyncio.to_thread(private_records, doc, 64)
+    if private and not records:
+        expanded = await asyncio.to_thread(private_format, doc)
+        if expanded != doc and expanded.lstrip().startswith(("{", "proxies:")):
+            records = await asyncio.to_thread(private_records, expanded, 64)
+    return records, exp, left
 
 
 async def refresh_feed(snapshot, log):

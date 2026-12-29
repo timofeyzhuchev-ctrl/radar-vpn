@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import time
+from typing import NamedTuple
 
 from telethon import errors, functions, types
 
@@ -332,6 +333,33 @@ async def receipt(message, sent, uid):
     return raw
 
 
+class SubscriptionLink(NamedTuple):
+    url: str
+
+
+def subscription_link(reply, partner, record):
+    """Accept a single bound subscription receipt, never follow menu or checkout URLs."""
+    from . import seven
+
+    if not partner.get("single") or reply.media is not None:
+        return None
+    body = (reply.raw_text or "").strip()
+    # Only the dedicated subscription route. No redirects, query strings or credentials.
+    links = re.findall(r"https?://\S+",body,re.I)
+    if len(links)!=1:
+        return None
+    url=links[0]
+    if (not seven.valid_feed(url) or
+        not re.fullmatch(r"https://[a-z0-9.-]+/(?:sub|subscription)/[a-zA-Z0-9_~-]{16,192}",url)
+        or url != record.get("feed_url",url)):
+        return None
+    caption=body.replace(url,"")
+    if ("://" in caption or restricted(caption) or
+        re.search(r"уже|ист[её]к|исчерпан|отозван|закончился|expired|revoked|used",caption,re.I)):
+        return None
+    return SubscriptionLink(url)
+
+
 async def single_delivery(tg, target, partner, record, first, save, permitted):
     """One advertised command for the entire bot. Status reads the exact reply only."""
     from . import telegram_source, subscription
@@ -381,6 +409,11 @@ async def single_delivery(tg, target, partner, record, first, save, permitted):
             or reply.id != record.get("reply_id", reply.id)
         ):
             raise ValueError("unbound")
+        link = subscription_link(reply, partner, record)
+        if link:
+            record.update(reply_id=reply.id, feed_url=link.url)
+            await save()
+            return subscription.quota(reply.raw_text) + (link,)
         text = reply.raw_text or ""
         if bot_formats.RISK.search(text) or re.search(
             r"\b(?:already|existing|expired|revoked|used)\b|уже|ист[её]к|исчерпан|подтверж|карт[ау]|автопрод|https?://",
