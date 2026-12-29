@@ -917,7 +917,7 @@ class Individual(unittest.IsolatedAsyncioTestCase):
 
         tg.get_messages.side_effect = messages
 
-        async def download(url, private):
+        async def download(url, private, **kwargs):
             self.assertTrue(private)
             return (
                 {"x": {"proto": "trojan", "host": "edge.invalid", "auth": url[-2:]}},
@@ -1164,3 +1164,40 @@ class Individual(unittest.IsolatedAsyncioTestCase):
         self.assertIn("type_xhttp", str(logs.output))
         for private in (encoded, "private-secret", "hidden.invalid", "label"):
             self.assertNotIn(private, str(logs.output))
+
+    async def test_owner_device_only_on_explicit_hwid_challenge_and_never_rotated(self):
+        from backend import owner_trial as ot
+
+        self.telegram()
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                RENDER_SERVICE_ID="test-deployment",
+                RADAR_OWNER_WINDOW=personal.digest(self.a)
+                + ":"
+                + str(personal.now() + 700),
+            )
+        )
+        saved = AsyncMock()
+        owner = personal.digest(self.a)
+        row = {"url": "https://sub.example.test/sub/testSubscriptionValue"}
+        answer = ({"test": {}}, personal.now() + 60, 100)
+        download = AsyncMock(
+            side_effect=[ot.subscription.DeviceRequired(), answer, answer]
+        )
+        with patch.object(ot.subscription, "download", download):
+            for _ in range(2):
+                await ot.fetch(ot.BOTS[0], owner, row, False, saved)
+            with patch.dict(os.environ, RENDER_SERVICE_ID="changed"):
+                with self.assertRaises(ValueError):
+                    await ot.fetch(ot.BOTS[0], owner, row, False, saved)
+        calls = [c.kwargs["owner_device"] for c in download.await_args_list]
+        self.assertEqual(calls, [None, row["server_device"], row["server_device"]])
+        self.assertNotEqual(row["server_device"], ot.server_device(ot.BOTS[1]))
+        with self.assertRaises(ot.subscription.DeviceRequired):
+            ot.subscription.device_check({"x-hwid-not-supported": "true"}, False)
+        for code in ("x-hwid-limit", "x-hwid-max-devices-reached"):
+            with self.assertRaisesRegex(ValueError, "device_limit"):
+                ot.subscription.device_check(
+                    {code: "true", "x-hwid-not-supported": "true"}, False
+                )

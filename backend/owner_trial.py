@@ -6,6 +6,7 @@ by installation digest and expires. Nothing runs on startup or on status.
 
 import asyncio
 import hmac
+import hashlib
 import logging
 import os
 import re
@@ -585,13 +586,39 @@ async def acquire(name, owner, row, first, save, resume):
             await tg.disconnect()
 
 
+def server_device(name):
+    service = os.getenv("RENDER_SERVICE_ID", "")
+    if not service or name not in BOTS:
+        raise ValueError("no_device")
+    return hashlib.sha256(
+        ("radar-linux-v1:" + service + ":" + name).encode()
+    ).hexdigest()
+
+
 async def fetch(name, owner, row, first, save, resume=False):
     try:
         if not row.get("url"):
             await acquire(name, owner, row, first, save, resume)
         if not row.get("url") or not enrolled(owner) or not allowed(name):
             raise ValueError("missing")
-        records, end, remaining = await subscription.download(row["url"], private=True)
+        device = row.get("server_device")
+        if device and device != server_device(name):
+            raise ValueError("moved")
+        try:
+            records, end, remaining = await subscription.download(
+                row["url"], private=True, owner_device=device, detect_device=True
+            )
+        except subscription.DeviceRequired:
+            if device or not enrolled(owner) or not allowed(name):
+                raise
+            row["server_device"] = server_device(name)
+            await save()
+            log("device_required")
+            records, end, remaining = await subscription.download(
+                row["url"], private=True, owner_device=row["server_device"]
+            )
+        if end:
+            log("expires=%d live=%d" % (end, end > time.time() and remaining != 0))
         log("records=%d expiry=%d" % (len(records), bool(end)))
         if not records or not end or end > time.time() + 366 * 86400:
             raise ValueError("invalid_feed")

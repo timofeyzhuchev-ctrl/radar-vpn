@@ -109,7 +109,7 @@ def private_format(doc):
     """Bounded classification only. Never log message content or endpoint fields."""
     import logging
     from .protocols import decode
-    from urllib.parse import parse_qs
+    from urllib.parse import parse_qs, unquote_plus
 
     text = doc.strip()
     decoded = False
@@ -119,8 +119,20 @@ def private_format(doc):
             decoded = True
         except (ValueError, UnicodeError):
             pass
+    labels = " ".join(
+        unquote_plus(t.split("#", 1)[1][:512])
+        for t in text.splitlines()[:64]
+        if "#" in t
+    )
     flags = []
     for name, pattern in (
+        (
+            "client_hint",
+            "приложен|unsupported|not supported|другой клиент|install|скачайте|используйте|обновите",
+        ),
+        ("device_hint", "hwid|device|устройств"),
+        ("quota_hint", "exhausted|законч|трафик|лимит|не актив"),
+        ("local_hint", r"@(127\.|0\.0\.0\.0|localhost:)"),
         ("device", "hwid|идентификатор устройства|device.?id|лимит устройств"),
         (
             "client",
@@ -135,7 +147,7 @@ def private_format(doc):
         ("happ", "happ://"),
         ("base64", r"^[A-Za-z0-9_+/=-]{30,}$"),
     ):
-        if re.search(pattern, text, re.I):
+        if re.search(pattern, text + " " + labels, re.I):
             flags.append(name)
     for proto in (
         "vless",
@@ -147,7 +159,7 @@ def private_format(doc):
         "tuic",
         "wireguard",
     ):
-        n = text.count(proto + "://")
+        n = len(re.findall(r"(?<![a-z])" + proto + "://", text))
         if n:
             flags.append(proto + str(n))
     issues = set()
@@ -182,19 +194,54 @@ def private_format(doc):
     return text if decoded else doc
 
 
-async def download(url, private=False):
+class DeviceRequired(ValueError):
+    """Provider requests device identification before returning subscription nodes."""
+
+
+def device_check(headers, registered):
+    if any(
+        headers.get(h, "").lower() == "true"
+        for h in ("x-hwid-max-devices-reached", "x-hwid-limit")
+    ):
+        raise ValueError("device_limit")
+    if headers.get("x-hwid-not-supported", "").lower() == "true":
+        if registered:
+            raise ValueError("device_not_accepted")
+        raise DeviceRequired("device_required")
+
+
+async def download(url, private=False, *, owner_device=None, detect_device=False):
     import logging
 
     opts = {}
     if private:
         url, opts = await seven.pinned(url)
         logging.warning("radar trial_feed_validated")
+        if owner_device:
+            if not re.fullmatch("[0-9a-f]{64}", owner_device):
+                raise ValueError("device_id")
+            opts["headers"].update(
+                {
+                    "x-hwid": owner_device,
+                    "x-device-os": "Linux",
+                    "x-device-model": "Render server",
+                    "User-Agent": "RadarVPN/7.2 (Linux; server)",
+                }
+            )
     async with httpx.AsyncClient(
         timeout=9, follow_redirects=False, trust_env=False
     ) as c:
         async with c.stream("GET", url, **opts) as r:
             if private:
                 logging.warning("radar trial_feed_http_%d", r.status_code)
+                if detect_device or owner_device:
+                    logging.warning(
+                        "radar trial_device requested=%d active=%d limited=%d",
+                        r.headers.get("x-hwid-not-supported") == "true",
+                        r.headers.get("x-hwid-active") == "true",
+                        r.headers.get("x-hwid-max-devices-reached") == "true",
+                    )
+                    device_check(r.headers, bool(owner_device))
             r.raise_for_status()
             exp, left = quota(r.headers.get("subscription-userinfo", "").lower())
             buf = bytearray()
