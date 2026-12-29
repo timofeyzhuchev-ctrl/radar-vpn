@@ -48,7 +48,64 @@ public final class MultiHopTest {
     }
   }
 
+  static void recovery() throws Exception {
+    check(Direct.ruHint("vless://test#%F0%9F%87%B7%F0%9F%87%BA"));
+    check(Direct.ruHint("vless://test#%D0%9C%D0%BE%D1%81%D0%BA%D0%B2%D0%B0"));
+    check(Direct.ruHint("vless://test#RU-01"));
+    check(!Direct.ruHint("vless://test.ru#Brussels"));
+    check(!Direct.ruHint("vless://test#Russia%"));
+    check(!Direct.ruHint("vless://test.ru"));
+    check(!Direct.ruHint("https://test#RU"));
+    JSONObject ru = server("RU", 1), de = server("DE", 2);
+    JSONArray catalog = new JSONArray().put(de);
+    for (String key : new String[] {"trial", "lease", "private", "individual"})
+      catalog.put(server("RU", 9).put(key, false));
+    List<JSONObject> clean =
+        Net.decode(new JSONObject().put("servers", catalog).toString(), Net.PRIMARY);
+    check(clean.size() == 1 && clean.get(0).getString("id").equals("s2"));
+    List<JSONObject> nodes = Arrays.asList(ru, de, server("RU", 3), server("DE", 4));
+    for (int direction : new int[] {1, 2}) {
+      List<JSONObject> pairs = MultiHop.select(nodes, direction, "DE", 0, false);
+      JSONObject failed = pairs.get(0), independent = pairs.get(3);
+      MultiHop.diversify(pairs);
+      check(pairs.get(0) == failed && pairs.get(1) == independent);
+      pairs.add(de);
+      pairs.add(MultiHop.copy(independent));
+      pairs.add(
+          MultiHop.select(Arrays.asList(ru, server("PL", 6)), direction, "", 0, false).get(0));
+      pairs.add(MultiHop.select(nodes, 3 - direction, "", 0, false).get(0));
+      pairs.add(
+          MultiHop.select(Arrays.asList(ru, server("DE", 7)), direction, "", 0, false)
+              .get(0)
+              .put("expires", Net.now() - 1));
+      JSONObject alias = server("DE", 8);
+      alias.getJSONObject("node").put("host", de.getJSONObject("node").getString("host"));
+      pairs.add(MultiHop.select(Arrays.asList(ru, alias), direction, "", 0, false).get(0));
+      List<JSONObject> next =
+          MultiHop.replacements(failed, pairs, direction, "DE", Collections.emptySet());
+      check(next.size() == 3 && next.get(0) == independent);
+      check(
+          next.stream().allMatch(row -> MultiHop.matches(row, direction, "DE") && Net.valid(row)));
+      Set<String> skipped = new HashSet<>();
+      for (JSONObject row : next) skipped.add(row.getString("id"));
+      check(MultiHop.replacements(failed, pairs, direction, "DE", skipped).isEmpty());
+      check(
+          MultiHop.replacements(failed, pairs, direction, "US", Collections.emptySet()).isEmpty());
+      next.get(2).put("tested", Net.now());
+      check(
+          MultiHop.replacements(
+                      failed,
+                      next,
+                      direction,
+                      "DE",
+                      Collections.singleton(independent.optString("id")))
+                  .get(0)
+              == next.get(2));
+    }
+  }
+
   static void run() throws Exception {
+    recovery();
     JSONObject ru = server("RU", 1).put("expires", Net.now() + 60), de = server("DE", 2);
     List<JSONObject> pool = Arrays.asList(ru, de, server("GB", 3), ru);
     check(MultiHop.select(pool, 1, "", 0, false).size() == 2);
@@ -147,6 +204,19 @@ public final class MultiHopTest {
       for (String k : new String[] {"auth", "pbk", "port", "flow"}) n.put(k, src.get(k));
     }
     MultiHop pair = (MultiHop) MultiHop.select(Arrays.asList(a, b), 1, "", 0, false).get(0);
+    if (nodes.length() == 3) {
+      // Third element designates the failed leg, not a third hop. Selection runs
+      // before loopback substitution, with distinct synthetic public fixture IPs.
+      boolean entry = nodes.getString(2).equals("entry");
+      JSONObject old = server(entry ? "RU" : "DE", 3);
+      JSONObject broken =
+          MultiHop.select(Arrays.asList(old, entry ? b : a), 1, "DE", 0, false).get(0);
+      pair =
+          (MultiHop)
+              MultiHop.replacements(
+                      broken, Arrays.asList(broken, pair), 1, "DE", Collections.emptySet())
+                  .get(0);
+    }
     JSONArray obs = MultiHop.outbounds(pair, Net.route(pair));
     for (int i = 0; i < 2; i++)
       obs.getJSONObject(i).getJSONObject("settings").put("address", "127.0.0.1");

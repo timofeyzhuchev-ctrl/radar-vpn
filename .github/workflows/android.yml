@@ -152,10 +152,68 @@ jobs:
           name: candidate-tv-${{ matrix.target }}-${{ matrix.size }}
           path: 'screen-*.png'
 
+  cascade:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 13
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: radar-apk
+          path: build
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          target: default
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
+          script: |
+            adb install build/RadarVPN.apk
+            adb install build/RadarCheck.apk
+            PYTHONPATH=tests/device python -u tests/multihop/emulator.py
+  outage:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 13
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: radar-apk
+          path: build
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Isolate only the two API addresses in the disposable Android emulator
+        run: |
+          command -v dnsmasq || (sudo apt-get update -qq && sudo apt-get install -y dnsmasq-base)
+          sudo dnsmasq --conf-file=/dev/null --bind-interfaces --listen-address=127.0.0.1 --pid-file=/run/radar-test.pid --host-record=radar-vpn-hub.onrender.com,127.0.0.1 --host-record=radar-vpn-reserve.onrender.com,127.0.0.1
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          target: default
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -dns-server 127.0.0.1
+          script: |
+            adb install build/RadarVPN.apk
+            adb install build/RadarCheck.apk
+            python tests/device/outage.py
+      - if: always()
+        run: if [ -s /run/radar-test.pid ]; then sudo kill "$(cat /run/radar-test.pid)"; fi
   publish:
     # Automatic builds are test artifacts. Release requires explicit review and a stable key.
     if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main' && vars.RADAR_CERT_SHA256 != ''
-    needs: [smoke, tv]
+    needs: [smoke, tv, cascade, outage]
     runs-on: ubuntu-latest
     permissions:
       contents: write

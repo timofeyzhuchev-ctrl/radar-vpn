@@ -46,7 +46,10 @@ final class Net {
       ByteArrayOutputStream o = new ByteArrayOutputStream();
       byte[] b = new byte[8192];
       int n;
+      long until = SystemClock.elapsedRealtime() + 12000;
       while ((n = in.read(b)) != -1) {
+        Device.checkCancelled();
+        if (SystemClock.elapsedRealtime() >= until) throw new SocketTimeoutException();
         if (o.size() + n > max) throw new IOException();
         o.write(b, 0, n);
       }
@@ -99,8 +102,19 @@ final class Net {
           p.getBoolean("directFeed", false)
               ? Direct.load(ctx, "", true)
               : publicList(ctx, "", true);
-      return MultiHop.select(
-          pool, direction, p.getString("hopCountry", ""), p.getInt("mode", 0), all);
+      String foreign = p.getString("hopCountry", "");
+      if (p.getBoolean("consent5", false)
+          && pool.stream()
+              .noneMatch(x -> "RU".equals(x.optString("country")) && MultiHop.eligible(x))
+          && pool.stream()
+              .anyMatch(
+                  x ->
+                      !"RU".equals(x.optString("country"))
+                          && (all || foreign.isEmpty() || foreign.equals(x.optString("country")))
+                          && MultiHop.eligible(x))) {
+        Direct.supplement(ctx, pool, !all && Tunnel.busy);
+      }
+      return MultiHop.select(pool, direction, foreign, p.getInt("mode", 0), all);
     }
     String filter = all ? "" : p.getString("country", "");
     if (p.getBoolean("directFeed", false)) return Direct.load(ctx, filter, all);
@@ -139,7 +153,10 @@ final class Net {
     ExecutorService workers = Executors.newFixedThreadPool(2);
     CompletionService<List<JSONObject>> jobs = new ExecutorCompletionService<>(workers);
     Map<String, JSONObject> nodes = new LinkedHashMap<>();
-    long deadline = SystemClock.elapsedRealtime() + 16000;
+    // On cold starts both free API workers can take tens of seconds to wake.
+    // Give the public cache and direct feed a chance inside the first search.
+    boolean fallback = p.getBoolean("consent5", false);
+    long deadline = SystemClock.elapsedRealtime() + (fallback ? 6000 : 16000);
     Failure error = null;
     try {
       for (String api : new String[] {PRIMARY, ALT})
@@ -163,7 +180,7 @@ final class Net {
     } finally {
       workers.shutdownNow();
     }
-    if (nodes.isEmpty() && error == null) {
+    if (nodes.isEmpty() && error == null && !fallback) {
       try {
         for (JSONObject row : decode(read(PRIMARY + "/v1/servers", 1000000), PRIMARY))
           nodes.put(row.getString("id"), row);
@@ -209,7 +226,9 @@ final class Net {
       String source = "merged".equals(origin) ? row.optString("origin") : origin;
       if ((source.equals(PRIMARY) || source.equals(ALT))
           && valid(row)
-          && !row.optBoolean("trial")
+          && !row.has("private")
+          && !row.has("trial")
+          && !row.has("lease")
           && !row.has("individual")
           && !row.optString("id").isEmpty()) list.add(row.put("origin", source));
     }

@@ -1,6 +1,7 @@
 """Local sockets only. Two independent VLESS/REALITY servers, origin-restricted exit."""
 
 import contextlib
+import copy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -249,6 +250,10 @@ def probe(http, n, engine, expected=True):
 def run(http, resolver, decoy, engine, vision):
     a, first = server(decoy, False, vision)
     b, last = server(decoy, True, vision)
+    # Standby processes use new UUIDs, REALITY credentials and TCP listeners.
+    c, backup_entry = server(decoy, False, vision)
+    d, backup_exit = server(decoy, True, vision)
+    assert len({row["port"] for row in (a, b, c, d)}) == 4
     # Allow exactly the next loopback listener. Keep all other destinations blocked.
     for config, target in ((first, b["port"]), (last, http.server_port)):
         config["outbounds"][0]["settings"] = dict(
@@ -292,6 +297,12 @@ def run(http, resolver, decoy, engine, vision):
             outboundTag="resolver",
         ),
     )
+    backup_entry["outbounds"] = copy.deepcopy(first["outbounds"])
+    backup_entry["outbounds"][0]["settings"]["firewall"].insert(
+        0, dict(action="allow", network="tcp", ip=["127.0.0.1/32"], port=str(d["port"]))
+    )
+    backup_exit["outbounds"] = copy.deepcopy(last["outbounds"])
+    backup_exit["routing"] = copy.deepcopy(last["routing"])
     n = port()
     cfg = client([a, b], n, engine)
     with core(first, a["port"]) as entry, core(last, b["port"]) as exit_proc:
@@ -313,11 +324,31 @@ def run(http, resolver, decoy, engine, vision):
                 probe(http, n, engine, False)
             with core(last, b["port"]), core(cfg, n, engine):
                 probe(http, n, engine)
+    # Leave the failed service down during each replacement. Only the backup
+    # listener can complete the next transfer. Keep the other leg unchanged.
+    with core(first, a["port"]) as old_in, core(last, b["port"]) as old_out:
+        with core(cfg, n, engine):
+            probe(http, n, engine)
+            terminate(old_in)
+            probe(http, n, engine, False)
+        with core(backup_entry, c["port"]):
+            with core(client([c, b, "entry"], n, engine), n, engine):
+                probe(http, n, engine)
+                if engine == XR:
+                    dns_probe(resolver, n)
+                terminate(old_out)
+                probe(http, n, engine, False)
+            with core(backup_exit, d["port"]), core(
+                client([c, d, "exit"], n, engine), n, engine
+            ):
+                probe(http, n, engine)
+                if engine == XR:
+                    dns_probe(resolver, n)
     print(
         Path(engine).name,
         "Vision" if vision else "VLESS",
         "REALITY",
-        "3 × 524288 bytes, exit source verified, both outages blocked, both restarts passed",
+        "6 × 524288 bytes, exit source verified, outages blocked, restarts and two replacements passed",
     )
 
 

@@ -154,6 +154,53 @@ final class MultiHop extends JSONObject {
     return result;
   }
 
+  private static String host(JSONObject row) {
+    return row.optJSONObject("node").optString("host");
+  }
+
+  // Avoid testing two routes through the same dead leg in both parallel slots.
+  // Within a tier keep Smart's ordering. Credentials on the same IP are not independent.
+  static void diversify(List<JSONObject> ready) {
+    if (ready.size() < 3 || !(ready.get(0) instanceof MultiHop)) return;
+    MultiHop first = (MultiHop) ready.get(0);
+    for (int i = 1; i < ready.size(); i++) {
+      MultiHop other = (MultiHop) ready.get(i);
+      if (!host(first.entry).equals(host(other.entry)) && !host(first).equals(host(other))) {
+        if (i > 1) ready.add(1, ready.remove(i));
+        return;
+      }
+    }
+  }
+
+  static List<JSONObject> replacements(
+      JSONObject broken, List<JSONObject> pool, int direction, String foreign, Set<String> failed) {
+    List<JSONObject> alternatives = new ArrayList<>();
+    if (!(broken instanceof MultiHop)) return alternatives;
+    MultiHop old = (MultiHop) broken;
+    Set<String> seen = new HashSet<>(failed);
+    seen.add(old.optString("id"));
+    for (JSONObject item : pool) {
+      if (!(item instanceof MultiHop)
+          || !matches(item, direction, foreign)
+          || !Net.valid(item)
+          || !seen.add(item.optString("id"))) continue;
+      MultiHop pair = (MultiHop) item;
+      if (host(old.entry).equals(host(pair.entry)) && host(old).equals(host(pair))) continue;
+      alternatives.add(pair);
+    }
+    // A previously measured pair is useful, but still has to pass a fresh full check.
+    alternatives.sort(
+        Comparator.comparingInt(
+            v -> {
+              MultiHop pair = (MultiHop) v;
+              boolean shared =
+                  host(old.entry).equals(host(pair.entry)) || host(old).equals(host(pair));
+              return (shared ? 2 : 0) + (pair.has("tested") ? 0 : 1);
+            }));
+    diversify(alternatives);
+    return alternatives;
+  }
+
   static JSONArray outbounds(JSONObject item, JSONObject exit) throws Exception {
     if (!(item instanceof MultiHop)) return new JSONArray().put(exit);
     MultiHop pair = (MultiHop) item;

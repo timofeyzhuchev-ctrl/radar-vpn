@@ -130,7 +130,29 @@ final class Direct {
     }
   }
 
+  private static final java.util.regex.Pattern RU_LABEL =
+      java.util.regex.Pattern.compile(
+          "🇷🇺|(?:^|[^\\p{L}\\p{N}])(?:ru|rus|russia|russian"
+              + " federation|россия|москва|moscow)(?:$|[^\\p{L}\\p{N}])",
+          java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE);
+
+  // The fragment can only change the probe queue. Device.measure must observe loc=RU.
+  static boolean ruHint(String line) {
+    int start = line.indexOf('#') + 1;
+    if (start == 0 || line.length() > 4096 || !line.startsWith("vless://")) return false;
+    try {
+      String label = line.substring(start, Math.min(line.length(), start + 512));
+      return RU_LABEL.matcher(URLDecoder.decode(label, "UTF-8")).find();
+    } catch (IllegalArgumentException | UnsupportedEncodingException invalid) {
+      return false;
+    }
+  }
+
   static List<JSONObject> read(int index) throws Exception {
+    return read(index, false);
+  }
+
+  private static List<JSONObject> read(int index, boolean russian) throws Exception {
     HttpsURLConnection conn = (HttpsURLConnection) new URL(ROOT + index + ".txt").openConnection();
     conn.setInstanceFollowRedirects(false);
     conn.setUseCaches(false);
@@ -142,7 +164,7 @@ final class Direct {
       if (conn.getResponseCode() != 200) throw new IOException();
       try (BufferedInputStream in = new BufferedInputStream(conn.getInputStream())) {
         ByteArrayOutputStream line = new ByteArrayOutputStream();
-        for (int i = 0; i < 2800000 && pool.size() < 320; i++) {
+        for (int i = 0; i < 2800000 && pool.size() < (russian ? 24 : 320); i++) {
           if ((i & 8191) == 0) {
             Device.checkCancelled();
             if (android.os.SystemClock.elapsedRealtime() > until) break;
@@ -151,8 +173,12 @@ final class Direct {
           if (c < 0 || c == 10) {
             if (line.size() <= 4096)
               try {
-                JSONObject n = parse(line.toString("UTF-8").trim());
-                pool.put(n.getString("id"), n);
+                String row = line.toString("UTF-8").trim();
+                if (!russian || ruHint(row)) {
+                  JSONObject n = parse(row);
+                  if (!russian || n.getJSONObject("node").getString("network").matches("tcp|raw"))
+                    pool.put(n.getString("id"), n);
+                }
               } catch (Exception ignored) {
               }
             line.reset();
@@ -171,6 +197,64 @@ final class Direct {
                 !x.optJSONObject("node").optString("security").equals("reality"),
                 !y.optJSONObject("node").optString("security").equals("reality")));
     return list;
+  }
+
+  private static final String RU_CACHE = "cascade.ru";
+
+  static void supplement(Context ctx, List<JSONObject> pool, boolean allowProbe) throws Exception {
+    SharedPreferences p = ctx.getSharedPreferences("radar", 0);
+    if (!p.getBoolean("consent5", false)) return;
+    int before = pool.size();
+    try {
+      String sealed = Vault.open(p, RU_CACHE);
+      if (sealed != null) {
+        JSONArray saved = new JSONArray(sealed);
+        for (int i = 0; i < saved.length(); i++) {
+          JSONObject row = saved.getJSONObject(i);
+          if (row.optBoolean("directFeed")
+              && "RU".equals(row.optString("country"))
+              && MultiHop.eligible(row)) pool.add(row);
+        }
+        if (pool.size() == before) p.edit().remove("enc." + RU_CACHE).apply();
+      }
+    } catch (Exception invalid) {
+      p.edit().remove("enc." + RU_CACHE).apply();
+    }
+    if (!allowProbe || pool.size() != before || !(ctx instanceof Tunnel)) return;
+    Tunnel service = (Tunnel) ctx;
+    if (!service.beginSupplement()) return;
+    List<JSONObject> pending = new ArrayList<>();
+    if (!Tunnel.active) Tunnel.state = "Поиск российских узлов";
+    for (int i = 1; i <= 2 && pending.isEmpty(); i++) {
+      Device.checkCancelled();
+      try {
+        pending = read(i, true);
+      } catch (IOException unavailable) {
+      }
+    }
+    android.util.Log.i("RadarTest", "cascade_candidates=" + pending.size());
+    if (pending.isEmpty()) return;
+    Device.checkCancelled();
+    for (JSONObject row : pending) row.put("wanted", "RU");
+    if (!Tunnel.active) Tunnel.state = "Проверка российского узла";
+    List<JSONObject> verified;
+    try {
+      String ip = Net.ip(Net.read(Net.TRACE, 16384));
+      verified =
+          Device.rank(ctx, pending, ip, p.getInt("mode", 0), Collections.emptySet(), 2, true);
+    } catch (IOException unavailable) {
+      return;
+    }
+    verified.removeIf(row -> !MultiHop.eligible(row) || !"RU".equals(row.optString("country")));
+    android.util.Log.i("RadarTest", "cascade_ru_verified=" + verified.size());
+    if (verified.isEmpty()) return;
+    pool.addAll(verified);
+    try {
+      p.edit()
+          .putString("enc." + RU_CACHE, Vault.seal(RU_CACHE, new JSONArray(verified).toString()))
+          .apply();
+    } catch (Exception ignored) {
+    }
   }
 
   static List<JSONObject> load(Context ctx, String filter, boolean all) throws Exception {

@@ -6,6 +6,7 @@ import java.io.*;
 import java.net.*;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.locks.ReentrantLock;
 import libv2ray.*;
 import org.json.*;
 
@@ -70,7 +71,7 @@ final class Device implements CoreCallbackHandler {
     }
   }
 
-  static final Object mutex = new Object();
+  static final ReentrantLock mutex = new ReentrantLock();
 
   static List<JSONObject> rank(
       Context ctx,
@@ -87,7 +88,9 @@ final class Device implements CoreCallbackHandler {
         ready.add(x);
     if (ready.isEmpty()) return out;
     int width = mode == 7 || ready.size() == 1 ? 1 : 2;
-    synchronized (mutex) {
+    MultiHop.diversify(ready);
+    if (!mutex.tryLock(connect ? 1800 : 500, TimeUnit.MILLISECONDS)) return out;
+    try {
       if (!connect && Tunnel.busy) return out;
       ExecutorService pool = Executors.newFixedThreadPool(width);
       CompletionService<JSONObject> jobs = new ExecutorCompletionService<>(pool);
@@ -114,8 +117,9 @@ final class Device implements CoreCallbackHandler {
           }
           long left = deadline - SystemClock.elapsedRealtime();
           if (left <= 0 || running == 0) break;
-          Future<JSONObject> next = jobs.poll(left, TimeUnit.MILLISECONDS);
-          if (next == null) break;
+          Future<JSONObject> next =
+              jobs.poll(connect ? left : Math.min(200, left), TimeUnit.MILLISECONDS);
+          if (next == null) continue;
           running--;
           try {
             JSONObject result = next.get();
@@ -133,6 +137,8 @@ final class Device implements CoreCallbackHandler {
       } finally {
         pool.shutdownNow();
       }
+    } finally {
+      mutex.unlock();
     }
     out.sort((a, b) -> Double.compare(Net.score(b, mode), Net.score(a, mode)));
     for (JSONObject item : out) record(item.optDouble("mbps", 0));
