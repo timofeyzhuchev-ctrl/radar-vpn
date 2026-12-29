@@ -60,15 +60,30 @@ def label(button):
     return " ".join(re.sub(r"^[^\w]+|[^\w]+$", "", button.text.casefold()).split())
 
 
+def condition(text):
+    # Return coarse reasons only. Neither the message nor the match is logged.
+    categories = (
+        ("captcha", "captcha|капч|не робот"),
+        ("channel", "подпиш|подписаться на|join channel"),
+        ("terms", "принимаю|согласитесь|примите услов|accept terms"),
+        ("expired", "уже использ|пробный период заверш"),
+        ("confirm", "подтверди|авторизуй|verify"),
+        (
+            "payment",
+            r"(?:пробн\w*|trial).{0,12}\d+\s*(?:₽|руб|USD|EUR)|(?:привяж|добавьте) карт",
+        ),
+    )
+    for code, pattern in categories:
+        if re.search(pattern, text, re.I):
+            return code
+    return "payment" if GUARD.search(text) else None
+
+
 def choices(messages, read_key=False):
     found = []
     for msg in messages:
         text = msg.raw_text or ""
-        if GUARD.search(text) or re.search(
-            r"(?:пробн\w*|trial).{0,12}\d+\s*(?:₽|руб|USD|EUR)|(?:привяж|добавьте) карт",
-            text,
-            re.I,
-        ):
+        if condition(text):
             return []
         for row in msg.buttons or []:
             for b in row:
@@ -171,17 +186,29 @@ async def delivery(tg, target, row, save, consent):
             continue
         link = feed(messages)
         text = "\n".join(m.raw_text or "" for m in messages)
+        reason = condition(text)
+        if reason:
+            log(
+                "blocked_"
+                + reason
+                + " buttons=%d issued=%d"
+                % (
+                    sum(len(line) for m in messages for line in m.buttons or []),
+                    bool(
+                        link
+                        or re.search(
+                            "активирован|действует до|подписка активна|пробный период начался",
+                            text,
+                            re.I,
+                        )
+                    ),
+                )
+            )
+            return
         if link:
             row["url"] = link
             await save()
             log("link_received")
-            return
-        if GUARD.search(text) or re.search(
-            r"(?:пробн\w*|trial).{0,12}\d+\s*(?:₽|руб|USD|EUR)|(?:привяж|добавьте) карт",
-            text,
-            re.I,
-        ):
-            log("condition")
             return
         if not consent():
             return

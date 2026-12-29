@@ -994,3 +994,35 @@ class Individual(unittest.IsolatedAsyncioTestCase):
             "https://pay.example/test/confirmcredential",
         ]:
             self.assertIsNone(ot.feed([Item(raw_text=link, buttons=[])]))
+
+    async def test_owner_status_cannot_click_or_download_on_condition(self):
+        from backend import owner_trial as ot
+
+        tg = self.telegram()
+        self.enterContext(patch.object(ot, "DELAYS", (0,)))
+        self.reply = Item(
+            id=42,
+            sender_id=self.target.id,
+            out=False,
+            media=None,
+            fwd_from=None,
+            via_bot_id=None,
+            buttons=[],
+        )
+        tg.get_messages.side_effect = None
+        tg.get_messages.return_value = [self.reply]
+        for code, message in (
+            ("captcha", "Я не робот"),
+            ("terms", "Примите условия"),
+            ("channel", "Подпишись"),
+            ("confirm", "Подтвердите"),
+            ("payment", "Купите"),
+        ):
+            self.assertEqual(ot.condition(message), code)
+            self.reply.raw_text = (
+                message + " https://sub.example.test/sub/ThisMustNeverBeDownloaded"
+            )
+            save = AsyncMock()
+            await ot.delivery(tg, self.target, {"sent_id": 41}, save, lambda: False)
+            save.assert_not_awaited()
+        tg.send_message.assert_not_awaited()
