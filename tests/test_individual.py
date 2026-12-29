@@ -730,3 +730,44 @@ class Individual(unittest.IsolatedAsyncioTestCase):
             (await self.call(k, "status")).json()["servers"] for k in (self.a, self.b)
         ]
         self.assertEqual(sorted([len(first), len(second)]), [0, 2])
+
+    async def test_empty_telegram_phrase_falls_back_to_name_without_extra_claim(self):
+        tg = self.standard_bot()
+        requests = []
+
+        def dispatch(req):
+            if isinstance(req, functions.contacts.SearchRequest):
+                requests.append(req.q)
+                return Item(chats=[], users=[self.target] if req.q == "vpn" else [])
+            return Item(full_user=self.profile)
+
+        tg.side_effect = dispatch
+        result = (await self.call(self.a)).json()
+        self.assertEqual(result["phase"], "active")
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(requests[-1], "vpn")
+        tg.send_message.assert_awaited_once()
+        await self.call(self.b)
+        self.assertEqual(len(requests), 2)
+        tg.send_message.assert_awaited_once()
+
+    async def test_no_bot_results_stop_and_short_query_does_not_repeat(self):
+        tg = self.telegram()
+        tg.side_effect = lambda req: Item(users=[], chats=[])
+        self.assertEqual((await self.call(self.a)).json()["phase"], "none")
+        self.assertEqual(tg.await_count, 2)
+        self.assertEqual(tg.await_args.args[0].q, "vpn")
+        self.assertEqual((await self.call(self.b)).json()["phase"], "none")
+        self.assertEqual(tg.await_count, 2)
+        await secure.discover("VPN", set(), individual_only=True)
+        self.assertEqual(tg.await_count, 3)
+        tg.send_message.assert_not_awaited()
+
+    async def test_discovery_floodwait_never_runs_fallback(self):
+        tg = self.telegram()
+        tg.side_effect = bot_partner.errors.FloodWaitError(request=None, capture=45)
+        with patch.object(secure, "backoff", new_callable=AsyncMock) as backoff:
+            await self.call(self.a)
+            backoff.assert_awaited_once_with(45)
+        self.assertEqual(tg.await_count, 1)
+        tg.send_message.assert_not_awaited()

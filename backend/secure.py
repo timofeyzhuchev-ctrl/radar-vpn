@@ -351,8 +351,36 @@ async def discover(term, skip=None, *, individual_only=False):
             reviewed = 0
             entries = [*res.chats, *res.users]
             if individual_only:
+
+                def public_bots(result):
+                    return [
+                        u
+                        for u in result.users
+                        if getattr(u, "bot", False)
+                        and getattr(u, "username", None)
+                        and not any(
+                            getattr(u, attr, False)
+                            for attr in ("scam", "fake", "deleted", "restricted")
+                        )
+                        and ("bot:" + u.username.casefold()) not in (skip or ())
+                    ]
+
+                entries = public_bots(res)
+                # SearchRequest is a name search. A long phrase can match no usernames.
+                # This is still one discovery window with one profile review budget.
+                if (
+                    not entries
+                    and term.strip().casefold() != "vpn"
+                    and bot_partner.enabled()
+                    and time.time() >= cooldown
+                ):
+                    entries = public_bots(
+                        await tg(functions.contacts.SearchRequest(q="vpn", limit=18))
+                    )
+                    logging.warning(
+                        "radar individual_short_search matches=%d", len(entries)
+                    )
                 # The same first three matches should not monopolise every search.
-                entries = [u for u in res.users if getattr(u, "bot", False)]
                 shift = (int(time.time() // 5400) * 3) % max(1, len(entries))
                 entries = entries[shift:] + entries[:shift]
             for entry in entries:
