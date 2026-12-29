@@ -380,9 +380,16 @@ async def discover(term, skip=None, *, individual_only=False):
                     logging.warning(
                         "radar individual_short_search matches=%d", len(entries)
                     )
-                # The same first three matches should not monopolise every search.
-                shift = (int(time.time() // 5400) * 3) % max(1, len(entries))
-                entries = entries[shift:] + entries[:shift]
+                # Rotate by actual reviews, even if the same bots change order
+                # or are returned by different phrases across worker restarts.
+                def review_key(entry):
+                    return "radar:personal:review:" + str(entry.id)
+
+                entries = list({u.id: u for u in entries}.values())
+                if entries:
+                    stamps = await remote.mget([review_key(u) for u in entries])
+                    last = {u.id: int(t or 0) for u, t in zip(entries, stamps)}
+                    entries.sort(key=lambda u: last[u.id])
             for entry in entries:
                 name = getattr(entry, "username", None)
                 if (
@@ -413,6 +420,8 @@ async def discover(term, skip=None, *, individual_only=False):
                     and reviewed < 3
                 ):
                     reviewed += 1
+                    if individual_only:
+                        await remote.set(review_key(entry), time.time_ns(), ex=86400)
                     try:
                         profile = (
                             await tg(functions.users.GetFullUserRequest(entry))

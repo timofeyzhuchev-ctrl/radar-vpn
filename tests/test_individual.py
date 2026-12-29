@@ -771,3 +771,23 @@ class Individual(unittest.IsolatedAsyncioTestCase):
             backoff.assert_awaited_once_with(45)
         self.assertEqual(tg.await_count, 1)
         tg.send_message.assert_not_awaited()
+
+    async def test_next_windows_rotate_seven_bots_even_when_reordered(self):
+        tg = self.telegram()
+        bots = [Item(id=i, username=f"Free{i}Bot", bot=True) for i in range(1, 8)]
+        seen = []
+
+        def dispatch(req):
+            if isinstance(req, functions.contacts.SearchRequest):
+                return Item(users=bots + [bots[0]], chats=[])
+            seen.append(req.id.id)
+            return Item(full_user=Item(about="", bot_info=None))
+
+        tg.side_effect = dispatch
+        for window in range(3):
+            await secure.discover("vpn", set(), individual_only=True)
+            self.assertEqual(len(seen), 3 * (window + 1))
+            self.assertEqual(len(set(seen)), min(7, len(seen)))
+            bots.reverse()
+        self.assertEqual(len(set(seen[:7])), 7)
+        tg.send_message.assert_not_awaited()
