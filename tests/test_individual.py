@@ -791,3 +791,38 @@ class Individual(unittest.IsolatedAsyncioTestCase):
             bots.reverse()
         self.assertEqual(len(set(seen[:7])), 7)
         tg.send_message.assert_not_awaited()
+
+    async def test_paid_menu_then_one_free_callback(self):
+        tg = self.standard_bot()
+        self.profile.about = "VPN"
+        self.profile.bot_info.commands = [Item(command="start", description="Меню")]
+        paid = Item(username="OtherVpnBot", id=1234, bot=True)
+        def button():
+            return Item(text="Попробовать бесплатно", click=AsyncMock(),
+                button=bot_partner.types.KeyboardButtonCallback(
+                    text="Попробовать бесплатно", data=b"trial"))
+        good, bad = button(), button()
+        def message(uid, text, btn):
+            return Item(id=42, sender_id=uid, out=False, reply_to_msg_id=None,
+                edit_date=None, fwd_from=None, via_bot_id=None, media=None,
+                raw_text=text, buttons=[[btn]])
+        offer = message(7521, "VPN free trial\nAutomated access and public redistribution allowed", good)
+        price = message(1234, "VPN free trial 100 ₽", bad)
+        self.reply.id = 43
+        self.reply.reply_to_msg_id = 42
+        tg.side_effect = lambda req: (Item(chats=[], users=[paid, self.target])
+            if isinstance(req, functions.contacts.SearchRequest) else Item(full_user=self.profile))
+        def messages(target, **kw):
+            if kw.get("min_id") == 41:
+                return [price if target.id == paid.id else offer]
+            return [self.reply] if kw.get("min_id") == 42 else []
+        tg.get_messages.side_effect = messages
+        result = (await self.call(self.a)).json()
+        self.assertEqual(result["phase"], "active")
+        self.assertEqual([x.args[1] for x in tg.send_message.await_args_list], ["/start", "/start"])
+        await self.call(self.a)
+        good.click.assert_awaited_once()
+        bad.click.assert_not_awaited()
+        self.assertIsNone(bot_partner.free_button(price, 1234, 41))
+        offer.raw_text = "VPN free trial"
+        self.assertIsNone(bot_partner.free_button(offer, 7521, 41))

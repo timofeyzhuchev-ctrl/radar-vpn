@@ -106,6 +106,79 @@ def separate(partner):
     )
 
 
+def menu_candidate(target, profile):
+    """Only a documented menu opener, never an activation deep link."""
+    uid = getattr(target, "id", None)
+    name = getattr(target, "username", "") or ""
+    if (type(uid) is not int or uid <= 0 or not getattr(target, "bot", False)
+        or not re.fullmatch(r"[a-z0-9_]{2,29}bot", name, re.I)
+        or any(getattr(target, f, False) for f in ("scam", "fake", "deleted", "restricted"))
+        or not re.search("vpn|впн", name + " " + (getattr(target, "first_name", "") or ""), re.I)):
+        return None
+    commands = getattr(getattr(profile, "bot_info", None), "commands", None) or []
+    starts = [c.description.strip().casefold() for c in commands if c.command == "start"]
+    if len(starts) != 1 or starts[0] not in {
+        "menu", "main menu", "open menu", "show menu", "меню", "главное меню",
+        "открыть меню", "показать меню", "открыть главное меню",
+    }:
+        return None
+    if re.search(r"запрещ|нельзя|не разреш|только для личн|forbidden|prohibited|personal use|no automation|no bots", getattr(profile, "about", "") or "", re.I):
+        return None
+    item = dict(name=f"tg_{uid}", kind="telegram", uid=uid, username=name.lower())
+    return item if separate(item) else None
+
+
+def free_button(menu, uid, start):
+    if (menu.out or menu.sender_id != uid or menu.id <= start
+        or menu.reply_to_msg_id not in (None, start) or menu.edit_date
+        or menu.fwd_from or menu.via_bot_id or menu.media or getattr(menu, "noforwards", False)):
+        return None
+    text = menu.raw_text or ""
+    if bot_formats.RISK.search(text) or trials.policy(text + "\n/start") != "/start":
+        return None
+    found = []
+    for row in menu.buttons or []:
+        for button in row:
+            label = button.text.strip().casefold()
+            if bot_formats.RISK.search(label):
+                return None
+            if (bot_formats.LABEL.fullmatch(label) or label in {
+                "попробовать бесплатно", "активировать бесплатный пробный период",
+                "подключить бесплатный пробный период", "получить бесплатный пробный доступ",
+            }) and isinstance(button.button, types.KeyboardButtonCallback) and (
+                not button.button.requires_password and button.button.data in
+                {c[1:].encode() for c in bot_formats.COMMANDS[:-1]}
+            ):
+                found.append(button)
+    return found[0] if len(found) == 1 else None
+
+
+async def inspect_menu(tg, target, item):
+    """At most one menu per bot. No trial action before device reservation."""
+    uid = item["uid"]
+    if (not enabled() or not separate(item) or await tg.get_messages(target, limit=1)
+        or await secure.remote.exists("radar:v6:claimed:" + str(uid))
+        or not await secure.remote.set("radar:personal:tg-inbox:" + str(uid), "1", nx=True)):
+        return False
+    start = await tg.send_message(target, "/start", parse_mode=None, link_preview=False)
+    for delay in (0.4, 0.6):
+        await asyncio.sleep(delay)
+        messages = await tg.get_messages(target, min_id=start.id, limit=2)
+        if not messages:
+            continue
+        if len(messages) != 1 or not enabled() or not separate(item):
+            return False
+        menu = messages[0]
+        if free_button(menu, uid, start.id) is None:
+            return False
+        directory[item["name"]] = dict(item, single="menu", start=start.id,
+            menu=menu.id, seen=int(time.time()))
+        while len(directory) > MAX_BOTS:
+            directory.pop(next(iter(directory)))
+        return True
+    return False
+
+
 def register(target, profile):
     if not enabled():
         return False
@@ -228,7 +301,19 @@ async def single_delivery(tg, target, partner, record, first, save, permitted):
     """One advertised command for the entire bot. Status reads the exact reply only."""
     from . import telegram_source, subscription
 
-    if first:
+    if first and partner["single"] == "menu":
+        messages = await tg.get_messages(target, min_id=partner["start"], limit=2)
+        if len(messages) != 1 or messages[0].id != partner["menu"]:
+            raise NotSent("menu_changed")
+        button = free_button(messages[0], target.id, partner["start"])
+        if not button or not permitted():
+            raise NotSent("menu_changed")
+        record["sent_id"] = partner["menu"]
+        await save()
+        if not permitted():
+            raise NotSent("disabled")
+        await button.click()
+    elif first:
         if await tg.get_messages(target, limit=1) or not permitted():
             raise NotSent("existing_conversation")
         sent = await tg.send_message(
@@ -301,7 +386,7 @@ async def single_delivery(tg, target, partner, record, first, save, permitted):
 
 
 async def exchange(partner, body, first, *, record=None, save=None):
-    """Send only a pre-reserved free operation, or ask for status. Never click."""
+    """Send only a pre-reserved free operation, or ask for status. Recheck reserved menus before clicking."""
     if not enabled() or secure.cooldown > time.time():
         raise ValueError("offline")
     async with asyncio.timeout(14), secure.lock:
@@ -329,7 +414,13 @@ async def exchange(partner, body, first, *, record=None, save=None):
                 directory.pop(partner["name"], None)
                 raise NotSent("identity")
             profile = (await tg(functions.users.GetFullUserRequest(target))).full_user
-            if descriptor(target, profile) != {
+            if partner.get("single") == "menu":
+                if menu_candidate(target, profile) != {
+                    k: v for k, v in partner.items() if k not in ("seen", "start", "menu", "single")
+                }:
+                    directory.pop(partner["name"], None)
+                    raise NotSent("permission")
+            elif descriptor(target, profile) != {
                 k: v for k, v in partner.items() if k != "seen"
             }:
                 directory.pop(partner["name"], None)

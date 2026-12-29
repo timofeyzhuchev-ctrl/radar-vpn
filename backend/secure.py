@@ -349,6 +349,7 @@ async def discover(term, skip=None, *, individual_only=False):
             res = await tg(functions.contacts.SearchRequest(q=term, limit=18))
             out = []
             reviewed = 0
+            opened = 0
             entries = [*res.chats, *res.users]
             if individual_only:
 
@@ -428,6 +429,13 @@ async def discover(term, skip=None, *, individual_only=False):
                         ).full_user
                         if bot_partner.enabled() and not trials.eligible(src):
                             item = bot_partner.descriptor(entry, profile)
+                            if individual_only and not item and opened < 2:
+                                candidate = bot_partner.menu_candidate(entry, profile)
+                                if candidate:
+                                    opened += 1
+                                    if await bot_partner.inspect_menu(tg, entry, candidate):
+                                        break
+                                    continue
                             if (
                                 item
                                 and item.get("single")
