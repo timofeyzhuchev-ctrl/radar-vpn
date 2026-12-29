@@ -158,9 +158,13 @@ def hex_receipt(raw, subject, operation):
     return {"url": url, "expires": int(end.timestamp()), "remaining": -1}
 
 
-async def fetch(p, record, first):
+async def fetch(p, record, first, save=None):
     subject, operation = record["subject"], record["operation"]
-    if p["kind"] == "hex":
+    if p["kind"] == "telegram" and p.get("single"):
+        expiry, left, doc = await bot_partner.exchange(
+            p, None, first, record=record, save=save
+        )
+    elif p["kind"] == "hex":
         if first:
             receipt = hex_receipt(
                 await request(
@@ -344,7 +348,11 @@ async def perform(db, key, owner, partners, action, country):
             operation = digest(p["name"] + ":" + subject)
             # Persist the attempt before outbound I/O, including crashes and ambiguous replies.
             marker = PREFIX + "used:" + operation
+            if p["kind"] == "telegram" and p.get("single"):
+                marker = "radar:v6:claimed:" + str(p["uid"])
             if await db.exists(marker):
+                if p["kind"] == "telegram" and p.get("single"):
+                    bot_partner.directory.pop(p["name"], None)
                 continue
             if p["kind"] == "telegram" and not await db.set(
                 PREFIX + "tg-send", "1", nx=True, ex=15
@@ -378,7 +386,7 @@ async def perform(db, key, owner, partners, action, country):
         p = next((x for x in partners if x["name"] == row["provider"]), None)
         # The encrypted installation row survives cold starts and directory expiry.
         # Revalidate the current Telegram ID and permission before any status message.
-        if not p and row.get("kind") == "telegram" and bot_partner.enabled():
+        if row.get("kind") == "telegram" and bot_partner.enabled():
             p = row.get("bot")
         if not p or p["kind"] != row.get("kind", p["kind"]):
             return {"phase": "unavailable", "servers": []}
@@ -393,7 +401,13 @@ async def perform(db, key, owner, partners, action, country):
         row["at"] = now()
         await save()
     try:
-        expiry, left, nodes = await fetch(p, row, first)
+        if p.get("single") and p["kind"] == "telegram":
+            try:
+                expiry, left, nodes = await fetch(p, row, first, save)
+            finally:
+                bot_partner.directory.pop(p["name"], None)
+        else:
+            expiry, left, nodes = await fetch(p, row, first)
         previous = {item["id"]: item.get("country") for item in row.get("reports", [])}
         row.update(
             expires=min(row.get("expires", expiry), expiry), remaining=left, reports=[]
@@ -435,5 +449,11 @@ async def perform(db, key, owner, partners, action, country):
         ]
         await save()
         return view(row)
+    except bot_partner.NotSent:
+        # Keep the one-shot marker but do not strand a new installation on a
+        # rejected profile forever. Never clear a previously issued subscription.
+        if first:
+            await db.delete(key)
+        return {"phase": "unavailable", "servers": []}
     except Exception:
         return {"phase": "unavailable", "servers": []}

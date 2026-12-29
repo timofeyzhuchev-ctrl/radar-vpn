@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 import re
 import time
@@ -17,6 +18,10 @@ directory = {}
 MAX_AGE = 86400
 MAX_BOTS = 8
 POLL_DELAYS = (1, 2, 3)
+
+
+class NotSent(ValueError):
+    """The provider was rejected before a trial command could leave the server."""
 
 
 def enabled():
@@ -51,10 +56,6 @@ def descriptor(target, profile):
         item.command: item.description for item in getattr(meta, "commands", None) or []
     }
     about = (profile.about or "") + "\n" + (getattr(meta, "description", None) or "")
-    if not {GRANT, GRANT_RU}.intersection(line.strip() for line in about.splitlines()):
-        return None
-    if not all(key in commands for key in COMMANDS):
-        return None
     if bot_formats.RISK.search(about + "\n" + "\n".join(commands.values())):
         return None
     if re.search(
@@ -63,7 +64,29 @@ def descriptor(target, profile):
         re.I,
     ):
         return None
-    return dict(name=f"tg_{uid}", kind="telegram", uid=uid, username=name.lower())
+    item = dict(name=f"tg_{uid}", kind="telegram", uid=uid, username=name.lower())
+    if {GRANT, GRANT_RU}.intersection(line.strip() for line in about.splitlines()):
+        return item if all(key in commands for key in COMMANDS) else None
+    # A provider may permit redistribution of one free trial, without supporting
+    # per-installation RPCs. Do not invent a person or repeat the offer per install.
+    if "RADAR/" in about or any(k in commands for k in COMMANDS):
+        return None
+    candidates = [
+        "/" + name for name in commands if "/" + name in bot_formats.COMMANDS[:-1]
+    ]
+    if len(candidates) != 1 or len(commands) != len(meta.commands):
+        return None
+    command = candidates[0]
+    policy = trials.policy(about + "\n" + commands[command[1:]] + "\n" + command)
+    if policy != command or not re.search(r"бесплат|free", commands[command[1:]], re.I):
+        return None
+    if re.search(
+        r"отключ|недоступ|исключ|аннулир|карт[ау]|автопрод|на человека|персональн|ручн|\b(disabled|revoked|except|unavailable|manual|denied|per (user|person)|activation fee)\b",
+        about + "\n" + "\n".join(commands.values()),
+        re.I,
+    ):
+        return None
+    return dict(item, single=command)
 
 
 def separate(partner):
@@ -101,18 +124,33 @@ async def discover_for_claim(db):
     from . import discovery, ai_search
 
     if not enabled() or secure.lock.locked() or time.time() < secure.cooldown:
+        logging.warning("radar individual_discovery busy_or_offline")
         return []
     if not await db.set("radar:personal:tg-search", "1", nx=True, ex=900):
+        logging.warning("radar individual_discovery recent")
         return providers()
-    term = ai_search.trial_term(int(time.time() // 900) + 1, 2, "free vpn trial")
+    slot = int(time.time() // 900)
+    terms = (
+        "бесплатный vpn бот",
+        "free vpn trial",
+        "vpn пробный",
+        "впн бесплатно",
+        "vpn trial",
+        "vpn тестовый доступ",
+    )
+    term = terms[slot % len(terms)]
+    if slot % 2:
+        term = ai_search.trial_term(slot + 1, 2, term)
     try:
         async with asyncio.timeout(7):
             await secure.discover(
                 term, {x.casefold() for x in discovery.blocked}, individual_only=True
             )
-    except (TimeoutError, ValueError, OSError):
-        pass
-    return providers()
+    except (TimeoutError, ValueError, OSError, errors.RPCError):
+        logging.warning("radar individual_discovery interrupted")
+    ready = providers()
+    logging.warning("radar individual_discovery compatible=%d", len(ready))
+    return ready
 
 
 def providers():
@@ -186,7 +224,83 @@ async def receipt(message, sent, uid):
     return raw
 
 
-async def exchange(partner, body, first):
+async def single_delivery(tg, target, partner, record, first, save, permitted):
+    """One advertised command for the entire bot. Status reads the exact reply only."""
+    from . import telegram_source, subscription
+
+    if first:
+        if await tg.get_messages(target, limit=1) or not permitted():
+            raise NotSent("existing_conversation")
+        sent = await tg.send_message(
+            target, partner["single"], parse_mode=None, link_preview=False
+        )
+        record["sent_id"] = sent.id
+        await save()
+    sent_id = record.get("sent_id")
+    if type(sent_id) is not int or sent_id <= 0:
+        raise ValueError("unknown_operation")
+    for delay in POLL_DELAYS if first else (0,):
+        await asyncio.sleep(delay)
+        messages = await tg.get_messages(target, min_id=sent_id, limit=5)
+        if not messages:
+            continue
+        if len(messages) != 1 or not permitted():
+            raise ValueError("ambiguous")
+        reply = messages[0]
+        if (
+            reply.out
+            or reply.sender_id != target.id
+            or reply.id <= sent_id
+            or reply.reply_to_msg_id != sent_id
+            or reply.edit_date
+            or reply.fwd_from
+            or reply.via_bot_id
+            or reply.buttons
+            or getattr(reply, "reply_markup", None)
+            or getattr(reply, "noforwards", False)
+            or reply.id != record.get("reply_id", reply.id)
+        ):
+            raise ValueError("unbound")
+        text = reply.raw_text or ""
+        if bot_formats.RISK.search(text) or re.search(
+            r"\b(?:already|existing|expired|revoked|used)\b|уже|ист[её]к|исчерпан|подтверж|карт[ау]|автопрод|https?://",
+            text,
+            re.I,
+        ):
+            raise ValueError("conditions")
+        doc = text
+        if reply.media is not None:
+            f = reply.file
+            if (
+                not f
+                or not 0 < f.size <= 262144
+                or f.mime_type
+                not in (
+                    "image/png",
+                    "image/jpeg",
+                    "image/webp",
+                    "application/json",
+                    "text/plain",
+                    "application/yaml",
+                    "text/yaml",
+                )
+            ):
+                raise ValueError("file")
+            buf = await reply.download_media(file=bytes)
+            if not buf or len(buf) > 262144:
+                raise ValueError("size")
+            doc = await asyncio.to_thread(telegram_source.extract, buf, f.mime_type)
+        expiry, left = subscription.quota(text)
+        if len(re.findall(r"\bexpire=\d+\b", text, re.I)) != 1 or not expiry:
+            raise ValueError("missing_expiry")
+        if "https://" in doc.lower() or "http://" in doc.lower():
+            raise ValueError("remote_feed")
+        record["reply_id"] = reply.id
+        return expiry, left, doc
+    raise ValueError("missing_reply")
+
+
+async def exchange(partner, body, first, *, record=None, save=None):
     """Send only a pre-reserved free operation, or ask for status. Never click."""
     if not enabled() or secure.cooldown > time.time():
         raise ValueError("offline")
@@ -213,13 +327,13 @@ async def exchange(partner, body, first):
             target = await tg.get_entity("@" + partner["username"])
             if target.id != partner["uid"]:
                 directory.pop(partner["name"], None)
-                raise ValueError("identity")
+                raise NotSent("identity")
             profile = (await tg(functions.users.GetFullUserRequest(target))).full_user
             if descriptor(target, profile) != {
                 k: v for k, v in partner.items() if k != "seen"
             }:
                 directory.pop(partner["name"], None)
-                raise ValueError("permission")
+                raise NotSent("permission")
             if not permitted():
                 raise ValueError("disabled")
             # Reserve this Telegram account/provider pair against legacy menu collection.
@@ -228,6 +342,10 @@ async def exchange(partner, body, first):
             )
             if not permitted():
                 raise ValueError("disabled")
+            if partner.get("single"):
+                return await single_delivery(
+                    tg, target, partner, record, first, save, permitted
+                )
             cmd = COMMANDS[0 if first else 1]
             request = "/" + cmd + " " + json.dumps(body, separators=(",", ":"))
             sent = await tg.send_message(

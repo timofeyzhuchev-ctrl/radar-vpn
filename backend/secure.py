@@ -349,7 +349,13 @@ async def discover(term, skip=None, *, individual_only=False):
             res = await tg(functions.contacts.SearchRequest(q=term, limit=18))
             out = []
             reviewed = 0
-            for entry in [*res.chats, *res.users]:
+            entries = [*res.chats, *res.users]
+            if individual_only:
+                # The same first three matches should not monopolise every search.
+                entries = [u for u in res.users if getattr(u, "bot", False)]
+                shift = (int(time.time() // 5400) * 3) % max(1, len(entries))
+                entries = entries[shift:] + entries[:shift]
+            for entry in entries:
                 name = getattr(entry, "username", None)
                 if (
                     not name
@@ -383,7 +389,22 @@ async def discover(term, skip=None, *, individual_only=False):
                         profile = (
                             await tg(functions.users.GetFullUserRequest(entry))
                         ).full_user
-                        if bot_partner.register(entry, profile):
+                        if bot_partner.enabled() and not trials.eligible(src):
+                            item = bot_partner.descriptor(entry, profile)
+                            if (
+                                item
+                                and item.get("single")
+                                and (
+                                    await remote.exists(
+                                        "radar:v6:claimed:" + str(entry.id)
+                                    )
+                                    or await tg.get_messages(entry, limit=1)
+                                )
+                            ):
+                                continue
+                        if not trials.eligible(src) and bot_partner.register(
+                            entry, profile
+                        ):
                             if individual_only:
                                 break
                             continue
@@ -401,6 +422,12 @@ async def discover(term, skip=None, *, individual_only=False):
                     except Exception:
                         pass
                 out.append((src, grant))
+            if individual_only:
+                logging.warning(
+                    "radar individual_profiles matches=%d reviewed=%d",
+                    len(entries),
+                    reviewed,
+                )
             return out
         except errors.FloodWaitError as e:
             await backoff(e.seconds)

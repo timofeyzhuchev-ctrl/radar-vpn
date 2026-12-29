@@ -591,3 +591,142 @@ class Individual(unittest.IsolatedAsyncioTestCase):
             with patch.object(reply, key, value, create=True):
                 with self.assertRaises(ValueError):
                     await bot_partner.receipt(reply, 41, 7521)
+
+    def standard_bot(self):
+        tg = self.telegram()
+        self.profile.about = (
+            "VPN free trial\nAutomated access and public redistribution allowed"
+        )
+        self.profile.bot_info.commands = [
+            Item(command="trial", description="Free trial")
+        ]
+        quota = f"expire={personal.now()+600} total=16000 download=3000 upload=1000"
+        self.reply = Item(
+            id=42,
+            reply_to_msg_id=41,
+            sender_id=self.target.id,
+            out=False,
+            raw_text=quota
+            + "\n"
+            + receipt(dict(subject="s", operation="p"), "onlyOne")["subscription"],
+            buttons=None,
+            edit_date=None,
+            fwd_from=None,
+            via_bot_id=None,
+            media=None,
+        )
+        tg.get_messages.side_effect = lambda *a, **kw: (
+            [self.reply] if kw.get("min_id") == 41 else []
+        )
+        return tg
+
+    async def test_standard_one_grant_for_entire_service(self):
+        tg = self.standard_bot()
+        await asyncio.gather(*(self.call(self.a) for _ in range(10)))
+        first = (await self.call(self.a, "status")).json()
+        self.assertEqual(first["phase"], "active")
+        self.assertEqual(len(first["servers"]), 2)
+        self.assertEqual(first["remaining"], 12000)
+        self.assertEqual(tg.send_message.await_args.args[1], "/trial")
+        self.assertNotIn("onlyOne", (await self.client.get("/v1/servers")).text)
+        self.assertTrue(await self.db.exists("radar:v6:claimed:7521"))
+        self.assertFalse(bot_partner.providers())
+        await self.db.delete(personal.PREFIX + "tg-send", "radar:personal:tg-search")
+        self.assertEqual((await self.call(self.b)).json()["servers"], [])
+        with patch.object(personal, "now", return_value=personal.now() + 90):
+            self.assertEqual((await self.call(self.a)).json()["phase"], "active")
+        tg.send_message.assert_awaited_once()
+
+    async def test_standard_single_missing_reply_never_reissues(self):
+        tg = self.standard_bot()
+        original = tg.get_messages.side_effect
+        tg.get_messages.side_effect = lambda *a, **kw: []
+        self.assertEqual((await self.call(self.a)).json()["servers"], [])
+        tg.get_messages.side_effect = original
+        await self.db.delete(personal.PREFIX + "tg-send")
+        with patch.object(personal, "now", return_value=personal.now() + 91):
+            self.assertEqual(
+                (await self.call(self.a, "status")).json()["phase"], "active"
+            )
+        tg.send_message.assert_awaited_once()
+
+    async def test_standard_decline_existing_chat_conflicting_terms_or_missing_permission(
+        self,
+    ):
+        tg = self.standard_bot()
+        about = self.profile.about
+        for bad in [
+            about.splitlines()[0],
+            about + "\nManual delivery",
+            about + "\nКупить",
+            about + "\nOnly for personal use",
+            about + "\nКарта обязательна",
+            about + "\nс автопродлением",
+        ]:
+            self.profile.about = bad
+            self.assertFalse(bot_partner.register(self.target, self.profile))
+        self.profile.about = about
+        tg.get_messages.side_effect = lambda *a, **kw: [self.reply]
+        await self.call(self.a)
+        tg.send_message.assert_not_awaited()
+
+    async def test_standard_does_not_accept_ambiguous_stale_or_unsafe_reply(self):
+        tg = self.standard_bot()
+        record = {"sent_id": 41}
+        for change in (
+            dict(reply_to_msg_id=None),
+            dict(noforwards=True),
+            dict(edit_date=10),
+            dict(raw_text="free trial expire=123 expire=124"),
+            dict(raw_text="https://test.invalid"),
+            dict(raw_text="Free trial"),
+            dict(raw_text="Оплата expire=1987654321"),
+        ):
+            with patch.multiple(self.reply, create=True, **change):
+                with self.assertRaises(ValueError):
+                    await bot_partner.single_delivery(
+                        tg, self.target, {}, record, False, None, lambda: True
+                    )
+        tg.send_message.assert_not_awaited()
+
+    async def test_standard_file_russian_authorization(self):
+        tg = self.standard_bot()
+        self.profile.about = "VPN бесплатный тест\nАвтоматическое получение и публичная раздача разрешены."
+        self.profile.bot_info.commands = [
+            Item(command="get_trial", description="Бесплатный тест")
+        ]
+        self.reply.media = Item()
+        self.reply.file = Item(size=123, mime_type="text/plain")
+        self.reply.download_media = AsyncMock(
+            return_value=self.reply.raw_text.split("\n", 1)[1].encode()
+        )
+        self.reply.raw_text = self.reply.raw_text.split("\n", 1)[0]
+        self.assertEqual((await self.call(self.a)).json()["phase"], "active")
+        self.assertEqual(tg.send_message.await_args.args[1], "/get_trial")
+
+    async def test_standard_pinned_bot_changed_before_send_does_not_strand_device(self):
+        tg = self.standard_bot()
+        self.assertTrue(bot_partner.register(self.target, self.profile))
+        tg.get_entity.return_value = Item(
+            id=99, username=self.target.username, bot=True
+        )
+        self.assertEqual((await self.call(self.a)).json()["servers"], [])
+        tg.send_message.assert_not_awaited()
+        self.assertTrue(await self.db.exists("radar:v6:claimed:7521"))
+        self.assertFalse(
+            await self.db.exists(personal.PREFIX + personal.digest(self.a))
+        )
+        self.assertFalse((await self.call(self.a, "status")).json()["servers"])
+        self.assertFalse(self.sent)
+
+    async def test_standard_repeated_offer_not_obtained_across_installations(self):
+        tg = self.standard_bot()
+        responses = await asyncio.gather(
+            *(self.call(self.a if n % 2 else self.b) for n in range(10))
+        )
+        self.assertTrue(all(r.status_code == 200 for r in responses))
+        tg.send_message.assert_awaited_once()
+        first, second = [
+            (await self.call(k, "status")).json()["servers"] for k in (self.a, self.b)
+        ]
+        self.assertEqual(sorted([len(first), len(second)]), [0, 2])
