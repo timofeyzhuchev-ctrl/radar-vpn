@@ -1201,3 +1201,19 @@ class Individual(unittest.IsolatedAsyncioTestCase):
                 ot.subscription.device_check(
                     {code: "true", "x-hwid-not-supported": "true"}, False
                 )
+
+    def test_remnawave_legacy_flag_with_explicit_missing_id(self):
+        check = personal.subscription.device_check
+        headers = {
+            "x-hwid-active": "true",
+            "x-hwid-limit": "true",
+            "x-hwid-not-supported": "true",
+        }
+        with self.assertRaises(personal.subscription.DeviceRequired):
+            check(headers, False)
+        with self.assertRaisesRegex(ValueError, "device_not_accepted"):
+            check(headers, True)
+        headers["x-hwid-max-devices-reached"] = "true"
+        for sent in (False, True):
+            with self.assertRaisesRegex(ValueError, "device_limit"):
+                check(headers, sent)

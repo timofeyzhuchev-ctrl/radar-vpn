@@ -199,12 +199,18 @@ class DeviceRequired(ValueError):
 
 
 def device_check(headers, registered):
-    if any(
-        headers.get(h, "").lower() == "true"
-        for h in ("x-hwid-max-devices-reached", "x-hwid-limit")
+    # Remnawave subscription.service.ts sets the generic v2rayTUN flag
+    # x-hwid-limit for both missing HWID and exhausted quota. A specific
+    # max-devices denial always wins, including conflicting responses.
+    def yes(key):
+        return headers.get(key, "").lower() == "true"
+
+    missing = yes("x-hwid-not-supported")
+    if yes("x-hwid-max-devices-reached") or (
+        yes("x-hwid-limit") and not (yes("x-hwid-active") and missing)
     ):
         raise ValueError("device_limit")
-    if headers.get("x-hwid-not-supported", "").lower() == "true":
+    if missing:
         if registered:
             raise ValueError("device_not_accepted")
         raise DeviceRequired("device_required")
