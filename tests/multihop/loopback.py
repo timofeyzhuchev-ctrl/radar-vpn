@@ -247,7 +247,7 @@ def probe(http, n, engine, expected=True):
         ), "unexpected fallback"
 
 
-def run(http, resolver, decoy, engine, vision):
+def topology(http, resolver, decoy, vision):
     a, first = server(decoy, False, vision)
     b, last = server(decoy, True, vision)
     # Standby processes use new UUIDs, REALITY credentials and TCP listeners.
@@ -303,6 +303,13 @@ def run(http, resolver, decoy, engine, vision):
     )
     backup_exit["outbounds"] = copy.deepcopy(last["outbounds"])
     backup_exit["routing"] = copy.deepcopy(last["routing"])
+    return (a, b, c, d), (first, last, backup_entry, backup_exit)
+
+
+def run(http, resolver, decoy, engine, vision):
+    nodes, servers = topology(http, resolver, decoy, vision)
+    a, b, c, d = nodes
+    first, last, backup_entry, backup_exit = servers
     n = port()
     cfg = client([a, b], n, engine)
     with core(first, a["port"]) as entry, core(last, b["port"]) as exit_proc:
@@ -362,7 +369,7 @@ class Cover(socketserver.BaseRequestHandler):
             pass
 
 
-def main():
+def main(suite=None):
     with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(
         (LO, 0), Handler
     ) as http:
@@ -402,6 +409,8 @@ def main():
             for srv in (cover, http, resolver):
                 threading.Thread(target=srv.serve_forever, daemon=True).start()
             try:
+                if suite:
+                    return suite(http, resolver, cover.server_address[1])
                 for engine in filter(None, [XR, SB]):
                     for vision in (False, True):
                         run(http, resolver, cover.server_address[1], engine, vision)

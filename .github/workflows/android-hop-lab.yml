@@ -1,0 +1,54 @@
+name: Multi-Hop • Android TUN lab (candidate bytecode)
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['tests/multihop/android/**', '.github/workflows/android-hop-lab.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52452349323
+          name: radar-apk
+          path: build
+      - name: Verify exact 7.2.0-rc.23 and build isolated test application
+        run: |
+          echo 'fc7877209ecba672ef8a4d5bb95ac9ad3973a6066b76463e18c16619b3dffd26  build/RadarVPN.apk' | sha256sum -c -
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          curl -fsSL --max-time 80 --retry 1 https://github.com/2dust/AndroidLibXrayLite/releases/download/v26.12.22/libv2ray.aar -o build/core.aar
+          echo '6dd2e2a0d7a07713790b96109020667594db920153c5a0e924a7dbfa166330e0  build/core.aar' | sha256sum -c -
+          unzip -p build/core.aar classes.jar > build/classes.jar
+          curl -fsSL --max-time 35 --retry 1 https://repo.maven.apache.org/maven2/com/wireguard/android/tunnel/1.0.20230706/tunnel-1.0.20230706.aar -o build/wg.aar
+          echo 'df8f5358d3a350d707b5614a493fc3e4dbd0e60a8aae9d9a0cd3fe10d94a2f64  build/wg.aar' | sha256sum -c -
+          unzip -p build/wg.aar classes.jar > build/wg.jar
+          bash tests/multihop/android/build.sh
+          curl -fsSL --max-time 80 --retry 1 https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-linux-64.zip -o build/xray.zip
+          echo '70d9c5eaee8950b117c1a00ee118ae1e65d3bfd4217c7447a4b37b0cb9d7d34e  build/xray.zip' | sha256sum -c -
+          unzip -p build/xray.zip xray > xray
+          chmod +x xray
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: default
+          arch: x86_64
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
+          script: |
+            adb install -t build/lab.apk
+            PYTHONPATH=tests/device:tests/multihop timeout 220 python -u tests/multihop/android/host.py || { adb logcat -d -s RadarLab:E; exit 1; }
