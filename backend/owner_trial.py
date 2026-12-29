@@ -79,6 +79,24 @@ def condition(text):
     return "payment" if GUARD.search(text) else None
 
 
+def three_day_trial(text):
+    # A provider may put the duration before or after the noun and use
+    # punctuation, emoji and non-breaking spaces as separators.
+    if re.search(r"[₽$€£¥⭐]|\d+[.,]\d+", text):
+        return False
+    title = " ".join(re.findall(r"\w+", text.casefold()))
+    return bool(
+        re.fullmatch(
+            r"(?:(?:взять|забрать|получить|активировать|подключить|начать|оформить|попробовать) )?"
+            r"(?:бесплатно |бесплатная |бесплатную )?"
+            r"(?:(?:пробная подписка|пробную подписку|пробный период|пробный доступ|пробник)(?: на)? (?:3|три) дня"
+            r"|(?:3|три) дня (?:пробной подписки|пробного периода|пробная подписка|пробного доступа))"
+            r"(?: бесплатно| в подарок)?",
+            title,
+        )
+    )
+
+
 def choices(messages, read_key=False):
     found = []
     for msg in messages:
@@ -88,6 +106,8 @@ def choices(messages, read_key=False):
         for row in msg.buttons or []:
             for b in row:
                 k = b.button.type
+                if re.search(r"[₽$€£¥⭐]", b.text):
+                    continue
                 title = label(b)
                 if not isinstance(
                     k, (types.InlineButtonTypeCallback, types.ButtonTypeDefault)
@@ -105,6 +125,12 @@ def choices(messages, read_key=False):
                 if read_key:
                     if title not in (
                         "мой ключ",
+                        "получить ключ",
+                        "ссылка подписки",
+                        "скопировать ссылку",
+                        "ссылка на подписку",
+                        "показать ссылку",
+                        "показать подписку",
                         "моя подписка",
                         "показать ключ",
                         "скопировать ключ",
@@ -112,7 +138,11 @@ def choices(messages, read_key=False):
                         "my key",
                     ):
                         continue
-                elif not (FREE.fullmatch(title) or bot_formats.LABEL.fullmatch(title)):
+                elif not (
+                    FREE.fullmatch(title)
+                    or bot_formats.LABEL.fullmatch(title)
+                    or three_day_trial(b.text)
+                ):
                     continue
                 if not bot_formats.RISK.search(title):
                     found.append(b)
@@ -303,6 +333,39 @@ def describe(messages):
         for line in (m.buttons or [])[:5]:
             for btn in line[:2]:
                 tokens = (
+                    "3",
+                    "аккаунт",
+                    "настрой",
+                    "скач",
+                    "запуст",
+                    "опроб",
+                    "хапп",
+                    "happ",
+                    "личн",
+                    "кабинет",
+                    "показ",
+                    "подписк",
+                    "копир",
+                    "период",
+                    "бонус",
+                    "старт",
+                    "подписка",
+                    "откры",
+                    "получ",
+                    "три",
+                    "сервис",
+                    "моя",
+                    "мой",
+                    "профил",
+                    "помощ",
+                    "инструк",
+                    "провер",
+                    "период",
+                    "созда",
+                    "тариф",
+                    "поддерж",
+                    "росси",
+                    "зарубеж",
                     "канал",
                     "подпис",
                     "провер",
@@ -425,6 +488,20 @@ async def delivery(tg, target, row, save, consent, allow_join=False):
     log("no_link")
     if messages:
         describe(messages)
+        log(
+            "choices=%d active_hint=%d https=%d"
+            % (
+                len(choices(messages)),
+                bool(
+                    re.search(
+                        "активирован|подписка активна|пробный период начался|действует до",
+                        text,
+                        re.I,
+                    )
+                ),
+                text.count("https://"),
+            )
+        )
         log(
             "menu buttons=%d free=%d trial=%d web=%d"
             % (

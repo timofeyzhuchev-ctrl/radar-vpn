@@ -1099,3 +1099,28 @@ class Individual(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(ot.gate_info([msg]))
         buttons[2] = url("+private")
         self.assertIsNone(ot.gate_info([msg]))
+
+    def test_three_day_menu_explicit_callback_only(self):
+        from backend import owner_trial as ot
+
+        btn = Item(
+            text="", button=Item(type=ot.types.InlineButtonTypeCallback(data=b"trial"))
+        )
+        msg = Item(raw_text="Бесплатно", buttons=[[btn]])
+        for name in [
+            "🎁 Пробная подписка (3 дня)",
+            "Пробная подписка — 3 дня",
+            "3 дня пробной подписки",
+            "Взять пробную подписку на 3 дня",
+        ]:
+            btn.text = name
+            self.assertEqual(ot.choices([msg]), [btn])
+        for name in [
+            "Пробная подписка — 3 дня за 1 рубль",
+            "Продлить подписку",
+            "Пробная подписка 3 дня ₽",
+            "3 дня",
+            "Тариф на 3 дня",
+        ]:
+            btn.text = name
+            self.assertEqual(ot.choices([msg]), [])
