@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import HTTPException
 
-from . import secure, adapters, subscription, bot_partner
+from . import secure, adapters, subscription, bot_partner, owner_trial
 from .probe import trace, probe
 from .protocols import identity
 
@@ -120,7 +120,7 @@ async def request(url, token=None, body=None, feed=False):
 
 async def subject_for(p, owner):
     installation = digest(p["name"] + ":" + owner)
-    if p["kind"] in ("device", "telegram"):
+    if p["kind"] in ("device", "telegram", "owner"):
         return installation
     result = await request(
         p["eligibility"], p["eligibility_token"], {"installation": installation}
@@ -286,6 +286,16 @@ async def access(auth, body):
         raise HTTPException(503)
     owner = digest(auth[7:])
     key = PREFIX + owner
+    slot = body.get("slot", 1)
+    if type(slot) is not int or slot not in (1, 2):
+        raise HTTPException(400)
+    if owner_trial.enrolled(owner):
+        name = owner_trial.BOTS[slot - 1]
+        # A separate namespace prevents overwriting an existing user lease.
+        key += ":owner:" + str(slot)
+        partners = [dict(name=name, kind="owner")]
+    elif "slot" in body:
+        raise HTTPException(403)
     if len(pending) >= 16:
         raise HTTPException(503)
     # Never detach a request until explicit consent has been checked. Keep the
@@ -338,9 +348,11 @@ async def perform(db, key, owner, partners, action, country):
         for p in partners:
             if country and p.get("countries") and country not in p["countries"]:
                 continue
-            if p["kind"] == "telegram" and (
+            if p["kind"] in ("telegram", "owner") and (
                 secure.cooldown > time.time() or secure.lock.locked()
             ):
+                continue
+            if p["kind"] == "owner" and not owner_trial.allowed(p["name"]):
                 continue
             subject = await subject_for(p, owner)
             if not subject:
@@ -350,11 +362,13 @@ async def perform(db, key, owner, partners, action, country):
             marker = PREFIX + "used:" + operation
             if p["kind"] == "telegram" and p.get("single"):
                 marker = "radar:v6:claimed:" + str(p["uid"])
+            if p["kind"] == "owner":
+                marker = PREFIX + "owner-once:" + p["name"]
             if await db.exists(marker):
                 if p["kind"] == "telegram" and p.get("single"):
                     bot_partner.directory.pop(p["name"], None)
                 continue
-            if p["kind"] == "telegram" and not await db.set(
+            if p["kind"] in ("telegram", "owner") and not await db.set(
                 PREFIX + "tg-send", "1", nx=True, ex=15
             ):
                 return {"phase": "unavailable", "servers": []}
@@ -392,7 +406,7 @@ async def perform(db, key, owner, partners, action, country):
             return {"phase": "unavailable", "servers": []}
         if now() - row["at"] < 60:
             return view(row)
-        if p["kind"] == "telegram" and (
+        if p["kind"] in ("telegram", "owner") and (
             secure.lock.locked()
             or secure.cooldown > time.time()
             or not await db.set(PREFIX + "tg-send", "1", nx=True, ex=15)
@@ -401,7 +415,11 @@ async def perform(db, key, owner, partners, action, country):
         row["at"] = now()
         await save()
     try:
-        if p.get("single") and p["kind"] == "telegram":
+        if p["kind"] == "owner":
+            expiry, left, nodes = await owner_trial.fetch(
+                p["name"], owner, row, first, save
+            )
+        elif p.get("single") and p["kind"] == "telegram":
             try:
                 expiry, left, nodes = await fetch(p, row, first, save)
             finally:
@@ -444,6 +462,8 @@ async def perform(db, key, owner, partners, action, country):
                 exclusive.insert(0, exclusive.pop(preferred))
                 row["cursor"] = offset + 1
         reports = await verify(exclusive)
+        if p["kind"] == "owner":
+            owner_trial.log("verified=%d" % len(reports))
         row["reports"] = [
             dict(x, expires=row["expires"], remaining=left) for x in reports
         ]

@@ -110,10 +110,13 @@ def descriptor(target, profile):
     return dict(item, single=command)
 
 
-def separate(partner):
+def separate(partner, *, personal=False):
     """Never mix the paired account's legacy inbox and per-installation receipts."""
     from . import telegram_source
 
+    from .owner_trial import BOTS
+    if not personal and partner["username"].lower() in BOTS:
+        return False
     name = "bot:" + partner["username"]
     used = trials.state.get("used", {})
     return (

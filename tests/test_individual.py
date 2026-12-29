@@ -797,29 +797,54 @@ class Individual(unittest.IsolatedAsyncioTestCase):
         self.profile.about = "VPN"
         self.profile.bot_info.commands = []
         paid = Item(username="OtherVpnBot", id=1234, bot=True)
+
         def button():
-            return Item(text="Попробовать бесплатно", click=AsyncMock(),
+            return Item(
+                text="Попробовать бесплатно",
+                click=AsyncMock(),
                 button=bot_partner.types.KeyboardInlineButton(
-                    text="Попробовать бесплатно", type=bot_partner.types.InlineButtonTypeCallback(data=b"trial")))
+                    text="Попробовать бесплатно",
+                    type=bot_partner.types.InlineButtonTypeCallback(data=b"trial"),
+                ),
+            )
+
         good, bad = button(), button()
+
         def message(uid, text, btn):
-            return Item(id=42, sender_id=uid, out=False, reply_to_msg_id=None,
-                edit_date=None, fwd_from=None, via_bot_id=None, media=None,
-                raw_text=text, buttons=[[btn]])
+            return Item(
+                id=42,
+                sender_id=uid,
+                out=False,
+                reply_to_msg_id=None,
+                edit_date=None,
+                fwd_from=None,
+                via_bot_id=None,
+                media=None,
+                raw_text=text,
+                buttons=[[btn]],
+            )
+
         offer = message(7521, "VPN", good)
         price = message(1234, "VPN free trial 100 ₽", bad)
         self.reply.id = 43
         self.reply.reply_to_msg_id = 42
-        tg.side_effect = lambda req: (Item(chats=[], users=[paid, self.target])
-            if isinstance(req, functions.contacts.SearchRequest) else Item(full_user=self.profile))
+        tg.side_effect = lambda req: (
+            Item(chats=[], users=[paid, self.target])
+            if isinstance(req, functions.contacts.SearchRequest)
+            else Item(full_user=self.profile)
+        )
+
         def messages(target, **kw):
             if kw.get("min_id") == 41:
                 return [price if target.id == paid.id else offer]
             return [self.reply] if kw.get("min_id") == 42 else []
+
         tg.get_messages.side_effect = messages
         result = (await self.call(self.a)).json()
         self.assertEqual(result["phase"], "active")
-        self.assertEqual([x.args[1] for x in tg.send_message.await_args_list], ["/start", "/start"])
+        self.assertEqual(
+            [x.args[1] for x in tg.send_message.await_args_list], ["/start", "/start"]
+        )
         await self.call(self.a)
         good.click.assert_awaited_once()
         bad.click.assert_not_awaited()
@@ -833,7 +858,139 @@ class Individual(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, RADAR_TRIAL_BOT_IDS="*,75210"):
             self.assertIsNone(bot_partner.descriptor(self.target, self.profile))
         with patch.dict(os.environ, RADAR_TRIAL_BOT_IDS="1234, 7521"):
-            for text in ("Оплата 300 ₽", "только для личного пользования", "No automation"):
+            for text in (
+                "Оплата 300 ₽",
+                "только для личного пользования",
+                "No automation",
+            ):
                 self.assertFalse(bot_partner.agreed(7521, text))
             self.assertEqual((await self.call(self.a)).json()["phase"], "active")
             tg.send_message.assert_awaited_once()
+
+    async def test_owner_two_explicit_slots_are_private_and_idempotent(self):
+        from backend import owner_trial as ot
+
+        tg = self.telegram()
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                RADAR_OWNER_WINDOW=personal.digest(self.a)
+                + ":"
+                + str(personal.now() + 700),
+            )
+        )
+        self.enterContext(patch.object(ot, "DELAYS", (0, 0, 0)))
+        self.enterContext(patch.object(personal, "WAIT", {"claim": 4, "status": 4}))
+        tg.get_entity.side_effect = lambda name: Item(
+            id=12 + ot.BOTS.index(name[1:]), bot=True, username=name[1:]
+        )
+        btn = Item(
+            text="🎁 3 дня бесплатно",
+            click=AsyncMock(),
+            button=bot_partner.types.KeyboardInlineButton(
+                text="🎁 3 дня бесплатно",
+                type=bot_partner.types.InlineButtonTypeCallback(data=b"get_trial"),
+            ),
+        )
+
+        def messages(target, **kw):
+            if "min_id" not in kw:
+                return []
+            menu = target.id == 12 and not btn.click.await_count
+            return [
+                Item(
+                    id=42,
+                    sender_id=target.id,
+                    out=False,
+                    media=None,
+                    fwd_from=None,
+                    via_bot_id=None,
+                    raw_text=(
+                        "VPN"
+                        if menu
+                        else "Подписка https://sub.example.test/sub/TestSubscription"
+                        + str(target.id)
+                    ),
+                    buttons=[[btn]] if menu else [],
+                )
+            ]
+
+        tg.get_messages.side_effect = messages
+
+        async def download(url, private):
+            self.assertTrue(private)
+            return (
+                {"x": {"proto": "trojan", "host": "edge.invalid", "auth": url[-2:]}},
+                personal.now() + 600,
+                4100,
+            )
+
+        self.enterContext(
+            patch.object(ot.subscription, "download", side_effect=download)
+        )
+
+        async def second(key):
+            return await self.client.post(
+                "/v2/access",
+                headers={"Authorization": "Bearer " + key},
+                json=dict(action="claim", slot=2, confirm=True),
+            )
+
+        self.assertEqual((await second(self.b)).status_code, 403)
+        self.assertEqual((await self.call(self.a, "status")).json()["phase"], "none")
+        tg.send_message.assert_not_awaited()
+        await asyncio.gather(*(self.call(self.a) for _ in range(10)))
+        first = (await self.call(self.a, "status")).json()
+        self.assertEqual(first["phase"], "active")
+        tg.send_message.assert_awaited_once()
+        btn.click.assert_awaited_once()
+        await self.db.delete(personal.PREFIX + "tg-send")
+        other = (await second(self.a)).json()
+        self.assertEqual(other["phase"], "active")
+        self.assertNotEqual(first["servers"], other["servers"])
+        self.assertEqual((await self.call(self.a)).json(), first)
+        self.assertEqual(tg.send_message.await_count, 2)
+        self.assertEqual((await self.call(self.b, "status")).json()["servers"], [])
+        self.assertNotIn(
+            b"TestSubscription",
+            await self.db.get(personal.PREFIX + personal.digest(self.a) + ":owner:1"),
+        )
+        self.assertNotIn(
+            "TestSubscription", (await self.client.get("/v1/servers")).text
+        )
+
+    async def test_owner_rejects_payment_web_and_unknown_buttons(self):
+        from backend import owner_trial as ot
+
+        for title, kind, body in [
+            (
+                "Купить",
+                bot_partner.types.InlineButtonTypeCallback(data=b"trial"),
+                "VPN",
+            ),
+            (
+                "3 дня бесплатно",
+                bot_partner.types.InlineButtonTypeCallback(data=b"pay_now"),
+                "VPN",
+            ),
+            (
+                "3 дня бесплатно",
+                bot_partner.types.InlineButtonTypeUrl(url="https://test.invalid"),
+                "VPN",
+            ),
+            (
+                "Пробный период",
+                bot_partner.types.InlineButtonTypeCallback(data=b"trial"),
+                "Сначала подтвердите",
+            ),
+        ]:
+            msg = Item(
+                raw_text=body, buttons=[[Item(text=title, button=Item(type=kind))]]
+            )
+            self.assertFalse(ot.choices([msg]))
+        for link in [
+            "http://127.0.0.1/sub/secretkeysecretkey",
+            "https://t.me/somepublicchannel",
+            "https://pay.example/test/confirmcredential",
+        ]:
+            self.assertIsNone(ot.feed([Item(raw_text=link, buttons=[])]))
