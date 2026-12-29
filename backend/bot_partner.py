@@ -481,7 +481,14 @@ async def single_delivery(tg, target, partner, record, first, save, permitted):
     delays = list(POLL_DELAYS if first else (0,))
     while delays:
         await asyncio.sleep(delays.pop(0))
-        messages = await tg.get_messages(target, min_id=sent_id, limit=5)
+        pinned = record.get("reply_id") if starting and not first else None
+        if pinned is not None:
+            # Later reminders must neither replace nor hide an accepted receipt.
+            messages = await tg.get_messages(target, ids=[pinned])
+            if not messages or messages[0] is None:
+                raise ValueError("receipt_missing")
+        else:
+            messages = await tg.get_messages(target, min_id=sent_id, limit=5)
         if not messages:
             continue
         if len(messages) != 1 or not permitted():
@@ -497,6 +504,28 @@ async def single_delivery(tg, target, partner, record, first, save, permitted):
                 button = free_button(reply, target.id, sent_id)
                 if button is None:
                     tg_metrics.count("menu")
+                    # Keep an ambiguous delivery sealed. A plain menu without
+                    # any credentials can be abandoned on a future explicit request.
+                    if (
+                        not reply.media
+                        and not reply.out
+                        and reply.sender_id == target.id
+                        and not reply.fwd_from
+                        and not reply.via_bot_id
+                        and not reply.edit_date
+                        and not getattr(reply, "noforwards", False)
+                        and not re.search(
+                            r"://|expire=|активир|выдан|issued|config|ключ",
+                            reply.raw_text or "",
+                            re.I,
+                        )
+                        and not any(
+                            getattr(b.button.type, "url", None)
+                            for line in reply.buttons
+                            for b in line
+                        )
+                    ):
+                        raise NotSent("no_trial_button")
                     raise ValueError("unsupported_menu")
                 # Never replay a click after a crash or ambiguous callback.
                 record.update(sent_id=reply.id, clicked=True)

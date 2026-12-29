@@ -810,6 +810,10 @@ class Individual(unittest.IsolatedAsyncioTestCase):
                 AsyncMock(return_value=(nodes, personal.now() + 600, 5000)),
             )
         )
+        replies = tg.get_messages.side_effect
+        tg.get_messages.side_effect = lambda *a, **kw: (
+            [self.reply] if kw.get("ids") == [42] else replies(*a, **kw)
+        )
         return tg
 
     async def test_start_reserves_before_send_and_delivers_only_once(self):
@@ -878,6 +882,52 @@ class Individual(unittest.IsolatedAsyncioTestCase):
                 (await self.call(self.a, "status")).json()["phase"], "active"
             )
         tg.send_message.assert_awaited_once()
+
+    async def test_later_messages_do_not_substitute_or_hide_the_receipt(self):
+        tg = self.immediate_trial()
+        self.assertEqual((await self.call(self.a)).json()["phase"], "active")
+
+        def messages(target, **kw):
+            return [self.reply] if kw.get("ids") == [42] else [self.reply, Item(id=43)]
+
+        tg.get_messages.side_effect = messages
+        await self.db.delete(personal.PREFIX + "tg-send")
+        with patch.object(personal, "now", return_value=personal.now() + 90):
+            self.assertEqual(
+                (await self.call(self.a, "status")).json()["phase"], "active"
+            )
+        self.reply.raw_text = (
+            "Free trial https://sub.example.test/sub/anotherReceipt000"
+        )
+        await self.db.delete(personal.PREFIX + "tg-send")
+        with patch.object(personal, "now", return_value=personal.now() + 180):
+            self.assertEqual(
+                (await self.call(self.a, "status")).json()["phase"], "unavailable"
+            )
+        tg.send_message.assert_awaited_once()
+        self.assertEqual(self.feed.await_count, 2)
+
+    async def test_unsupported_menu_does_not_lock_the_installation(self):
+        tg = self.immediate_trial()
+        self.reply.raw_text = "VPN"
+        btn = Item(
+            text="Помощь",
+            click=AsyncMock(),
+            button=bot_partner.types.KeyboardInlineButton(
+                text="Помощь",
+                type=bot_partner.types.InlineButtonTypeCallback(data=b"help"),
+            ),
+        )
+        self.reply.buttons = [[btn]]
+        self.assertEqual((await self.call(self.a)).json()["phase"], "unavailable")
+        self.assertFalse(
+            await self.db.exists(personal.PREFIX + personal.digest(self.a))
+        )
+        self.assertTrue(await self.db.exists("radar:v6:claimed:7521"))
+        self.assertEqual((await self.call(self.a, "status")).json()["phase"], "none")
+        tg.send_message.assert_awaited_once()
+        btn.click.assert_not_awaited()
+        self.feed.assert_not_awaited()
 
     async def test_start_rejects_wrong_peer_and_ambiguous_links(self):
         tg = self.immediate_trial()
