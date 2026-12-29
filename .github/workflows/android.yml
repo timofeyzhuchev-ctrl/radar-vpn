@@ -50,6 +50,7 @@ jobs:
         env:
           RADAR_CERT_SHA256: ${{ vars.RADAR_CERT_SHA256 }}
         run: bash tools/verify-android.sh build/RadarVPN.apk
+      - run: bash tests/multihop/release_gate.sh
       - name: Verify VLESS REALITY chains with Xray and sing-box
         run: bash tests/multihop/run.sh
       - run: bash tests/device/run.sh build
@@ -91,8 +92,11 @@ jobs:
           target: default
           script: |
             bash android/smoke.sh || { adb exec-out screencap -p > build/radar-failure.png; adb logcat -b crash -d -t 30; exit 1; }
-            bash tests/device/run.sh || echo "::warning::Live external VPN probe inconclusive. See output."
-            python tests/device/direct.py && python tests/device/restart.py || echo "::warning::Direct provider check inconclusive. See output."
+            bash tests/device/run.sh && touch build/recovery.ok || echo "::warning::Live external VPN probe inconclusive. See output."
+            python tests/device/direct.py && python tests/device/restart.py && touch build/restart.ok || echo "::warning::Direct provider check inconclusive. See output."
+      - name: Require actual recovery and direct restart for a release
+        if: github.event_name == 'workflow_dispatch' && inputs.publish
+        run: test -f build/recovery.ok && test -f build/restart.ok
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -177,7 +181,11 @@ jobs:
           script: |
             adb install build/RadarVPN.apk
             adb install build/RadarCheck.apk
-            PYTHONPATH=tests/device python -u tests/multihop/emulator.py
+            PYTHONPATH=tests/device python -u tests/multihop/emulator.py > build/pairs.log || { cat build/pairs.log; exit 1; }
+            cat build/pairs.log
+      - name: Require two confirmed live chains for a release
+        if: github.event_name == 'workflow_dispatch' && inputs.publish
+        run: bash tools/verify-cascade.sh build/pairs.log
   outage:
     needs: build
     runs-on: ubuntu-latest
