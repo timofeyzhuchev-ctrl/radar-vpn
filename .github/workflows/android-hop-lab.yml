@@ -22,12 +22,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 52452349323
+          run-id: 52502720643
           name: radar-apk
           path: build
-      - name: Verify exact 7.2.0-rc.23 and build isolated test application
+      - name: Verify exact 7.2.0-rc.24 and build isolated test application
         run: |
-          echo 'fc7877209ecba672ef8a4d5bb95ac9ad3973a6066b76463e18c16619b3dffd26  build/RadarVPN.apk' | sha256sum -c -
+          echo '3cd2cc381101673ea534b239af14d26d956f8fb666160931adb31743d7a5af16  build/RadarVPN.apk' | sha256sum -c -
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
           curl -fsSL --max-time 80 --retry 1 https://github.com/2dust/AndroidLibXrayLite/releases/download/v26.12.22/libv2ray.aar -o build/core.aar
           echo '6dd2e2a0d7a07713790b96109020667594db920153c5a0e924a7dbfa166330e0  build/core.aar' | sha256sum -c -
