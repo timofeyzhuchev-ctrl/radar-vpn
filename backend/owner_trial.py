@@ -12,7 +12,7 @@ import re
 import time
 from urllib.parse import urlsplit
 
-from telethon import errors, types
+from telethon import errors, types, functions
 
 from . import bot_formats, bot_partner, discovery, secure, seven, subscription
 
@@ -174,7 +174,146 @@ async def receive(tg, target, start):
     return messages
 
 
-async def delivery(tg, target, row, save, consent):
+def gate_info(messages):
+    names, checks = set(), []
+    for m in messages:
+        text = m.raw_text or ""
+        if re.search(
+            r"платный канал|капч|captcha|оплатите|списание|авторизуй|принимаю|согласитесь|карт[ау]|пригласите",
+            text,
+            re.I,
+        ):
+            return None
+        urls = [
+            e.url
+            for e in getattr(m, "entities", []) or []
+            if isinstance(e, types.MessageEntityTextUrl)
+        ]
+        urls += re.findall(r"https://t\.me/[a-zA-Z0-9_]+", text)
+        for line in m.buttons or []:
+            for button in line:
+                kind = button.button.type
+                if isinstance(kind, types.InlineButtonTypeUrl) and re.search(
+                    "канал|новост|подпис|channel|vpn pro", label(button)
+                ):
+                    urls.append(kind.url)
+                if (
+                    isinstance(kind, types.InlineButtonTypeCallback)
+                    and not kind.requires_password
+                    and kind.data
+                    and not re.search(
+                        b"pay|buy|renew|invoice|checkout|trial|activate",
+                        kind.data,
+                        re.I,
+                    )
+                    and re.fullmatch(
+                        "проверить(?: подписку| подписки)?|я подписался|я подписалась|подписался|проверка подписки|проверить подписку на канал|check subscription",
+                        label(button),
+                    )
+                ):
+                    checks.append(button)
+        for url in urls:
+            hit = re.fullmatch(r"https://t\.me/([a-zA-Z0-9_]{4,32})/?", url)
+            if hit and not hit[1].lower().endswith("bot"):
+                names.add(hit[1].lower())
+    log("gate links=%d checks=%d" % (len(names), len(checks)))
+    if len(names) == 1 and len(checks) == 1:
+        return names.pop(), checks[0]
+
+
+async def membership(tg, target, messages, row, save, consent):
+    # Only the dedicated provider's public broadcast, never private invites or groups.
+    if (
+        target.username.lower() != "vpnpr0_bot"
+        or row.get("membership")
+        or row.get("clicked")
+        or not consent()
+    ):
+        return False
+    action = gate_info(messages)
+    if not action:
+        return False
+    name, check = action
+    channel = await tg.get_entity("@" + name)
+    if (
+        not isinstance(channel, types.Channel)
+        or not channel.broadcast
+        or (channel.username or "").lower() != name
+        or channel.scam
+        or channel.fake
+        or channel.restricted
+        or channel.join_request
+    ):
+        log("channel_type_rejected")
+        return False
+    details = (await tg(functions.channels.GetFullChannelRequest(channel))).full_chat
+    if not re.search(
+        r"@vpnpr0_bot\b|t\.me/vpnpr0_bot\b|https://(?:www\.)?(?:vpnproinfo\.com|vpnpro\.vip|vpnpro\.site)(?:/|\s|$)",
+        details.about or "",
+        re.I,
+    ):
+        log("channel_unlinked")
+        return False
+    row["membership"] = channel.id
+    await save()
+    if not consent():
+        return False
+    if channel.left:
+        await tg(functions.channels.JoinChannelRequest(channel))
+        log("channel_joined")
+    if not consent():
+        return False
+    await check.click()
+    log("membership_checked")
+    row["gate_end"] = max(m.id for m in messages)
+    await save()
+    return True
+
+
+def describe(messages):
+    for m in messages[:3]:
+        for line in (m.buttons or [])[:5]:
+            for btn in line[:2]:
+                tokens = (
+                    "канал",
+                    "подпис",
+                    "провер",
+                    "ключ",
+                    "доступ",
+                    "бесплат",
+                    "проб",
+                    "тест",
+                    "оплат",
+                    "тариф",
+                    "забрать",
+                    "дней",
+                    "дня",
+                    "подключ",
+                    "vpn",
+                    "ссыл",
+                    "меню",
+                    "соглас",
+                    "готов",
+                    "продолж",
+                    "актив",
+                    "подар",
+                    "новост",
+                    "получ",
+                    "начать",
+                    "прилож",
+                    "скач",
+                    "устройств",
+                )
+                words = "_".join(t for t in tokens if t in label(btn))
+                log(
+                    "button_"
+                    + type(btn.button.type).__name__
+                    + "_"
+                    + (words or "other")
+                )
+
+
+async def delivery(tg, target, row, save, consent, allow_join=False):
     start = row.get("sent_id")
     if not start:
         log("no_start")
@@ -184,10 +323,26 @@ async def delivery(tg, target, row, save, consent):
         messages = await receive(tg, target, start)
         if not messages:
             continue
+        if row.get("gate_end"):
+            messages = [
+                m
+                for m in messages
+                if m.id > row["gate_end"] or condition(m.raw_text or "") != "channel"
+            ]
+            if not messages:
+                continue
         link = feed(messages)
         text = "\n".join(m.raw_text or "" for m in messages)
         reason = condition(text)
         if reason:
+            describe(messages)
+            if (
+                reason == "channel"
+                and allow_join
+                and not link
+                and await membership(tg, target, messages, row, save, consent)
+            ):
+                continue
             log(
                 "blocked_"
                 + reason
@@ -241,6 +396,7 @@ async def delivery(tg, target, row, save, consent):
                 continue
     log("no_link")
     if messages:
+        describe(messages)
         log(
             "menu buttons=%d free=%d trial=%d web=%d"
             % (
@@ -257,7 +413,7 @@ async def delivery(tg, target, row, save, consent):
         )
 
 
-async def acquire(name, owner, row, first, save):
+async def acquire(name, owner, row, first, save, resume):
     def consent():
         return allowed(name) and enrolled(owner)
 
@@ -308,7 +464,14 @@ async def acquire(name, owner, row, first, save):
                 log("started")
             if row.get("uid") != uid:
                 raise ValueError("binding")
-            await delivery(tg, target, row, save, lambda: first and consent())
+            await delivery(
+                tg,
+                target,
+                row,
+                save,
+                lambda: (first or resume) and consent(),
+                allow_join=resume,
+            )
         except errors.FloodWaitError as err:
             await secure.backoff(err.seconds)
             log("backoff")
@@ -317,10 +480,10 @@ async def acquire(name, owner, row, first, save):
             await tg.disconnect()
 
 
-async def fetch(name, owner, row, first, save):
+async def fetch(name, owner, row, first, save, resume=False):
     try:
         if not row.get("url"):
-            await acquire(name, owner, row, first, save)
+            await acquire(name, owner, row, first, save, resume)
         if not row.get("url") or not enrolled(owner) or not allowed(name):
             raise ValueError("missing")
         records, end, remaining = await subscription.download(row["url"], private=True)

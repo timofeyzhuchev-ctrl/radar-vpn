@@ -1026,3 +1026,51 @@ class Individual(unittest.IsolatedAsyncioTestCase):
             await ot.delivery(tg, self.target, {"sent_id": 41}, save, lambda: False)
             save.assert_not_awaited()
         tg.send_message.assert_not_awaited()
+
+    async def test_owner_requires_explicit_resume_and_linked_broadcast(self):
+        from backend import owner_trial as ot
+
+        types = ot.types
+        target = Item(username="VPNPR0_bot")
+        tg = AsyncMock()
+        tg.get_entity.return_value = types.Channel(
+            id=42,
+            title="VPN PRO",
+            date=None,
+            photo=types.ChatPhotoEmpty(),
+            username="examplechannel",
+            left=True,
+            broadcast=True,
+        )
+        tg.return_value = Item(full_chat=Item(about="Unrelated"))
+        save = AsyncMock()
+        link = Item(
+            text="Канал",
+            button=Item(
+                type=types.InlineButtonTypeUrl(url="https://t.me/examplechannel")
+            ),
+        )
+        check = Item(
+            text="Проверить подписку",
+            button=Item(type=types.InlineButtonTypeCallback(data=b"check")),
+            click=AsyncMock(),
+        )
+        msgs = [Item(id=55, buttons=[[link], [check]], raw_text="Подпишись на канал")]
+        state = {}
+        self.assertFalse(
+            await ot.membership(tg, target, msgs, state, save, lambda: False)
+        )
+        tg.get_entity.assert_not_awaited()
+        self.assertFalse(
+            await ot.membership(tg, target, msgs, state, save, lambda: True)
+        )
+        check.click.assert_not_awaited()
+        tg.return_value.full_chat.about = "https://t.me/VPNPR0_bot"
+        self.assertTrue(
+            await ot.membership(tg, target, msgs, state, save, lambda: True)
+        )
+        self.assertFalse(
+            await ot.membership(tg, target, msgs, state, save, lambda: True)
+        )
+        check.click.assert_awaited_once()
+        self.assertEqual(state["gate_end"], 55)

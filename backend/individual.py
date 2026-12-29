@@ -293,7 +293,13 @@ async def access(auth, body):
         name = owner_trial.BOTS[slot - 1]
         # A separate namespace prevents overwriting an existing user lease.
         key += ":owner:" + str(slot)
-        partners = [dict(name=name, kind="owner")]
+        partners = [
+            dict(
+                name=name,
+                kind="owner",
+                resume=body.get("continue_menu") is True and action == "claim",
+            )
+        ]
     elif "slot" in body:
         raise HTTPException(403)
     if len(pending) >= 16:
@@ -417,7 +423,7 @@ async def perform(db, key, owner, partners, action, country):
     try:
         if p["kind"] == "owner":
             expiry, left, nodes = await owner_trial.fetch(
-                p["name"], owner, row, first, save
+                p["name"], owner, row, first, save, p.get("resume", False)
             )
         elif p.get("single") and p["kind"] == "telegram":
             try:
