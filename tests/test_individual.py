@@ -1074,3 +1074,28 @@ class Individual(unittest.IsolatedAsyncioTestCase):
         )
         check.click.assert_awaited_once()
         self.assertEqual(state["gate_end"], 55)
+
+    def test_owner_channel_uses_explicit_action_not_sibling_vpn_link(self):
+        from backend import owner_trial as ot
+
+        def url(name):
+            return Item(
+                text="Подписаться на канал",
+                button=Item(
+                    type=ot.types.InlineButtonTypeUrl(url="https://t.me/" + name)
+                ),
+            )
+
+        test = Item(
+            text="Проверить подписку",
+            button=Item(type=ot.types.InlineButtonTypeCallback(data=b"check")),
+        )
+        buttons = [url("trialnews"), test]
+        msg = Item(
+            raw_text="Подпишись на канал. VPN https://t.me/sibling", buttons=[buttons]
+        )
+        self.assertEqual(ot.gate_info([msg]), ("trialnews", test))
+        buttons.append(url("another"))
+        self.assertIsNone(ot.gate_info([msg]))
+        buttons[2] = url("+private")
+        self.assertIsNone(ot.gate_info([msg]))

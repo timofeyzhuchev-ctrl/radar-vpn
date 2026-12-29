@@ -176,6 +176,7 @@ async def receive(tg, target, start):
 
 def gate_info(messages):
     names, checks = set(), []
+    explicit = set()
     for m in messages:
         text = m.raw_text or ""
         if re.search(
@@ -197,6 +198,14 @@ def gate_info(messages):
                     "канал|новост|подпис|channel|vpn pro", label(button)
                 ):
                     urls.append(kind.url)
+                    if re.search("подпис|join channel|subscribe", label(button)):
+                        link = re.fullmatch(
+                            r"https://t\.me/([a-zA-Z0-9_]{4,32})/?", kind.url
+                        )
+                        if not link or link[1].lower().endswith("bot"):
+                            log("channel_not_public")
+                            return None
+                        explicit.add(link[1].lower())
                 if (
                     isinstance(kind, types.InlineButtonTypeCallback)
                     and not kind.requires_password
@@ -216,6 +225,7 @@ def gate_info(messages):
             hit = re.fullmatch(r"https://t\.me/([a-zA-Z0-9_]{4,32})/?", url)
             if hit and not hit[1].lower().endswith("bot"):
                 names.add(hit[1].lower())
+    names = explicit or names
     log("gate links=%d checks=%d" % (len(names), len(checks)))
     if len(names) == 1 and len(checks) == 1:
         return names.pop(), checks[0]
@@ -247,13 +257,31 @@ async def membership(tg, target, messages, row, save, consent):
         log("channel_type_rejected")
         return False
     details = (await tg(functions.channels.GetFullChannelRequest(channel))).full_chat
-    if not re.search(
-        r"@vpnpr0_bot\b|t\.me/vpnpr0_bot\b|https://(?:www\.)?(?:vpnproinfo\.com|vpnpro\.vip|vpnpro\.site)(?:/|\s|$)",
-        details.about or "",
+    official = re.compile(
+        r"(?:^|[\s(])@vpnpr0_bot\b|https://t\.me/vpnpr0_bot\b|https://(?:www\.)?(?:vpnproinfo\.com|vpnpro\.vip|vpnpro\.site)(?:/|\s|$)",
         re.I,
-    ):
-        log("channel_unlinked")
-        return False
+    )
+    if not official.search(details.about or ""):
+        # Read only the public broadcast's own recent posts. No forwards or ads.
+        if not re.search(r"vpn\s*pr[o0]", channel.title, re.I):
+            log("channel_unlinked")
+            return False
+        posts = await tg.get_messages(channel, limit=5)
+        if not any(
+            not post.fwd_from
+            and not post.via_bot_id
+            and (
+                official.search(post.raw_text or "")
+                or any(
+                    isinstance(entity, types.MessageEntityTextUrl)
+                    and official.match(entity.url)
+                    for entity in post.entities or []
+                )
+            )
+            for post in posts
+        ):
+            log("channel_unlinked")
+            return False
     row["membership"] = channel.id
     await save()
     if not consent():
