@@ -127,8 +127,18 @@ def separate(partner):
     )
 
 
+def restricted(text):
+    return bot_formats.RISK.search(text) or re.search(
+        r"запрещ|нельзя|не разреш|не допуска|только для|личн|персональн|карт[ау]|"
+        r"автоматически актив|автоматическ.+продлен|списан|не бесплат|"
+        r"\b(?:no|not|only|private|personal|prohibited|forbidden|disabled|revoked|denied|"
+        r"nontransferable|automatically|auto.activate|terms apply)\b|https?://|://",
+        text, re.I,
+    )
+
+
 def menu_candidate(target, profile):
-    """Only a documented menu opener, never an activation deep link."""
+    """Only plain /start on explicit individual searches. Never use deep links."""
     uid = getattr(target, "id", None)
     name = getattr(target, "username", "") or ""
     if (type(uid) is not int or uid <= 0 or not getattr(target, "bot", False)
@@ -137,13 +147,14 @@ def menu_candidate(target, profile):
         or not re.search("vpn|впн", name + " " + (getattr(target, "first_name", "") or ""), re.I)):
         return None
     commands = getattr(getattr(profile, "bot_info", None), "commands", None) or []
-    starts = [c.description.strip().casefold() for c in commands if c.command == "start"]
-    if len(starts) != 1 or starts[0] not in {
-        "menu", "main menu", "open menu", "show menu", "меню", "главное меню",
-        "открыть меню", "показать меню", "открыть главное меню",
-    }:
+    if any(c.command in COMMANDS for c in commands):
         return None
-    if re.search(r"запрещ|нельзя|не разреш|только для личн|forbidden|prohibited|personal use|no automation|no bots", getattr(profile, "about", "") or "", re.I):
+    info = getattr(profile, "bot_info", None)
+    about = (getattr(profile, "about", "") or "") + " " + (getattr(info, "description", "") or "")
+    starts = [c.description for c in commands if c.command == "start"]
+    if ("RADAR/" in about or restricted(about) or len(starts) > 1
+        or any(re.search("trial|пробн|актив|activate|free|бесплат|тест", t, re.I)
+               or restricted(t) for t in starts)):
         return None
     item = dict(name=f"tg_{uid}", kind="telegram", uid=uid, username=name.lower())
     return item if separate(item) else None
@@ -155,15 +166,13 @@ def free_button(menu, uid, start):
         or menu.fwd_from or menu.via_bot_id or menu.media or getattr(menu, "noforwards", False)):
         return None
     text = menu.raw_text or ""
-    if bot_formats.RISK.search(text) or (
-        trials.policy(text + "\n/start") != "/start" and not agreed(uid, text)
-    ):
+    if restricted(text):
         return None
     found = []
     for row in menu.buttons or []:
         for button in row:
-            label = button.text.strip().casefold()
-            if bot_formats.RISK.search(label):
+            label = button.text.strip().lstrip("🎁🚀⚡🆓✅🔥 ").casefold()
+            if restricted(label):
                 return None
             if (bot_formats.LABEL.fullmatch(label) or label in {
                 "попробовать бесплатно", "активировать бесплатный пробный период",

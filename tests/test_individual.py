@@ -795,7 +795,7 @@ class Individual(unittest.IsolatedAsyncioTestCase):
     async def test_paid_menu_then_one_free_callback(self):
         tg = self.standard_bot()
         self.profile.about = "VPN"
-        self.profile.bot_info.commands = [Item(command="start", description="Меню")]
+        self.profile.bot_info.commands = []
         paid = Item(username="OtherVpnBot", id=1234, bot=True)
         def button():
             return Item(text="Попробовать бесплатно", click=AsyncMock(),
@@ -806,7 +806,7 @@ class Individual(unittest.IsolatedAsyncioTestCase):
             return Item(id=42, sender_id=uid, out=False, reply_to_msg_id=None,
                 edit_date=None, fwd_from=None, via_bot_id=None, media=None,
                 raw_text=text, buttons=[[btn]])
-        offer = message(7521, "VPN free trial\nAutomated access and public redistribution allowed", good)
+        offer = message(7521, "VPN", good)
         price = message(1234, "VPN free trial 100 ₽", bad)
         self.reply.id = 43
         self.reply.reply_to_msg_id = 42
@@ -824,7 +824,7 @@ class Individual(unittest.IsolatedAsyncioTestCase):
         good.click.assert_awaited_once()
         bad.click.assert_not_awaited()
         self.assertIsNone(bot_partner.free_button(price, 1234, 41))
-        offer.raw_text = "VPN free trial"
+        offer.raw_text = "VPN free trial. Personal use only"
         self.assertIsNone(bot_partner.free_button(offer, 7521, 41))
 
     async def test_agreement_pinned_to_id_no_magic_phrase(self):
