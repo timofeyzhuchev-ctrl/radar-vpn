@@ -1,7 +1,7 @@
 """Bounded parsers for supported Clash and sing-box transports. Never execute imported rules."""
 
 import json, base64, re
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, unquote, urlencode
 import yaml
 from .protocols import rows, parse, identity
 
@@ -71,13 +71,28 @@ def convert(item):
     return proto + "://" + quote(secret, safe="") + "@" + url + "?" + urlencode(config)
 
 
-def records(text, limit=3500):
+RU_LABEL = re.compile(
+    r"🇷🇺|\b(?:ru|rus|russia|russian federation|россия|москва|moscow)\b", re.I
+)
+
+
+def records(text, limit=3500, *, ru_hints=None):
     result = {}
 
-    def add(row):
+    def add(row, public_line=False):
         try:
             node = parse(row)
-            result[identity(node)] = node
+            key = identity(node)
+            result[key] = node
+            # Labels can only change probe order. Never persist a label or use it as GeoIP.
+            if (
+                public_line
+                and ru_hints is not None
+                and node["proto"] == "vless"
+                and node.get("network") in ("tcp", "raw")
+                and RU_LABEL.search(unquote(row.partition("#")[2][:512]))
+            ):
+                ru_hints.add(key)
         except Exception:
             pass
 
@@ -113,7 +128,7 @@ def records(text, limit=3500):
             if '"servers"' in text:
                 return {}
     for row in rows(text):
-        add(row)
+        add(row, public_line=True)
         if len(result) >= limit:
             return result
     if len(text) > 1500000:

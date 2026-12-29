@@ -30,6 +30,7 @@ ai_search.enabled = gemini_allowed
 full = collections.deque()
 progress = {"done": 0, "total": 0}
 owners = {}
+cascade_hints = set()
 checks = collections.deque(maxlen=240)
 gate = asyncio.Semaphore(3)
 autofind = True
@@ -115,6 +116,28 @@ def valid(s):
     )
 
 
+async def feed_text(src, blocks):
+    # Only the two built-in line feeds can be sampled at a record boundary.
+    # Never truncate a manifest, structured subscription or unreviewed feed.
+    line_feed = src in (discover.MIRROR + "1.txt", discover.MIRROR + "2.txt")
+    limit = 4_000_000 if line_feed else 8_000_000
+    buf = bytearray()
+    async for chunk in blocks:
+        if len(buf) + len(chunk) > limit:
+            if not line_feed:
+                raise ValueError("size")
+            buf.extend(chunk[: limit - len(buf)])
+            last = buf.rfind(b"\n")
+            if last <= 0 or not re.match(
+                rb"(?:vless|vmess|trojan|ss|hysteria2|hy2)://", buf
+            ):
+                raise ValueError("size")
+            del buf[last + 1 :]
+            break
+        buf.extend(chunk)
+    return buf.decode("utf-8-sig")
+
+
 async def fetch(src):
     if not valid(src):
         raise ValueError("source")
@@ -127,7 +150,6 @@ async def fetch(src):
     ) as c:
         async with c.stream("GET", src) as r:
             r.raise_for_status()
-            buf = bytearray()
             forkey = dict(
                 re.findall(
                     r"(expire|upload|download|total)=(\d+)",
@@ -141,11 +163,7 @@ async def fetch(src):
                 forkey.get("upload", 0)
             ) >= int(forkey["total"]):
                 raise ValueError("exhausted")
-            async for b in r.aiter_bytes():
-                buf.extend(b)
-                if len(buf) > 8000000:
-                    raise ValueError("size")
-            return buf.decode("utf-8-sig"), exp
+            return await feed_text(src, r.aiter_bytes(chunk_size=65536)), exp
 
 
 def subscription_links(text):
@@ -174,13 +192,25 @@ def subscription_links(text):
     return found
 
 
+class PublicBatch(dict):
+    """Hints are process-local IDs. They never reach credentials, logs, caches or the API."""
+
+    def __init__(self, nodes, expiry, hints):
+        super().__init__((k, (v, expiry)) for k, v in nodes.items())
+        self.hints = hints
+
+
 async def source(s, nested=False):
     for i in range(2):
         try:
             data, expiry = await asyncio.wait_for(fetch(s), 35)
 
-            parsed = await asyncio.to_thread(adapters.records, data)
-            records = {k: (n, expiry) for k, n in parsed.items()}
+            hints = set()
+            public = not nested and s.startswith("https://")
+            parsed = await asyncio.to_thread(
+                adapters.records, data, ru_hints=hints if public else None
+            )
+            records = PublicBatch(parsed, expiry, hints)
             bad = max(0, sum(1 for _ in rows(data)) - len(parsed))
             if nested:
                 return records
@@ -348,7 +378,13 @@ def next_batch(now, verified, budget, force=False):
         for x in sorted(verified, key=lambda x: x["checked"])
         if x["id"] in pool and (force or now - x["checked"] >= max(1, interval - 55))
     ]
-    available = {k for k in pool if k not in live_keys and now >= retry_after.get(k, 0)}
+    available = {
+        k
+        for k, record in pool.items()
+        if k not in live_keys
+        and now >= retry_after.get(k, 0)
+        and (not record or not record[1] or record[1] > now)
+    }
     # Dedicate at least half the slots to new candidates even when old winners fail.
     previous = sorted(
         (k for k in available if 0 <= now - last_good.get(k, -86400) < 86400),
@@ -367,9 +403,23 @@ def next_batch(now, verified, budget, force=False):
             ]
         )
     )[: budget // 2]
-    return due, winners + discover.weighted_sample(
-        list(available.difference(winners)), owners, budget - len(winners)
+    free = available.difference(winners)
+    priority = []
+    if budget >= 4 and cascade_hints and not any(
+        row.get("country") == "RU"
+        and row.get("node", {}).get("proto") == "vless"
+        and row.get("node", {}).get("network") in ("tcp", "raw")
+        for row in verified
+    ):
+        # Preserve the recheck queue, startup winners and total probe budget.
+        # An untrusted label can earn at most two slots, never an API listing.
+        candidates = list(free.intersection(cascade_hints))
+        priority = discover.weighted_sample(candidates, owners, min(2, budget // 3))
+        free.difference_update(priority)
+    fresh = discover.weighted_sample(
+        list(free), owners, budget - len(winners) - len(priority)
     )
+    return due, winners[:1] + priority + winners[1:] + fresh
 
 
 async def run():
@@ -411,6 +461,7 @@ async def run():
                 retry_after.update(retry_after_copy)
                 pool.clear()
                 owners.clear()
+                cascade_hints.clear()
                 for name, result in zip(current, sets):
                     if name not in sources:
                         continue
@@ -420,6 +471,8 @@ async def run():
                         if k not in pool:
                             pool[k] = v
                             owners[k] = name
+                            if isinstance(result, PublicBatch) and k in result.hints:
+                                cascade_hints.add(k)
                 try:
                     pool.update(wireguard.nodes())
                 except Exception as e:

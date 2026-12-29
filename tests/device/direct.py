@@ -12,7 +12,9 @@ def tap(name):
         time.sleep(1)
         shell("uiautomator", "dump", "/sdcard/direct.xml")
         nodes = ET.fromstring(shell("cat", "/sdcard/direct.xml"))
-        item = next((x for x in nodes.iter("node") if x.get("text","").strip() == name), None)
+        item = next(
+            (x for x in nodes.iter("node") if x.get("text", "").strip() == name), None
+        )
         if item is not None:
             a, b, c, d = map(int, re.findall(r"\d+", item.get("bounds")))
             shell("input", "tap", str((a + c) // 2), str((b + d) // 2))
@@ -31,8 +33,23 @@ shell("am", "start", "-W", "-n", "net.radarvpn.tv/.Main")
 time.sleep(3)
 tap("Настройки")
 tap("Бесплатная подписка напрямую")
+time.sleep(1)
+switch = next(
+    n
+    for n in ui().iter("node")
+    if n.get("text", "").strip() == "Бесплатная подписка напрямую"
+)
+assert switch.get("checked") == "true", "Direct subscription toggle was not selected"
 tap("Главная")
-tap("Найти новые серверы")
+time.sleep(1)
+home = ui()
+assert any("FreeProxyList" in n.get("text", "") for n in home.iter("node"))
+pid = shell("pidof", "net.radarvpn.tv")
+assert pid.isdecimal()
+shell("logcat", "-c")
+click(home.find(".//*[@content-desc='Найти и подключить']"))
+time.sleep(1)
+assert ui().find(".//*[@text='Публичный VPN']") is not None
 tap(
     "ПРОДОЛЖИТЬ"
     if any(n.get("text") == "ПРОДОЛЖИТЬ" for n in ui().iter("node"))
@@ -47,7 +64,7 @@ if button is not None and button.get("package") in (
     click(button)
 for _ in range(55):
     time.sleep(2)
-    log = shell("logcat", "-d", "-s", "RadarTest:I")
+    log = shell("logcat", "-d", "--pid=" + pid, "-s", "RadarTest:I")
     if "active connect_ms=" in log:
         assert "direct_verified=" in log
         print(
