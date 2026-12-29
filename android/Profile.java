@@ -24,6 +24,30 @@ final class Profile {
 
   static volatile String note = "";
 
+  static boolean current(SharedPreferences p) {
+    return p.contains("enc." + CACHE) && p.getLong("profileUntil", 0) > Net.now()
+        && p.getLong("profileBytes", -1) != 0;
+  }
+
+  private static volatile String listing;
+  private static volatile long nextLookup;
+
+  static String availability() {
+    long now = android.os.SystemClock.elapsedRealtime();
+    if (now < nextLookup && listing != null) return listing;
+    try {
+      Object listed = new JSONObject(Net.read(Net.PRIMARY + "/health", 8192)).opt("offersListed");
+      if (listed instanceof Boolean) {
+        listing = Boolean.TRUE.equals(listed) ? "Есть партнёр · доступ проверит провайдер"
+            : "Партнёров в каталоге пока нет · можно запустить поиск";
+        nextLookup = now + 30000;
+        return listing;
+      }
+    } catch (Exception ignored) {
+    }
+    return "Статус предложений неизвестен";
+  }
+
   static String summary(SharedPreferences p) {
     long until = p.getLong("profileUntil", 0), left = p.getLong("profileBytes", -1);
     if (until > 0 && (until <= Net.now() || left == 0))
@@ -56,6 +80,7 @@ final class Profile {
             .toString()
             .getBytes("UTF-8");
     try {
+      Device.checkCancelled();
       c.setFixedLengthStreamingMode(data.length);
       try (OutputStream out = c.getOutputStream()) {
         out.write(data);
@@ -65,7 +90,10 @@ final class Profile {
         ByteArrayOutputStream buf = new ByteArrayOutputStream();
         byte[] block = new byte[8192];
         int n;
+        long deadline = android.os.SystemClock.elapsedRealtime() + 6000;
         while ((n = in.read(block)) != -1) {
+          Device.checkCancelled();
+          if (android.os.SystemClock.elapsedRealtime() >= deadline) throw new IOException();
           if (buf.size() + n > 1000000) throw new IOException();
           buf.write(block, 0, n);
         }
@@ -104,15 +132,18 @@ final class Profile {
     List<JSONObject> previous = verified(saved, filter);
     if (!claim && !previous.isEmpty() && Net.now() - previous.get(0).optLong("checked") < 60)
       return previous;
+    // A cached subscription never implicitly grants permission for its replacement.
+    if (claim && current(p)) claim = false;
     if (claim) {
       if (!p.edit().putBoolean("profileLookup", true).commit()) throw new IOException();
       note = "Проверяем бесплатные предложения";
     }
     JSONObject response;
     try {
+      long until = android.os.SystemClock.elapsedRealtime() + 24000;
       response = call(key, claim, filter);
       for (int i = 0; i < 5 && "checking".equals(response.optString("phase")); i++) {
-        if (!claim) break;
+        if (!claim || android.os.SystemClock.elapsedRealtime() + 7500 > until) break;
         note = "Проверяем серверы подписки";
         Thread.sleep(1800);
         response = call(key, false, filter);
@@ -137,14 +168,21 @@ final class Profile {
       note = "";
       return list;
     }
-    if ("expired".equals(phase) || "none".equals(phase) || "unavailable".equals(phase)) {
+    if ("unavailable".equals(phase) || ("none".equals(phase) && current(p))) {
+      // Keep local metadata on a temporary partner outage. An unavailable response
+      // must not be used to connect through possibly revoked credentials.
+      note = "Выдача временно недоступна · публичный поиск";
+      return new ArrayList<>();
+    }
+    if ("expired".equals(phase) || "none".equals(phase)) {
       p.edit()
           .remove("enc." + CACHE)
           .remove("profileUntil")
           .remove("profileBytes")
           .putBoolean("profileLookup", !"none".equals(phase))
           .apply();
-      note = "Пробник недоступен · открытый поиск";
+      note = "expired".equals(phase) ? "Подписка закончилась · публичный поиск"
+          : "Пробник не выдан · ищем публичные серверы";
     }
     return new ArrayList<>();
   }

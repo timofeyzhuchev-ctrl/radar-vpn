@@ -25,6 +25,15 @@ def screen(label, capture=None, tap=False):
 
 screen("Найти новые серверы", tap=True)
 screen("Поиск бесплатного доступа","find")
+screen("Искать без активации")
+screen("Запросить один пробник")
+screen("Отмена", tap=True)
+screen("Найти новые серверы", tap=True)
+# Fresh installation stops at the local risk notice. Never confirm a claim in CI.
+screen("Запросить один пробник", tap=True)
+screen("Поиск бесплатного доступа")
+screen("Продолжить")
+print("explicit_trial_choice_cancelled_before_network")
 assert "Привязать подписку" not in shell("cat","/sdcard/radar-ui.xml")
 shell("input","keyevent","KEYCODE_BACK")
 time.sleep(1)

@@ -701,6 +701,79 @@ public class Main extends Activity {
     if (tv && initial != null) initial.requestFocus();
   }
 
+  void searchNow(boolean claim) {
+    if (sending || (Tunnel.busy && !Tunnel.active)) return;
+    if (claim && (MultiHop.direction(p) != MultiHop.OFF || p.getBoolean("directFeed", false)))
+      return;
+    if (Tunnel.active) {
+      if (Tunnel.requestAction(false, claim))
+        notice("Проверяем замену · текущее соединение сохранено");
+      else notice("Поиск уже идёт");
+    } else {
+      autoLaunch = false;
+      begin(null, claim);
+    }
+  }
+
+  // Opening the sheet does not touch the installation token, /v2/access or Telegram.
+  void offerPicker() {
+    final Dialog dialog = new Dialog(this);
+    dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+    ScrollView scroll = new ScrollView(this);
+    LinearLayout body = group(false);
+    body.setPadding(d(12), d(14), d(12), d(12));
+    scroll.addView(body);
+    TextView title = label("Поиск бесплатного доступа", tv ? 22 : 19, WHITE);
+    title.setTypeface(Typeface.DEFAULT_BOLD);
+    body.addView(title);
+    boolean paired = Access.paired(p);
+    String saved = paired ? Access.summary(p) : Profile.summary(p);
+    boolean valid = paired
+        ? "held".equals(p.getString("phase", "")) && p.getLong("expires", 0) > Net.now()
+        : Profile.current(p);
+    TextView availability = label(valid ? saved : paired ? "Личная подписка" :
+        "Проверяем каталог предложений…", tv ? 17 : 14, ICE);
+    availability.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    body.addView(availability);
+    body.addView(label(
+        valid ? "Сначала проверим серверы действующей подписки."
+            : "Сначала проверим подписку. Новый пробник может начать действовать сразу. Если его нет, поищем публичный VPN.",
+        tv ? 16 : 14, MUTED));
+    Button normal = key(valid ? "Использовать подписку" : "Искать без активации", v -> {
+      dialog.dismiss();
+      searchNow(false);
+    });
+    add(body, normal);
+    if (!valid) {
+      Button claim = key("Запросить один пробник", v -> {
+        dialog.dismiss();
+        searchNow(true);
+      });
+      claim.setTextColor(ICE);
+      add(body, claim);
+    }
+    add(body, key("Отмена", v -> dialog.dismiss()));
+    dialog.setContentView(scroll);
+    Window w = dialog.getWindow();
+    w.setBackgroundDrawable(card(light ? 0xfff6fbff : 0xff0e1725,
+        light ? 0xffc0d6df : 0xff283d52, 26));
+    dialog.show();
+    w.setLayout(Math.min(d(tv ? 508 : 410),
+        getResources().getDisplayMetrics().widthPixels - d(28)), -2);
+    if (tv) normal.requestFocus();
+    if (!valid && !paired) {
+      Thread lookup = new Thread(() -> {
+        String result = Profile.availability();
+        if (!Thread.currentThread().isInterrupted()) runOnUiThread(() -> {
+          if (dialog.isShowing() && !isFinishing() && !isDestroyed())
+            availability.setText(result);
+        });
+      }, "radar-offers");
+      dialog.setOnDismissListener(d -> lookup.interrupt());
+      lookup.start();
+    }
+  }
+
   void confirmExtra() {
     new AlertDialog.Builder(this)
         .setTitle("Активировать один пробник?")
@@ -790,14 +863,9 @@ public class Main extends Activity {
             direction == MultiHop.OFF ? "Найти новые серверы" : "Найти другой каскад",
             v -> {
               if (sending || (Tunnel.busy && !Tunnel.active)) return;
-              boolean claim = direction == MultiHop.OFF && !p.getBoolean("directFeed", false);
-              if (Tunnel.active) {
-                Tunnel.requestAction(false, claim);
-                notice("Проверяем замену · текущее соединение сохранено");
-              } else {
-                autoLaunch = false;
-                begin(null, claim);
-              }
+              if (MultiHop.direction(p) != MultiHop.OFF || p.getBoolean("directFeed", false))
+                searchNow(false);
+              else offerPicker();
             });
     recheck.setTextColor(ICE);
     recheck.setBackground(card(light ? 0xffe0f6fa : 0xff102936, ICE, 22));
@@ -1427,7 +1495,10 @@ public class Main extends Activity {
 
   protected void onActivityResult(int r, int result, Intent data) {
     super.onActivityResult(r, result, data);
-    if (r == 9 && result == RESULT_OK) startVPN();
+    if (r == 9) {
+      if (result == RESULT_OK) startVPN();
+      else claimOnStart = false;
+    }
   }
 
   void startVPN() {
@@ -1455,7 +1526,7 @@ public class Main extends Activity {
     if (!sending && pending() && SystemClock.elapsedRealtime() >= stopPoll)
       sub = "Проверка затянулась · открой статус подписки";
     if (!sending && !Access.paired(p)) sub = Profile.summary(p);
-    if (sub.isEmpty() && !Tunnel.busy) sub = "Новый поиск может активировать один пробник";
+    if (sub.isEmpty() && !Tunnel.busy) sub = "Пробный доступ — только по запросу";
     if (!sending && p.getBoolean("directFeed", false)) sub = "Напрямую · FreeProxyList";
     if (MultiHop.direction(p) != MultiHop.OFF)
       sub = "Multi-Hop · два публичных узла · без пробников";

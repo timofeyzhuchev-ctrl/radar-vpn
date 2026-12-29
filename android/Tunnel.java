@@ -24,7 +24,7 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
   static volatile String activeCountry = "";
   private static volatile Tunnel instance;
   volatile boolean stopped;
-  volatile boolean refreshRequested, compareRequested, claimRequested;
+  volatile boolean refreshRequested, compareRequested, claimRequested, replacing;
   final Object wake = new Object();
   private ConnectivityManager.NetworkCallback callback;
   JSONObject session;
@@ -40,6 +40,7 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
     synchronized (t.wake) {
       if (compare) t.compareRequested = true;
       else {
+        if (t.replacing || t.refreshRequested) return false;
         t.refreshRequested = true;
         t.claimRequested |= claim;
       }
@@ -724,6 +725,7 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
               if (refreshRequested) {
                 boolean claim;
                 synchronized (wake) {
+                  replacing = true;
                   refreshRequested = false;
                   claim = claimRequested;
                   claimRequested = false;
@@ -765,6 +767,8 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
                 } catch (InterruptedException stop) {
                   throw stop;
                 } catch (Exception unavailable) {
+                } finally {
+                  replacing = false;
                 }
                 state = "Нет замены · VPN активен";
               }
