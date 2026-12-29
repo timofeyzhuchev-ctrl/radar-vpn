@@ -21,6 +21,10 @@ MAX_BOTS = 8
 POLL_DELAYS = (1, 2, 3)
 
 
+class PaidMenu(ValueError):
+    """A price-only welcome screen, before any trial button was clicked."""
+
+
 class NotSent(ValueError):
     """The provider was rejected before a trial command could leave the server."""
 
@@ -137,7 +141,8 @@ def restricted(text):
         r"автоматически актив|автоматическ.+продлен|списан|не бесплат|"
         r"\b(?:no|not|only|private|personal|prohibited|forbidden|disabled|revoked|denied|"
         r"nontransferable|automatically|auto.activate|terms apply)\b|https?://|://",
-        text, re.I,
+        text,
+        re.I,
     )
 
 
@@ -145,29 +150,54 @@ def menu_candidate(target, profile):
     """Only plain /start on explicit individual searches. Never use deep links."""
     uid = getattr(target, "id", None)
     name = getattr(target, "username", "") or ""
-    if (type(uid) is not int or uid <= 0 or not getattr(target, "bot", False)
+    if (
+        type(uid) is not int
+        or uid <= 0
+        or not getattr(target, "bot", False)
         or not re.fullmatch(r"[a-z0-9_]{2,29}bot", name, re.I)
-        or any(getattr(target, f, False) for f in ("scam", "fake", "deleted", "restricted"))
-        or not re.search("vpn|впн", name + " " + (getattr(target, "first_name", "") or ""), re.I)):
+        or any(
+            getattr(target, f, False) for f in ("scam", "fake", "deleted", "restricted")
+        )
+        or not re.search(
+            "vpn|впн", name + " " + (getattr(target, "first_name", "") or ""), re.I
+        )
+    ):
         return None
     commands = getattr(getattr(profile, "bot_info", None), "commands", None) or []
     if any(c.command in COMMANDS for c in commands):
         return None
     info = getattr(profile, "bot_info", None)
-    about = (getattr(profile, "about", "") or "") + " " + (getattr(info, "description", "") or "")
+    about = (
+        (getattr(profile, "about", "") or "")
+        + " "
+        + (getattr(info, "description", "") or "")
+    )
     starts = [c.description for c in commands if c.command == "start"]
-    if ("RADAR/" in about or restricted(about) or len(starts) > 1
-        or any(re.search("trial|пробн|актив|activate|free|бесплат|тест", t, re.I)
-               or restricted(t) for t in starts)):
+    # A free /start may return the entire subscription. The caller now reserves
+    # this operation before opening the bot. Never follow a URL from its bio.
+    if (
+        "RADAR/" in about
+        or restricted(re.sub(r"https://[^\s]+", "", about))
+        or len(starts) > 1
+        or any(restricted(t) for t in starts)
+    ):
         return None
     item = dict(name=f"tg_{uid}", kind="telegram", uid=uid, username=name.lower())
     return item if separate(item) else None
 
 
 def free_button(menu, uid, start):
-    if (menu.out or menu.sender_id != uid or menu.id <= start
-        or menu.reply_to_msg_id not in (None, start) or menu.edit_date
-        or menu.fwd_from or menu.via_bot_id or menu.media or getattr(menu, "noforwards", False)):
+    if (
+        menu.out
+        or menu.sender_id != uid
+        or menu.id <= start
+        or menu.reply_to_msg_id not in (None, start)
+        or menu.edit_date
+        or menu.fwd_from
+        or menu.via_bot_id
+        or menu.media
+        or getattr(menu, "noforwards", False)
+    ):
         return None
     text = menu.raw_text or ""
     if restricted(text):
@@ -175,44 +205,70 @@ def free_button(menu, uid, start):
     found = []
     for row in menu.buttons or []:
         for button in row:
-            label = button.text.strip().lstrip("🎁🚀⚡🆓✅🔥 ").casefold()
+            label = " ".join(
+                button.text.strip().lstrip("🎁🚀⚡🆓✅🔥 ").casefold().split()
+            )
+            # An independent purchase button is never the free action.
+            if re.fullmatch(r"купить(?: подписку)?|тарифы|buy|pricing", label):
+                continue
             if restricted(label):
                 return None
-            if (bot_formats.LABEL.fullmatch(label) or label in {
-                "попробовать бесплатно", "активировать бесплатный пробный период",
-                "подключить бесплатный пробный период", "получить бесплатный пробный доступ",
-            }) and isinstance(button.button, types.KeyboardInlineButton) and isinstance(button.button.type, types.InlineButtonTypeCallback) and (
-                not button.button.type.requires_password and button.button.type.data in
-                {c[1:].encode() for c in bot_formats.COMMANDS[:-1]}
+            duration = re.fullmatch(
+                r"(?:(?:взять|получить|подключить|активировать) )?"
+                r"(?:пробный период|пробный доступ|пробную подписку|пробник)"
+                r"(?: на)? [1-9][0-9]? (?:день|дня|дней|часа|часов) бесплатно",
+                label,
+            )
+            if (
+                (
+                    duration
+                    or bot_formats.LABEL.fullmatch(label)
+                    or label
+                    in {
+                        "попробовать бесплатно",
+                        "активировать бесплатный пробный период",
+                        "подключить бесплатный пробный период",
+                        "получить бесплатный пробный доступ",
+                    }
+                )
+                and isinstance(button.button, types.KeyboardInlineButton)
+                and isinstance(button.button.type, types.InlineButtonTypeCallback)
+                and (
+                    not button.button.type.requires_password
+                    and button.button.type.data
+                    in {c[1:].encode() for c in bot_formats.COMMANDS[:-1]}
+                )
             ):
                 found.append(button)
     return found[0] if len(found) == 1 else None
 
 
-async def inspect_menu(tg, target, item):
-    """At most one menu per bot. No trial action before device reservation."""
-    uid = item["uid"]
-    if (not enabled() or not separate(item) or await tg.get_messages(target, limit=1)
-        or await secure.remote.exists("radar:v6:claimed:" + str(uid))
-        or not await secure.remote.set("radar:personal:tg-inbox:" + str(uid), "1", nx=True)):
+def paid_welcome(msg, uid, sent):
+    """Only proceed to a second bot when the first clearly sells access."""
+    text = msg.raw_text or ""
+    if (
+        msg.out
+        or msg.sender_id != uid
+        or msg.id <= sent
+        or msg.reply_to_msg_id not in (None, sent)
+        or msg.edit_date
+        or msg.fwd_from
+        or msg.via_bot_id
+        or msg.media
+        or getattr(msg, "noforwards", False)
+    ):
         return False
-    start = await tg.send_message(target, "/start", parse_mode=None, link_preview=False)
-    for delay in (0.4, 0.6):
-        await asyncio.sleep(delay)
-        messages = await tg.get_messages(target, min_id=start.id, limit=2)
-        if not messages:
-            continue
-        if len(messages) != 1 or not enabled() or not separate(item):
-            return False
-        menu = messages[0]
-        if free_button(menu, uid, start.id) is None:
-            return False
-        directory[item["name"]] = dict(item, single="menu", start=start.id,
-            menu=menu.id, seen=int(time.time()))
-        while len(directory) > MAX_BOTS:
-            directory.pop(next(iter(directory)))
-        return True
-    return False
+    if any(
+        getattr(b.button.type, "url", None) for row in msg.buttons or [] for b in row
+    ) or re.search(
+        r"://|expire=|актив|выдан|подключ[её]н|active|activated|issued|ключ|config|subscription link",
+        text,
+        re.I,
+    ):
+        return False
+    return bool(
+        re.search(r"\d+\s*(?:₽|руб|usd|eur|\$)|только платн|paid only", text, re.I)
+    )
 
 
 def register(target, profile):
@@ -252,10 +308,14 @@ async def discover_for_claim(db):
         term = ai_search.trial_term(slot + 1, 2, term)
     if ai_search.enabled:
         term = tg_metrics.choose(ai_search.state, slot, term)
+    menus = []
     try:
         async with asyncio.timeout(7):
             await secure.discover(
-                term, {x.casefold() for x in discovery.blocked}, individual_only=True
+                term,
+                {x.casefold() for x in discovery.blocked},
+                individual_only=True,
+                menus=menus,
             )
     except TimeoutError:
         tg_metrics.count("timeout")
@@ -264,8 +324,13 @@ async def discover_for_claim(db):
         tg_metrics.count("error")
         logging.warning("radar individual_discovery interrupted reason=error")
     ready = providers()
-    logging.warning("radar individual_discovery compatible=%d", len(ready))
-    return ready
+    logging.warning(
+        "radar individual_discovery compatible=%d pending_menus=%d",
+        len(ready),
+        len(menus),
+    )
+    # Menu candidates are scoped to this caller, never listed as usable offers.
+    return ready or menus
 
 
 def providers():
@@ -347,21 +412,35 @@ def subscription_link(reply, partner, record):
     """Accept a single bound subscription receipt, never follow menu or checkout URLs."""
     from . import seven
 
-    if not partner.get("single") or reply.media is not None:
+    if not partner.get("single") or (
+        reply.media is not None
+        and not isinstance(reply.media, types.MessageMediaWebPage)
+    ):
         return None
     body = (reply.raw_text or "").strip()
     # Only the dedicated subscription route. No redirects, query strings or credentials.
-    links = re.findall(r"https?://\S+",body,re.I)
-    if len(links)!=1:
+    links = re.findall(r"https?://\S+", body, re.I)
+    if len(links) != 1:
         return None
-    url=links[0]
-    if (not seven.valid_feed(url) or
-        not re.fullmatch(r"https://[a-z0-9.-]+/(?:sub|subscription)/[a-zA-Z0-9_~-]{16,192}",url)
-        or url != record.get("feed_url",url)):
+    url = links[0]
+    if (
+        not seven.valid_feed(url)
+        or not re.fullmatch(
+            r"https://[a-z0-9.-]+/(?:sub|subscription)/[a-zA-Z0-9_~-]{16,192}", url
+        )
+        or url != record.get("feed_url", url)
+    ):
         return None
-    caption=body.replace(url,"")
-    if ("://" in caption or restricted(caption) or
-        re.search(r"уже|ист[её]к|исчерпан|отозван|закончился|expired|revoked|used",caption,re.I)):
+    caption = body.replace(url, "")
+    if (
+        "://" in caption
+        or restricted(caption)
+        or re.search(
+            r"уже|ист[её]к|исчерпан|отозван|закончился|expired|revoked|used",
+            caption,
+            re.I,
+        )
+    ):
         return None
     return SubscriptionLink(url)
 
@@ -370,6 +449,7 @@ async def single_delivery(tg, target, partner, record, first, save, permitted):
     """One advertised command for the entire bot. Status reads the exact reply only."""
     from . import telegram_source, subscription
 
+    starting = partner.get("single") == "start"
     if first and partner["single"] == "menu":
         messages = await tg.get_messages(target, min_id=partner["start"], limit=2)
         if len(messages) != 1 or messages[0].id != partner["menu"]:
@@ -386,26 +466,55 @@ async def single_delivery(tg, target, partner, record, first, save, permitted):
         if await tg.get_messages(target, limit=1) or not permitted():
             raise NotSent("existing_conversation")
         sent = await tg.send_message(
-            target, partner["single"], parse_mode=None, link_preview=False
+            target,
+            "/start" if starting else partner["single"],
+            parse_mode=None,
+            link_preview=False,
         )
         record["sent_id"] = sent.id
+        if starting:
+            record["opened_at"] = int(time.time())
         await save()
     sent_id = record.get("sent_id")
     if type(sent_id) is not int or sent_id <= 0:
         raise ValueError("unknown_operation")
-    for delay in POLL_DELAYS if first else (0,):
-        await asyncio.sleep(delay)
+    delays = list(POLL_DELAYS if first else (0,))
+    while delays:
+        await asyncio.sleep(delays.pop(0))
         messages = await tg.get_messages(target, min_id=sent_id, limit=5)
         if not messages:
             continue
         if len(messages) != 1 or not permitted():
             raise ValueError("ambiguous")
         reply = messages[0]
+        if starting and first and not record.get("clicked"):
+            from . import tg_metrics
+
+            if paid_welcome(reply, target.id, sent_id):
+                tg_metrics.count("paid")
+                raise PaidMenu()
+            if reply.buttons:
+                button = free_button(reply, target.id, sent_id)
+                if button is None:
+                    tg_metrics.count("menu")
+                    raise ValueError("unsupported_menu")
+                # Never replay a click after a crash or ambiguous callback.
+                record.update(sent_id=reply.id, clicked=True)
+                await save()
+                if not permitted():
+                    raise ValueError("disabled")
+                await button.click()
+                sent_id = reply.id
+                delays = list(POLL_DELAYS)
+                continue
+        # Some first-party bots do not thread their only reply. Bind it to
+        # the pristine, reserved conversation and pin the exact message ID.
+        unthreaded = starting and reply.reply_to_msg_id is None
         if (
             reply.out
             or reply.sender_id != target.id
             or reply.id <= sent_id
-            or reply.reply_to_msg_id != sent_id
+            or (not unthreaded and reply.reply_to_msg_id != sent_id)
             or reply.edit_date
             or reply.fwd_from
             or reply.via_bot_id
@@ -416,6 +525,15 @@ async def single_delivery(tg, target, partner, record, first, save, permitted):
         ):
             raise ValueError("unbound")
         link = subscription_link(reply, partner, record)
+        if unthreaded and (
+            not link
+            or (
+                not first
+                and not record.get("reply_id")
+                and time.time() - record.get("opened_at", 0) > 300
+            )
+        ):
+            raise ValueError("unbound")
         if link:
             record.update(reply_id=reply.id, feed_url=link.url)
             await save()
@@ -470,7 +588,11 @@ async def exchange(partner, body, first, *, record=None, save=None):
             return (
                 enabled()
                 and separate(partner)
-                and (not first or partner in providers())
+                and (
+                    not first
+                    or partner.get("single") == "start"
+                    or partner in providers()
+                )
                 and "bot:" + partner["username"]
                 not in {v.casefold() for v in discovery.blocked}
             )
@@ -488,9 +610,11 @@ async def exchange(partner, body, first, *, record=None, save=None):
                 directory.pop(partner["name"], None)
                 raise NotSent("identity")
             profile = (await tg(functions.users.GetFullUserRequest(target))).full_user
-            if partner.get("single") == "menu":
+            if partner.get("single") in ("menu", "start"):
                 if menu_candidate(target, profile) != {
-                    k: v for k, v in partner.items() if k not in ("seen", "start", "menu", "single")
+                    k: v
+                    for k, v in partner.items()
+                    if k not in ("seen", "start", "menu", "single")
                 }:
                     directory.pop(partner["name"], None)
                     raise NotSent("permission")
@@ -502,9 +626,11 @@ async def exchange(partner, body, first, *, record=None, save=None):
             if not permitted():
                 raise ValueError("disabled")
             # Reserve this Telegram account/provider pair against legacy menu collection.
-            await secure.remote.set(
+            inbox = await secure.remote.set(
                 "radar:personal:tg-inbox:" + str(target.id), "1", nx=True
             )
+            if first and partner.get("single") == "start" and not inbox:
+                raise NotSent("existing_conversation")
             if not permitted():
                 raise ValueError("disabled")
             if partner.get("single"):

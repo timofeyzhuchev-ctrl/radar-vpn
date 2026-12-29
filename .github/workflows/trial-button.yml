@@ -1,0 +1,51 @@
+name: Android trial button • simulated Telegram, real public tunnel
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['tests/trial_button/**', '.github/workflows/trial-button.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  button:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52610239785
+          name: radar-apk
+          path: candidate
+      - name: Build isolated, non-distributable Android client and prepare loopback API
+        run: |
+          pip install -r backend/requirements.txt
+          python backend/install.py
+          command -v redis-server || (sudo apt-get update -qq && sudo apt-get install -y redis-server)
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          bash tests/trial_button/prepare.sh
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: default
+          arch: x86_64
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
+          script: |
+            adb install -t build/button/build/RadarVPN.apk
+            adb install candidate/RadarCheck.apk
+            adb reverse tcp:18443 tcp:18443
+            PYTHONPATH=.:tests/device timeout 320 python -u tests/trial_button/run.py

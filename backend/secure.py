@@ -348,7 +348,7 @@ async def authorize(body):
                     logging.warning("radar telegram_login disconnect_failed")
 
 
-async def discover(term, skip=None, *, individual_only=False):
+async def discover(term, skip=None, *, individual_only=False, menus=None):
     from .telegram_source import permission
     from . import trials, bot_partner, tg_metrics
 
@@ -368,7 +368,6 @@ async def discover(term, skip=None, *, individual_only=False):
             tg_metrics.results(term, res.users, individual_only)
             out = []
             reviewed = 0
-            opened = 0
             entries = [*res.chats, *res.users]
             if individual_only:
 
@@ -453,14 +452,27 @@ async def discover(term, skip=None, *, individual_only=False):
                         tg_metrics.observe(name, profile)
                         if bot_partner.enabled() and not trials.eligible(src):
                             item = bot_partner.descriptor(entry, profile)
-                            if individual_only and not item and opened < 2:
+                            # Discovery is read-only. /start may itself consume the trial.
+                            if (
+                                individual_only
+                                and not item
+                                and menus is not None
+                                and len(menus) < 2
+                            ):
                                 candidate = bot_partner.menu_candidate(entry, profile)
                                 if candidate:
-                                    opened += 1
-                                    if await bot_partner.inspect_menu(tg, entry, candidate):
-                                        tg_metrics.count("compatible")
-                                        break
-                                    tg_metrics.count("menu")
+                                    if (
+                                        await remote.exists(
+                                            "radar:v6:claimed:" + str(entry.id)
+                                        )
+                                        or await remote.exists(
+                                            "radar:personal:tg-inbox:" + str(entry.id)
+                                        )
+                                        or await tg.get_messages(entry, limit=1)
+                                    ):
+                                        tg_metrics.count("existing")
+                                        continue
+                                    menus.append(dict(candidate, single="start"))
                                     continue
                             if (
                                 item

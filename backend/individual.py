@@ -356,11 +356,13 @@ async def perform(db, key, owner, partners, action, country):
         await db.set(key, box.encrypt(json.dumps(row).encode()), ex=370 * 86400)
 
     first = False
+    delivery = None
     if not row or view(row)["phase"] == "expired":
         if action != "claim":
             return view(row)
         if not partners:
             partners = await bot_partner.discover_for_claim(db)
+        continuation = False
         for p in partners:
             if country and p.get("countries") and country not in p["countries"]:
                 continue
@@ -384,11 +386,15 @@ async def perform(db, key, owner, partners, action, country):
                 if p["kind"] == "telegram" and p.get("single"):
                     bot_partner.directory.pop(p["name"], None)
                 continue
-            if p["kind"] in ("telegram", "owner") and not await db.set(
-                PREFIX + "tg-send", "1", nx=True, ex=15
+            if (
+                not continuation
+                and p["kind"] in ("telegram", "owner")
+                and not await db.set(PREFIX + "tg-send", "1", nx=True, ex=15)
             ):
                 return {"phase": "unavailable", "servers": []}
-            if not await db.set(key + ":cooldown", "1", nx=True, ex=60):
+            if not continuation and not await db.set(
+                key + ":cooldown", "1", nx=True, ex=60
+            ):
                 return {"phase": "checking", "servers": []}
             row = dict(
                 provider=p["name"],
@@ -408,6 +414,22 @@ async def perform(db, key, owner, partners, action, country):
                 tx.set(marker, "1")
                 tx.set(key, box.encrypt(json.dumps(row).encode()), ex=370 * 86400)
                 await tx.execute()
+            if p.get("single") == "start" and p["kind"] == "telegram":
+                # Each bot has its own atomic marker. Only a definite paid menu
+                # can consume the second slot of this same discovery window.
+                try:
+                    delivery = await fetch(p, row, True, save)
+                except bot_partner.PaidMenu:
+                    await db.delete(key)
+                    row = {}
+                    continuation = True
+                    continue
+                except bot_partner.NotSent:
+                    await db.delete(key)
+                    return {"phase": "unavailable", "servers": []}
+                except Exception:
+                    # Timeout or ambiguous delivery: retain the encrypted receipt.
+                    return {"phase": "unavailable", "servers": []}
             first = True
             break
         else:
@@ -431,7 +453,9 @@ async def perform(db, key, owner, partners, action, country):
         row["at"] = now()
         await save()
     try:
-        if p["kind"] == "owner":
+        if delivery is not None:
+            expiry, left, nodes = delivery
+        elif p["kind"] == "owner":
             expiry, left, nodes = await owner_trial.fetch(
                 p["name"], owner, row, first, save, p.get("resume", False)
             )
@@ -478,6 +502,9 @@ async def perform(db, key, owner, partners, action, country):
                 exclusive.insert(0, exclusive.pop(preferred))
                 row["cursor"] = offset + 1
         reports = await verify(exclusive)
+        if p.get("single") == "start" and first and reports:
+            from . import tg_metrics
+            tg_metrics.count("compatible")
         if p["kind"] == "owner":
             owner_trial.log("verified=%d" % len(reports))
         row["reports"] = [

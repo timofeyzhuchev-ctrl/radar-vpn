@@ -792,11 +792,174 @@ class Individual(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(set(seen[:7])), 7)
         tg.send_message.assert_not_awaited()
 
+    def immediate_trial(self):
+        tg = self.standard_bot()
+        self.profile.about = "VPN · https://example.test/support"
+        self.profile.bot_info.commands = [
+            Item(command="start", description="Бесплатный тест")
+        ]
+        self.reply.reply_to_msg_id = None
+        self.reply.raw_text = "Бесплатная пробная подписка\nhttps://sub.example.test/sub/uniqueSubscription123"
+        nodes = {
+            "one": {"proto": "trojan", "host": "edge.invalid", "auth": "first-private"}
+        }
+        self.feed = self.enterContext(
+            patch.object(
+                personal.subscription,
+                "download",
+                AsyncMock(return_value=(nodes, personal.now() + 600, 5000)),
+            )
+        )
+        return tg
+
+    async def test_start_reserves_before_send_and_delivers_only_once(self):
+        tg = self.immediate_trial()
+        key = personal.PREFIX + personal.digest(self.a)
+
+        async def start(target, text, **kw):
+            self.assertEqual(text, "/start")
+            self.assertTrue(await self.db.exists("radar:v6:claimed:7521"))
+            self.assertTrue(await self.db.exists("radar:personal:tg-inbox:7521"))
+            self.assertEqual(
+                json.loads(secure.box().decrypt(await self.db.get(key)))["provider"],
+                "tg_7521",
+            )
+            return Item(id=41)
+
+        tg.send_message.side_effect = start
+        await asyncio.gather(*(self.call(self.a) for _ in range(10)))
+        out = (await self.call(self.a, "status")).json()
+        self.assertEqual(out["phase"], "active")
+        self.assertEqual(out["remaining"], 5000)
+        self.assertEqual(out["servers"][0]["node"]["auth"], "first-private")
+        self.assertFalse(bot_partner.providers())
+        self.assertNotIn("uniqueSubscription123", str(out))
+        self.assertNotIn(b"uniqueSubscription123", await self.db.get(key))
+        self.assertNotIn("first-private", (await self.client.get("/v1/servers")).text)
+        await self.db.delete(personal.PREFIX + "tg-send", "radar:personal:tg-search")
+        self.assertEqual((await self.call(self.b)).json()["servers"], [])
+        with patch.object(personal, "now", return_value=personal.now() + 90):
+            self.assertEqual(
+                (await self.call(self.a, "status")).json()["phase"], "active"
+            )
+        tg.send_message.assert_awaited_once()
+        self.assertEqual(self.feed.await_count, 2)
+
+    async def test_read_only_discovery_does_not_open_or_list_a_start_candidate(self):
+        tg = self.immediate_trial()
+        menus = []
+        await secure.discover("VPN", set(), individual_only=True, menus=menus)
+        self.assertEqual(len(menus), 1)
+        self.assertFalse(bot_partner.providers())
+        self.assertFalse(await self.db.exists("radar:v6:claimed:7521"))
+        await self.call(self.a, "status")
+        await self.call(self.a, confirm=False)
+        tg.send_message.assert_not_awaited()
+
+    async def test_unknown_start_outcome_stops_and_recovers_late_receipt(self):
+        tg = self.immediate_trial()
+        other = Item(id=3333, username="SecondVpnBot", bot=True)
+        tg.side_effect = lambda req: (
+            Item(chats=[], users=[self.target, other])
+            if isinstance(req, functions.contacts.SearchRequest)
+            else Item(full_user=self.profile)
+        )
+        tg.get_entity.side_effect = lambda name: (
+            self.target if name.lower() == "@examplevpnbot" else other
+        )
+        original = tg.get_messages.side_effect
+        tg.get_messages.side_effect = lambda *a, **kw: []
+        self.assertEqual((await self.call(self.a)).json()["phase"], "unavailable")
+        self.assertFalse(await self.db.exists("radar:v6:claimed:3333"))
+        tg.get_messages.side_effect = original
+        with patch.object(personal, "now", return_value=personal.now() + 90):
+            await self.db.delete(personal.PREFIX + "tg-send")
+            self.assertEqual(
+                (await self.call(self.a, "status")).json()["phase"], "active"
+            )
+        tg.send_message.assert_awaited_once()
+
+    async def test_start_rejects_wrong_peer_and_ambiguous_links(self):
+        tg = self.immediate_trial()
+        url = self.reply.raw_text
+        for changes in [
+            dict(sender_id=999),
+            dict(fwd_from=True),
+            dict(reply_to_msg_id=49),
+            dict(raw_text=url + "\n" + url),
+            dict(raw_text="Только для личного пользования " + url),
+            dict(raw_text=url + "?buy=1"),
+            dict(noforwards=True),
+            dict(edit_date=123),
+        ]:
+            with patch.multiple(self.reply, create=True, **changes), self.assertRaises(
+                ValueError
+            ):
+                await bot_partner.single_delivery(
+                    tg,
+                    self.target,
+                    {"single": "start"},
+                    {"sent_id": 41},
+                    False,
+                    AsyncMock(),
+                    lambda: True,
+                )
+        self.feed.assert_not_awaited()
+
+    async def test_mixed_menu_click_not_replayed_after_lost_callback(self):
+        tg = self.immediate_trial()
+
+        def button(text, data):
+            return Item(
+                text=text,
+                click=AsyncMock(),
+                button=bot_partner.types.KeyboardInlineButton(
+                    text=text,
+                    type=bot_partner.types.InlineButtonTypeCallback(data=data),
+                ),
+            )
+
+        free = button("🎁 Получить пробный период на 3 дня бесплатно", b"free_trial")
+        paid = button("Купить подписку", b"pay")
+        menu = Item(
+            id=42,
+            sender_id=7521,
+            out=False,
+            reply_to_msg_id=None,
+            edit_date=None,
+            fwd_from=None,
+            via_bot_id=None,
+            media=None,
+            raw_text="VPN",
+            buttons=[[paid], [free]],
+        )
+        self.reply.id = 43
+
+        def messages(target, **kw):
+            if kw.get("min_id") == 41:
+                return [menu]
+            return [self.reply] if kw.get("min_id") == 42 else []
+
+        tg.get_messages.side_effect = messages
+        free.click.side_effect = TimeoutError()
+        self.assertEqual((await self.call(self.a)).json()["phase"], "unavailable")
+        await self.db.delete(personal.PREFIX + "tg-send")
+        with patch.object(personal, "now", return_value=personal.now() + 90):
+            self.assertEqual(
+                (await self.call(self.a, "status")).json()["phase"], "active"
+            )
+        tg.send_message.assert_awaited_once()
+        free.click.assert_awaited_once()
+        paid.click.assert_not_awaited()
+
     async def test_paid_menu_then_one_free_callback(self):
         tg = self.standard_bot()
         self.profile.about = "VPN"
         self.profile.bot_info.commands = []
         paid = Item(username="OtherVpnBot", id=1234, bot=True)
+        tg.get_entity.side_effect = lambda name: (
+            paid if name.lower() == "@othervpnbot" else self.target
+        )
 
         def button():
             return Item(
