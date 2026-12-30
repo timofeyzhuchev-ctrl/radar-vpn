@@ -115,7 +115,7 @@ def parse(line):
         ):
             raise ValueError()
         x.update(pbk=p["pbk"], sid=p.get("sid", ""))
-    if p.get("flow") == "xtls-rprx-vision":
+    if proto == "vless" and p.get("flow") in ("xtls-rprx-vision", "xtls-rprx-vision-udp443"):
         x["flow"] = p["flow"]
     if net == "ws":
         x.update(path=p.get("path") or "/", wsHost=p.get("host") or name)

@@ -181,3 +181,50 @@ class Daily(unittest.IsolatedAsyncioTestCase):
              self.assertLogs(level="WARNING"), self.assertRaises(asyncio.CancelledError):
             await self.calendar.worker(store)
         store.save.assert_not_awaited()
+
+
+class VisionTransport(unittest.TestCase):
+    def test_real_loopback_vision_udp443_client_flow(self):
+        # Feed -> actual Xray JSON -> local REALITY session -> test-only HTTP sink.
+        # No public hosts, Telegram account, paid API or generated keys in test output.
+        import importlib.util
+        import shutil
+        from pathlib import Path
+        from backend import protocols
+        spec = importlib.util.spec_from_file_location(
+            "radar_loopback", Path(__file__).parent / "multihop" / "loopback.py"
+        )
+        lab = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(lab)
+        if not shutil.which(lab.XR):
+            self.skipTest("Install the pinned core with backend/install.py")
+
+        def exercise(http, resolver, cover):
+            meta, server = lab.server(cover, False, True)
+            target = server["outbounds"][0]
+            target["sendThrough"] = "127.0.0.3"
+            target["settings"] = dict(firewall=[
+                dict(action="allow", network="tcp", ip=["127.0.0.1/32"], port=str(http.server_port)),
+                dict(action="block", network="tcp,udp"),
+            ])
+            flow = "xtls-rprx-vision-udp443"
+            uri = (f"vless://{meta['auth']}@unit.invalid:{meta['port']}?type=tcp"
+                   f"&security=reality&sni=radar.test&pbk={meta['pbk']}&sid=aba1&flow={flow}")
+            nodes, report = adapters.inspect_feed(uri)
+            self.assertEqual(report["accepted"], 1)
+            node = next(iter(nodes.values()))
+            with patch.object(protocols, "goodip", return_value=lab.LO):
+                outbound = protocols.outbound(node, lab.LO)
+            self.assertEqual(outbound["settings"]["flow"], flow)
+            with lab.core(server, meta["port"]):
+                port = lab.port()
+                config = dict(
+                    log=dict(loglevel="none"),
+                    inbounds=[dict(protocol="socks", listen=lab.LO, port=port,
+                                   settings=dict(auth="password",
+                                                 accounts=[{"user":"radar","pass":lab.AUTH}]))],
+                    outbounds=[outbound],
+                )
+                with lab.core(config, port):
+                    lab.probe(http, port, lab.XR)
+        lab.main(exercise)

@@ -137,7 +137,9 @@ def inspect_feed(text, limit=3500, *, ru_hints=None, personal=False):
                     report["unsupported"] += 1
                     unsupported.add("transport")
                     return True
-                if query.get("flow", "") not in ("", "xtls-rprx-vision"):
+                if query.get("flow") and (not uri.startswith("vless://") or query["flow"] not in (
+                    "xtls-rprx-vision", "xtls-rprx-vision-udp443"
+                )):
                     report["unsupported"] += 1
                     unsupported.add("flow")
                     return True
