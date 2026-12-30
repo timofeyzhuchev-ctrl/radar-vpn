@@ -72,7 +72,12 @@ final class Direct {
         throw new IOException();
       n.put("pbk", pk).put("sid", sid);
     }
-    if ("xtls-rprx-vision".equals(param(u, "flow", ""))) n.put("flow", "xtls-rprx-vision");
+    String flow = param(u, "flow", "");
+    if (!flow.isEmpty()) {
+      if (!flow.matches("xtls-rprx-vision(-udp443)?") || !type.matches("tcp|raw"))
+        throw new IOException();
+      n.put("flow", flow);
+    }
     if (type.equals("ws")) {
       String domain = param(u, "host", sni), path = param(u, "path", "/");
       if (!domain.matches("[a-zA-Z0-9.-]{1,253}") || !path.startsWith("/")) throw new IOException();
@@ -177,7 +182,8 @@ final class Direct {
                 if (!russian || ruHint(row)) {
                   JSONObject n = parse(row);
                   if (!russian || n.getJSONObject("node").getString("network").matches("tcp|raw"))
-                    pool.put(n.getString("id"), n);
+                    pool.putIfAbsent(russian ? n.getJSONObject("node").getString("host")
+                        : n.getString("id"), n);
                 }
               } catch (Exception ignored) {
               }

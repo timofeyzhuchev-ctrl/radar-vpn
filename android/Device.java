@@ -87,6 +87,9 @@ final class Device implements CoreCallbackHandler {
       if ((Net.valid(x) || x.optBoolean("localPending")) && !failed.contains(x.getString("id")))
         ready.add(x);
     if (ready.isEmpty()) return out;
+    boolean race = connect && mode == 1 && ready.get(0) instanceof MultiHop && limit > 1;
+    boolean allInputs = connect && ready.size() == 2 && limit == 2 && ready.get(0).optBoolean("localPending") && ready.get(0).optBoolean("manualInput");
+    if (race) limit = Math.min(4, ready.size());
     int width = mode == 7 || ready.size() == 1 ? 1 : 2;
     MultiHop.diversify(ready);
     if (!mutex.tryLock(connect ? 1800 : 500, TimeUnit.MILLISECONDS)) return out;
@@ -100,7 +103,7 @@ final class Device implements CoreCallbackHandler {
         while (out.size() < limit && (running > 0 || cursor < ready.size())) {
           checkCancelled();
           if (!connect && Tunnel.busy) break;
-          while (running < width && cursor < ready.size() && (!connect || out.isEmpty())) {
+          while (running < width && cursor < ready.size() && (!connect || race || out.isEmpty())) {
             // Independent controllers, each with a private listener and no system routes.
             JSONObject copy = MultiHop.copy(ready.get(cursor++));
             running++;
@@ -125,11 +128,11 @@ final class Device implements CoreCallbackHandler {
             JSONObject result = next.get();
             if (result != null) {
               out.add(result);
-              if (connect)
+              if (connect && !allInputs)
                 deadline =
                     Math.min(
                         deadline,
-                        SystemClock.elapsedRealtime() + (result.optBoolean("recent") ? 120 : 550));
+                        SystemClock.elapsedRealtime() + (race ? 2500 : result.optBoolean("recent") ? 120 : 550));
             }
           } catch (ExecutionException ignored) {
           }

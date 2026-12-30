@@ -205,12 +205,11 @@ public class Main extends Activity {
     LinearLayout bar = group(true);
     bar.setPadding(d(8), d(5), d(8), d(6));
     bar.setBackgroundColor(light ? 0xffe4f5fc : 0xff09121e);
-    String[] names = {"Главная", "Серверы", "Статистика", "Настройки"};
-    for (int i = 0; i < 4; i++) {
-      final int position = i;
+    String[] names = {"Главная", "Серверы", "Статистика", "Настройки", "Каскад"};
+    for (int position : new int[] {0, 1, 4, 2, 3}) {
       Button nav =
           key(
-              names[i],
+              names[position],
               v -> {
                 if (position == section) {
                   scroll.smoothScrollTo(0, 0);
@@ -220,9 +219,11 @@ public class Main extends Activity {
                 if (position == 1) catalog();
                 if (position == 2) history();
                 if (position == 3) settings();
+                if (position == 4) new Cascade(this);
               });
       nav.setPadding(0, d(5), 0, d(5));
-      nav.setTextSize(tv ? 16 : 11);
+      nav.setTextSize(tv ? 15 : 11);
+      if (Build.VERSION.SDK_INT >= 26) nav.setAutoSizeTextTypeUniformWithConfiguration(8, tv ? 15 : 11, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
       nav.setSingleLine();
       nav.setMinWidth(0);
       nav.setLetterSpacing(0);
@@ -848,21 +849,23 @@ public class Main extends Activity {
     int direction = MultiHop.direction(p);
     String country = p.getString(MultiHop.pickKey(p), "");
     String place = country.isEmpty() ? "Авто" : Net.flag(country) + " " + country;
+    boolean pinned = direction == MultiHop.MANUAL;
     chooseCountry =
         key(
             (direction == MultiHop.OFF
                     ? "Страна   ·   " + place
-                    : direction == MultiHop.FROM_RU ? "RU → " + place : place + " → RU")
+                    : pinned ? "Ручной каскад" : direction == MultiHop.FROM_RU ? "RU → " + place : place + " → RU")
                 + "   ⌄",
-            v -> countries());
+            v -> { if (pinned) new Cascade(this); else countries(); });
     add(right, chooseCountry);
     if (mode != 0 || p.getBoolean("expert", false)) add(right, action);
 
     recheck =
         key(
-            direction == MultiHop.OFF ? "Найти новые серверы" : "Найти другой каскад",
+            direction == MultiHop.OFF ? "Найти новые серверы" : pinned ? "Изменить маршрут" : "Найти другой каскад",
             v -> {
               if (sending || (Tunnel.busy && !Tunnel.active)) return;
+              if (pinned) { new Cascade(this); return; }
               if (MultiHop.direction(p) != MultiHop.OFF || p.getBoolean("directFeed", false))
                 searchNow(false);
               else offerPicker();
@@ -1147,6 +1150,7 @@ public class Main extends Activity {
                       (dialog, i) -> {
                         dialog.dismiss();
                         if (Tunnel.busy) return;
+                        if (i == MultiHop.MANUAL) { new Cascade(this); return; }
                         if (i == MultiHop.OFF) {
                           p.edit().remove("cascade").apply();
                           home();
@@ -1529,7 +1533,7 @@ public class Main extends Activity {
     if (sub.isEmpty() && !Tunnel.busy) sub = "Пробный доступ — только по запросу";
     if (!sending && p.getBoolean("directFeed", false)) sub = "Напрямую · FreeProxyList";
     if (MultiHop.direction(p) != MultiHop.OFF)
-      sub = "Multi-Hop · два публичных узла · без пробников";
+      sub = MultiHop.direction(p) == MultiHop.MANUAL ? "Два выбранных узла · без автозамены" : "Multi-Hop · два публичных узла · без пробников";
     recheck.setEnabled(!sending && (!Tunnel.busy || Tunnel.active));
     if (!sub.contentEquals(trialLine.getText())) trialLine.setText(sub);
     trialLine.setVisibility(sub.isEmpty() ? View.GONE : View.VISIBLE);
@@ -1740,6 +1744,16 @@ public class Main extends Activity {
             path.moveTo(4 + 5 * i, 20);
             path.lineTo(4 + 5 * i, new int[] {15, 8, 12, 4}[i]);
           }
+          break;
+        case 4:
+          path.addCircle(5, 6, 3, Path.Direction.CW);
+          path.addCircle(19, 18, 3, Path.Direction.CW);
+          path.moveTo(8, 6);
+          path.lineTo(16, 6);
+          path.cubicTo(20, 6, 20, 12, 16, 12);
+          path.lineTo(8, 12);
+          path.cubicTo(4, 12, 4, 18, 8, 18);
+          path.lineTo(16, 18);
           break;
         case 3:
           for (int i = 0; i < 3; i++) {

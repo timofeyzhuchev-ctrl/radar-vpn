@@ -10,8 +10,8 @@ import org.json.*;
  * locally constructed instance can add an outbound or a dialer.
  */
 final class MultiHop extends JSONObject {
-  static final int OFF = 0, FROM_RU = 1, TO_RU = 2;
-  static final String[] LABELS = {"Один сервер", "Россия → за рубеж", "Из-за рубежа → Россия"};
+  static final int OFF = 0, FROM_RU = 1, TO_RU = 2, MANUAL = 3;
+  static final String[] LABELS = {"Один сервер", "Россия → за рубеж", "Из-за рубежа → Россия", "Ручной каскад"};
   static final int LIMIT = 8;
   final JSONObject entry;
   String entryIP;
@@ -60,10 +60,31 @@ final class MultiHop extends JSONObject {
     return direction(prefs) == OFF ? "country" : "hopCountry";
   }
 
+  static boolean automatic(SharedPreferences p) {
+    return direction(p) == FROM_RU && p.getString("hopCountry", "").isEmpty();
+  }
+
+  static int mode(SharedPreferences p) {
+    return automatic(p) ? 1 : p.getInt("mode", 0);
+  }
+
+  static String filter(SharedPreferences p, int direction) {
+    return p.getString(direction == MANUAL ? "hopPair" : direction == OFF ? "country" : "hopCountry", "");
+  }
+
+  // Explicit routes are not subject to the eight automatic combinations or a RU restriction.
+  static MultiHop fixed(JSONObject a, JSONObject b) throws Exception {
+    if (!eligible(a) || !eligible(b)) throw new Net.Failure("Выбранный узел недоступен");
+    if (a.getString("id").equals(b.getString("id")) || host(a).equals(host(b)))
+      throw new Net.Failure("Выбери два разных адреса");
+    return new MultiHop(a, b);
+  }
+
   static boolean eligible(JSONObject x) {
     if (x == null
         || x instanceof MultiHop
         || !Net.valid(x)
+        || x.has("manualUri")
         || x.has("private")
         || x.has("trial")
         || x.has("individual")
@@ -101,6 +122,8 @@ final class MultiHop extends JSONObject {
       return !(x instanceof MultiHop)
           && (foreign.isEmpty() || foreign.equals(x.optString("country")));
     if (!(x instanceof MultiHop)) return false;
+    if (direction == MANUAL)
+      return !foreign.isEmpty() && foreign.equals(x.optString("id"));
     String a = ((MultiHop) x).entry.optString("country"), b = x.optString("country");
     if (direction == FROM_RU && "RU".equals(a) && !"RU".equals(b))
       return foreign.isEmpty() || foreign.equals(b);
@@ -112,6 +135,8 @@ final class MultiHop extends JSONObject {
   static List<JSONObject> select(
       List<JSONObject> source, int direction, String foreign, int mode, boolean countries)
       throws Exception {
+    if (direction != FROM_RU && direction != TO_RU)
+      throw new Net.Failure("Сначала выбери оба узла");
     List<JSONObject> ru = new ArrayList<>(), other = new ArrayList<>(), result = new ArrayList<>();
     Set<String> ids = new HashSet<>();
     for (JSONObject x : source) {
@@ -175,7 +200,7 @@ final class MultiHop extends JSONObject {
   static List<JSONObject> replacements(
       JSONObject broken, List<JSONObject> pool, int direction, String foreign, Set<String> failed) {
     List<JSONObject> alternatives = new ArrayList<>();
-    if (!(broken instanceof MultiHop)) return alternatives;
+    if (direction == MANUAL || !(broken instanceof MultiHop)) return alternatives;
     MultiHop old = (MultiHop) broken;
     Set<String> seen = new HashSet<>(failed);
     seen.add(old.optString("id"));

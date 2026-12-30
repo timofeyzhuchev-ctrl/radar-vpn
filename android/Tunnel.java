@@ -488,7 +488,7 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
     try {
       go.Seq.setContext(getApplicationContext());
       Libv2ray.initCoreEnv(getFilesDir().getAbsolutePath(), "");
-      int mode = prefs.getInt("mode", 0);
+      int mode = MultiHop.mode(prefs);
       final int direction = MultiHop.direction(prefs);
       final boolean chain = direction != MultiHop.OFF;
       int timer = prefs.getInt("timer", 0);
@@ -543,6 +543,7 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
           }
         } catch (Net.Failure e) {
           failure = e.getMessage();
+          if (direction == MultiHop.MANUAL) throw e;
           if (failure.equals("Идёт проверка на сервере")
               && SystemClock.elapsedRealtime() < waitUntil) {
 
@@ -589,6 +590,8 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
           if (stopped) return;
           if (chain && ranked.isEmpty()) {
             if (cycle == 1 && recovering) failed.clear();
+            if (direction == MultiHop.MANUAL)
+              throw new Net.Failure("Ручной каскад не прошёл проверку · проверь оба узла");
             failure = "Каскад не прошёл проверку · смени страну";
             if (requested != null || SystemClock.elapsedRealtime() >= waitUntil) break;
             continue;
@@ -606,7 +609,7 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
           if (broken != null) {
             // clear() has installed the guard. Race the remaining pairs before reloading APIs.
             if (SystemClock.elapsedRealtime() >= waitUntil) break;
-            String foreign = prefs.getString("hopCountry", "");
+            String foreign = MultiHop.filter(prefs, direction);
             List<JSONObject> spares =
                 MultiHop.replacements(broken, list, direction, foreign, failed);
             if (spares.isEmpty() || cm.getActiveNetwork() == null) break;
@@ -628,7 +631,7 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
             broken = null;
           }
           JSONObject x = list.get(pos);
-          String wanted = prefs.getString(chain ? "hopCountry" : "country", "");
+          String wanted = MultiHop.filter(prefs, direction);
           if (!MultiHop.matches(x, direction, wanted)) continue;
           if (disconnectAt > 0 && SystemClock.elapsedRealtime() >= disconnectAt) {
             failure = "Таймер · VPN отключён";
@@ -647,7 +650,7 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
             List<JSONObject> checked =
                 Device.rank(this, Collections.singletonList(x), direct, mode, failed, 1, true);
             if (checked.isEmpty()) {
-              failed.add(key);
+              if (direction != MultiHop.MANUAL) failed.add(key);
               failure = "Резервный каскад не прошёл проверку";
               continue;
             }
@@ -672,7 +675,7 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
             if (!Net.ip(exit).equals(ip)) throw new Net.Failure("IP изменился при запуске");
             if (!Net.valid(x)) throw new Net.Failure("Срок проверки истёк");
             if (stopped) return;
-            if (chain && !MultiHop.matches(x, direction, prefs.getString("hopCountry", "")))
+            if (chain && !MultiHop.matches(x, direction, MultiHop.filter(prefs, direction)))
               throw new Net.Failure("Изменился выбор страны");
             jitter = x.optInt("jitter", 0);
             directLatency = -1;
@@ -734,7 +737,7 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
                 }
                 state = "Проверяем резервные подключения";
                 try {
-                  int nextMode = prefs.getInt("mode", 0);
+                  int nextMode = MultiHop.mode(prefs);
                   List<JSONObject> options = Net.fetch(this, false, false, claim);
                   Set<String> skip = new HashSet<>(failed);
                   skip.add(key);
@@ -746,7 +749,7 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
                   Smart.prepare(this, options, nextMode);
                   String base = Net.ip(Net.read(Net.TRACE, 16384));
                   List<JSONObject> good = Device.rank(this, options, base, nextMode, skip, 1, true);
-                  String chosen = prefs.getString(chain ? "hopCountry" : "country", "");
+                  String chosen = MultiHop.filter(prefs, direction);
                   if (!good.isEmpty()
                       && Net.valid(good.get(0))
                       && MultiHop.matches(good.get(0), direction, chosen)) {
@@ -867,16 +870,16 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
               waitUntil = SystemClock.elapsedRealtime() + 100000;
               finishSession(true);
               started = SystemClock.elapsedRealtime();
-              if (chain) broken = x;
+              if (chain && direction != MultiHop.MANUAL) broken = x;
               else failed.clear();
-              announce("Проверяем резервные подключения");
+              announce(direction == MultiHop.MANUAL ? "Повторяем выбранный маршрут" : "Проверяем резервные подключения");
               android.util.Log.i("RadarTest", "lost_connection");
             }
             if (x.optBoolean("trial")
                 && (failure.startsWith("Подписка")
                     || failure.startsWith("Проверь код")
                     || failure.startsWith("Срок подписки"))) throw new Net.Failure(failure);
-            failed.add(key);
+            if (direction != MultiHop.MANUAL) failed.add(key);
             state = "Переподключение";
           } finally {
             finishSession(false);

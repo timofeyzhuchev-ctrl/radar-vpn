@@ -104,7 +104,44 @@ public final class MultiHopTest {
     }
   }
 
+  static void manual() throws Exception {
+    JSONObject de = server("DE", 24), fr = server("FR", 25);
+    MultiHop route = MultiHop.fixed(de, fr);
+    check(MultiHop.path(route).equals("DE → FR"));
+    check(MultiHop.matches(route, MultiHop.MANUAL, Cascade.key(de, fr)));
+    check(!MultiHop.matches(route, MultiHop.MANUAL, Cascade.key(fr, de)));
+    check(!MultiHop.matches(route, MultiHop.MANUAL, ""));
+    check(!MultiHop.matches(route, MultiHop.FROM_RU, ""));
+    check(MultiHop.path(MultiHop.fixed(fr, de)).equals("FR → DE"));
+    check(MultiHop.path(MultiHop.fixed(de, server("DE", 26))).equals("DE → DE"));
+    check(MultiHop.replacements(route, Arrays.asList(MultiHop.fixed(fr, de)),
+        MultiHop.MANUAL, "", Collections.emptySet()).isEmpty());
+    refuse(Arrays.asList(de, server("RU", 4)), MultiHop.MANUAL, "");
+    for (JSONObject invalid : Arrays.asList(de, server("US", 33).put("private", true),
+        server("US", 35).put("checked", Net.now()-400),
+        server("CA", 36).put("node", de.getJSONObject("node")))) {
+      try {
+        MultiHop.fixed(de, invalid);
+        throw new AssertionError("invalid manual pair");
+      } catch (Net.Failure expected) { count++; }
+    }
+    check(Cascade.refresh(de, Arrays.asList(fr, de)) == de);
+    for (JSONObject moved : Arrays.asList(server("FR", 24), server("DE", 27).put("id", "s24"))) {
+      try {
+        Cascade.refresh(de, Collections.singletonList(moved));
+        throw new AssertionError("unexpected replacement");
+      } catch (Net.Failure expected) { count++; }
+    }
+    JSONObject slow = server("US", 7).put("mbps", 10);
+    JSONObject fast = server("FR", 9).put("mbps", 200);
+    List<JSONObject> picked = MultiHop.select(Arrays.asList(de, slow, fast, server("RU", 5)),
+        MultiHop.FROM_RU, "", 1, false);
+    check(MultiHop.path(picked.get(0)).equals("RU → FR"));
+    refuse(Arrays.asList(de, fr), MultiHop.FROM_RU, "");
+  }
+
   static void run() throws Exception {
+    manual();
     recovery();
     JSONObject ru = server("RU", 1).put("expires", Net.now() + 60), de = server("DE", 2);
     List<JSONObject> pool = Arrays.asList(ru, de, server("GB", 3), ru);

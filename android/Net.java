@@ -96,6 +96,7 @@ final class Net {
       throws Exception {
     SharedPreferences p = ctx.getSharedPreferences("radar", 0);
     int direction = MultiHop.direction(p);
+    if (direction == MultiHop.MANUAL) return Cascade.resolve(ctx, p);
     if (direction != MultiHop.OFF) {
       // A chain never leases, claims or uses a personal credential, even on manual refresh.
       List<JSONObject> pool =
@@ -114,7 +115,7 @@ final class Net {
                           && MultiHop.eligible(x))) {
         Direct.supplement(ctx, pool, !all && Tunnel.busy);
       }
-      return MultiHop.select(pool, direction, foreign, p.getInt("mode", 0), all);
+      return MultiHop.select(pool, direction, foreign, MultiHop.mode(p), all);
     }
     String filter = all ? "" : p.getString("country", "");
     if (p.getBoolean("directFeed", false)) return Direct.load(ctx, filter, all);
@@ -147,7 +148,7 @@ final class Net {
     return publicList(ctx, filter, false);
   }
 
-  private static List<JSONObject> publicList(Context ctx, String filter, boolean chain)
+  static List<JSONObject> publicList(Context ctx, String filter, boolean chain)
       throws Exception {
     SharedPreferences p = ctx.getSharedPreferences("radar", 0);
     // Decrypt once, and only on the network worker. Never mix private
