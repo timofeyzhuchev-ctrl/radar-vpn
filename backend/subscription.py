@@ -6,7 +6,6 @@ from . import trials, secure, adapters, discovery
 from .telegram_source import rules, messages
 from .probe import trace, probe
 from .protocols import identity
-from .openvpn import profiles
 from . import seven, bot_formats
 
 
@@ -14,7 +13,8 @@ def private_records(doc, limit=64):
     result = {}
     # Treat each attachment as a separate document, even when its caption has a URL.
     for part in getattr(doc, "parts", (doc,))[:128]:
-        result.update(profiles(part) or adapters.records(part, limit - len(result)))
+        nodes, _ = adapters.inspect_feed(part, limit - len(result), personal=True)
+        result.update(nodes)
         if len(result) >= limit:
             break
     return dict(list(result.items())[:limit])

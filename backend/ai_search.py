@@ -72,6 +72,8 @@ async def refresh(generate, log, cursor=1):
             **getattr(result, "telegram", {}),
         )
     except Exception as exc:
+        from .daily import calendar
+        calendar.add("gemini_error")
         state = dict(status=issue(exc), terms=[], at=now)
     state["counterSnapshot"] = counts
     log("gemini_" + state["status"] + "_" + str(len(state["terms"])))

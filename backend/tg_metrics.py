@@ -77,6 +77,8 @@ def terms(items):
 def count(key, n=1):
     if key not in FIELDS or type(n) is not int or n < 0:
         return
+    from .daily import calendar
+    calendar.add("tg_" + key, n)
     hour = int(time.time() // 3600)
     hours.setdefault(hour, Counter())[key] += n
     for old in list(hours):

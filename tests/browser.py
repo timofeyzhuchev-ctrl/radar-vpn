@@ -137,6 +137,23 @@ with tempfile.TemporaryDirectory() as folder:
                 page.reload()
                 page.wait_for_selector("#unpair")
                 page.get_by_role("button", name="Источники", exact=True).click()
+                page.locator("#formatFile").set_input_files({
+                    "name":"check.json", "mimeType":"application/json",
+                    "buffer": b'["trojan://fixture-pass@unit.invalid:443?security=tls","tuic://unsupported"]',
+                })
+                page.locator("#formatForm button").click()
+                page.locator("#formatResult").filter(has_text="Частичный разбор").wait_for()
+                assert "fixture-pass" not in page.locator("#formatResult").inner_text()
+                page.locator("#menu").get_by_text("История",exact=True).click()
+                page.locator("#dailyReports").filter(has_text="Сегодня").wait_for()
+                with page.expect_download() as dl:
+                    page.locator("#dailyReports button").first.click()
+                import json
+                summary=json.loads(dl.value.path().read_text())
+                assert summary["closed"] is False and summary["timezone"]=="UTC+03:00"
+                assert "fixture-pass" not in str(summary)
+                print("Mixed formats and calendar report download passed")
+                page.locator("#menu").get_by_text("Источники",exact=True).click()
                 page.locator("#ownProfile").wait_for()
                 page.locator("#source").fill("bot:unitbot")
                 page.locator("#feedPrefix").wait_for()

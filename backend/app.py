@@ -5,7 +5,8 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, HTTPException, Request, Depends
 from fastapi.responses import FileResponse, RedirectResponse, JSONResponse
 import httpx
-from .protocols import parse, rows, identity, resolve
+from .protocols import parse, identity, resolve
+from .daily import calendar
 from tools.catalog_check import classify as classify_cascade
 from .probe import probe, trace, XR
 from .telegram_source import box, messages, rules
@@ -217,18 +218,19 @@ async def source(s, nested=False):
 
             hints = set()
             public = not nested and s.startswith("https://")
-            parsed = await asyncio.to_thread(
-                adapters.records, data, ru_hints=hints if public else None
+            parsed, compatibility = await asyncio.to_thread(
+                adapters.inspect_feed, data, ru_hints=hints if public else None
             )
             records = PublicBatch(parsed, expiry, hints)
-            bad = max(0, sum(1 for _ in rows(data)) - len(parsed))
+            bad = compatibility["rejected"] + compatibility["unsupported"]
             if nested:
                 return records
             if s.startswith(("bot:", "channel:")):
                 for link in subscription_links(data):
                     records.update(await source(link, nested=True))
             info[s] = dict(
-                candidates=len(records), invalid=bad, time=clock(), status="ok"
+                candidates=len(records), invalid=bad, time=clock(), status="ok",
+                compatibility=compatibility
             )
             return records
         except Exception as e:
@@ -269,6 +271,18 @@ async def collect(s):
     async with gate:
         records = await source(s)
         discover.mark(s, bool(records))
+        state = info.get(s, {})
+        if state.get("status") == "ok":
+            if not records:
+                calendar.add("source_empty")
+            elif state.get("compatibility", {}).get("status") == "partial":
+                calendar.add("source_partial")
+            else:
+                calendar.add("source_ok")
+        elif state.get("status") in ("expired", "exhausted"):
+            calendar.add("source_" + state["status"])
+        else:
+            calendar.add("source_error")
         if not records and info[s].get("status") == "ok":
             info[s]["status"] = "empty"
         return records
@@ -350,6 +364,7 @@ async def check(key, direct):
         error = reason(e)
         counts[error] += 1
         good = 0
+    calendar.probe(None if good else error)
     if good:
         retry_after.pop(key, None)
         last_good[key] = clock()
@@ -601,6 +616,7 @@ async def run():
                     try:
                         await persist()
                     except Exception:
+                        calendar.add("storage_error")
                         log("storage_unavailable")
                 if not pool:
                     full.clear()
@@ -613,6 +629,7 @@ async def run():
                 pass
         except Exception as e:
             stage = "error"
+            calendar.add("cycle_error")
             log("cycle " + reason(e))
             await asyncio.sleep(20)
 
@@ -686,6 +703,7 @@ async def life(_):
                 log("trial_requested" if started else "trial_skipped")
             except Exception:
                 log("trial_storage_error")
+    reporter = None if edge else asyncio.create_task(calendar.worker(secure))
     t = asyncio.create_task(run())
     private = asyncio.create_task(
         subscription.worker(sources, trial_links, log, persist)
@@ -696,6 +714,9 @@ async def life(_):
         t.cancel()
         private.cancel()
         await asyncio.gather(t, private, return_exceptions=True)
+        if reporter:
+            reporter.cancel()
+            await asyncio.gather(reporter, return_exceptions=True)
         await secure.discard()
         if secure.remote:
             await secure.remote.aclose()
@@ -713,7 +734,7 @@ async def headers(req, call_next):
         return Response(status_code=404)
     if req.method == "POST":
         size = req.headers.get("content-length", "")
-        limit = 112640 if req.url.path == "/admin/profile" else 8192
+        limit = 112640 if req.url.path in ("/admin/profile", "/admin/compatibility") else 8192
         if not size.isdigit() or int(size) > limit:
             return Response(status_code=413)
         if req.headers.get("content-type", "").split(";")[0] != "application/json":
@@ -1111,6 +1132,7 @@ async def status():
         insights=public_insights.overview(ai_search.state.get("classes", [])),
         termStats=ai_search.stats,
         telegramReport=tg_metrics.report(ai_search.state),
+        daily=calendar.reports(),
         autofind=autofind,
         telegram=secure.status(),
         trial=trials.status(),
@@ -1131,6 +1153,16 @@ async def status():
         progress=dict(progress, remaining=len(full)),
         protocols=dict(collections.Counter(n["proto"] for n, _ in pool.values())),
     )
+
+
+@app.post("/admin/compatibility", dependencies=[Depends(admin)])
+async def compatibility(body: dict):
+    text = body.get("text")
+    if not isinstance(text, str) or not text.strip() or len(text.encode()) > 98304:
+        raise HTTPException(400)
+    # No registration, verification, HTTP fetch, Telegram or model invocation.
+    _, report = await asyncio.to_thread(adapters.inspect_feed, text, 16, personal=True)
+    return report
 
 
 @app.post("/admin/profile", dependencies=[Depends(admin)])
