@@ -113,7 +113,7 @@ def observer(mapped):
         for server in (tcp, udp):
             threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            with mapped(port):
+            with mapped(port, local=True):
                 shell("am", "start", "-n", APP + "/.Observer", "--ei", "port", str(port))
                 with listener.accept()[0] as channel:
                     peer = Peer(channel, marker, tcp, udp)

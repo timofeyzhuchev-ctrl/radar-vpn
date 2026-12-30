@@ -13,13 +13,13 @@ from peer import observer
 from network_check import shell, ui, click
 
 
-def reverse(port, remove=False):
+def reverse(port, remove=False, local=False):
+    endpoint = f"localabstract:radar-observer-{port}" if local else f"tcp:{port}"
     subprocess.run(
         [
             "adb",
             "reverse",
-            *(["--remove"] if remove else [f"tcp:{port}"]),
-            f"tcp:{port}",
+            *(["--remove", endpoint] if remove else [endpoint, f"tcp:{port}"]),
         ],
         check=True,
         timeout=10,
@@ -28,12 +28,12 @@ def reverse(port, remove=False):
 
 
 @contextmanager
-def mapped(port):
-    reverse(port)
+def mapped(port, local=False):
+    reverse(port, local=local)
     try:
         yield
     finally:
-        reverse(port, remove=True)
+        reverse(port, remove=True, local=local)
 
 
 def suite(http, resolver, decoy):

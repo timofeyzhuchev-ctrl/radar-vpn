@@ -26,8 +26,10 @@ public final class Observer extends Activity {
     }
     int port = getIntent().getIntExtra("port", 0);
     new Thread(() -> {
-      try (Socket control = new Socket()) {
-        control.connect(new InetSocketAddress("127.0.0.1", port), 3000);
+      // Keep control outside the IP stack. Android can destroy existing UID
+      // TCP sockets when switching this app from the base network to a VPN.
+      try (LocalSocket control = new LocalSocket()) {
+        control.connect(new LocalSocketAddress("radar-observer-" + port));
         control.setSoTimeout(65000);
         BufferedReader in = new BufferedReader(new InputStreamReader(control.getInputStream(), "UTF-8"));
         PrintWriter out = new PrintWriter(control.getOutputStream(), true);
@@ -52,8 +54,8 @@ public final class Observer extends Activity {
             return;
           }
         }
-      } catch (Exception ignored) {
-        // EOF or timeout fails the host assertion, without disclosing command contents.
+      } catch (Exception e) {
+        android.util.Log.e("RadarLab", "observer control " + e.getClass().getSimpleName());
       } finally {
         workers.shutdownNow();
         runOnUiThread(this::finish);
