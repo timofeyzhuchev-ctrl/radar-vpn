@@ -94,8 +94,10 @@ def choose(state, cursor, default):
     fresh = [q for q in candidates if q not in performance]
     if fresh:
         return fresh[0]
+    # A repeatedly empty term rests for six hours when other terms exist.
     due = [
-        q for q in candidates if time.time() - performance[q][2] >= 3600
+        q for q in candidates if time.time() - performance[q][2] >=
+        (21600 if performance[q][0] >= 3 and performance[q][1] == 0 else 3600)
     ] or candidates
     if cursor % 3 == 0:
         return min(due, key=lambda q: performance[q][2])
@@ -176,10 +178,30 @@ def category(tag, flags):
     return "unknown"
 
 
+def diagnosis(counts):
+    if counts["flood"]:
+        return "flood"
+    if counts["timeout"]:
+        return "timeout"
+    if counts["error"]:
+        return "error"
+    if counts["compatible"]:
+        return "compatible"
+    if not counts["searches"]:
+        return "no_data"
+    if not counts["matches"]:
+        return "no_matches"
+    if counts["menu"]:
+        return "menu"
+    return "filters"
+
+
 def report(state):
     mapped = {tuple(x["signals"]): x["type"] for x in state.get("botClasses", [])}
     return dict(
         counts=totals(),
+        localDiagnosis=diagnosis(totals()),
+        dailySnapshot=state.get("counterSnapshot", {}),
         terms=terms(state.get("telegram")),
         ranking=sorted(
             ([k, *v[:2]] for k, v in performance.items()),

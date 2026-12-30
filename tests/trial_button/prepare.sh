@@ -30,7 +30,13 @@ for name in ("hub","reserve"):
     change("Net.java",f"https://radar-vpn-{name}.onrender.com","https://localhost:18443")
 # Exercise the production worker with a missing country, then a lost API.
 # Only this disposable localhost build understands the extra.
-change("Main.java", "Profile.identity(p);", '''Profile.identity(p);
+change("Main.java", "Profile.identity(p);", '''if (getIntent().getBooleanExtra("verifyUpgrade", false)) {
+                  String previous = Vault.open(p, "installation");
+                  if (previous == null || !previous.equals(Profile.identity(p)))
+                    throw new AssertionError("lost prior identity");
+                  android.util.Log.i("RadarTest", "previous_identity_decrypted");
+                }
+                Profile.identity(p);
                 if (getIntent().getBooleanExtra("checkRefusal", false)) {
                   if (!Profile.current(p) || !p.contains("enc.individual"))
                     throw new AssertionError("missing lease");
@@ -44,4 +50,4 @@ change("Main.java", "Profile.identity(p);", '''Profile.identity(p);
 change("Tunnel.java", 'state = "VPN активен";', '''state = "VPN активен";
             android.util.Log.i("RadarTest", "fixture_individual=" + x.optBoolean("individual"));''')
 PY
-RADAR_SIGNING_MODE=preview bash android/build.sh
+GITHUB_RUN_NUMBER=27 RADAR_SIGNING_MODE=preview bash android/build.sh

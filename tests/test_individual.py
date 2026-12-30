@@ -1076,7 +1076,7 @@ class Individual(unittest.IsolatedAsyncioTestCase):
             )
 
         offer = message(7521, "VPN", good)
-        price = message(1234, "VPN free trial 100 ₽", bad)
+        price = message(1234, "VPN 100 ₽", bad)
         self.reply.id = 43
         self.reply.reply_to_msg_id = 42
         tg.side_effect = lambda req: (

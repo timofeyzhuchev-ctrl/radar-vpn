@@ -4,7 +4,7 @@ import asyncio
 import time
 
 import httpx
-from . import secure, search_terms
+from . import secure, search_terms, tg_metrics
 
 DAY = 86400
 LEASE = "radar:v7:gemini:scheduled"
@@ -56,6 +56,7 @@ async def refresh(generate, log, cursor=1):
         return []
     if not enabled:
         return []
+    counts = tg_metrics.totals()
     try:
         async with asyncio.timeout(22):
             result = await asyncio.to_thread(generate)
@@ -72,6 +73,7 @@ async def refresh(generate, log, cursor=1):
         )
     except Exception as exc:
         state = dict(status=issue(exc), terms=[], at=now)
+    state["counterSnapshot"] = counts
     log("gemini_" + state["status"] + "_" + str(len(state["terms"])))
     try:
         await secure.save(CACHE, state)

@@ -150,13 +150,25 @@ final class Net {
   private static List<JSONObject> publicList(Context ctx, String filter, boolean chain)
       throws Exception {
     SharedPreferences p = ctx.getSharedPreferences("radar", 0);
+    // Decrypt once, and only on the network worker. Never mix private
+    // subscriptions with this public fallback.
+    List<JSONObject> cached = new ArrayList<>();
+    try {
+      String data = Vault.open(p, "cache");
+      if (data != null) cached = decode(data, p.getString("origin", PRIMARY));
+    } catch (Exception ignored) {
+    }
+    boolean warm = !chain && cached.stream().anyMatch(row ->
+        (filter.isEmpty() || filter.equals(row.optString("country")))
+            && now() - row.optLong("checked") < 120);
+    Device.checkCancelled();
     ExecutorService workers = Executors.newFixedThreadPool(2);
     CompletionService<List<JSONObject>> jobs = new ExecutorCompletionService<>(workers);
     Map<String, JSONObject> nodes = new LinkedHashMap<>();
     // On cold starts both free API workers can take tens of seconds to wake.
     // Give the public cache and direct feed a chance inside the first search.
     boolean fallback = p.getBoolean("consent5", false);
-    long deadline = SystemClock.elapsedRealtime() + (fallback ? 6000 : 16000);
+    long deadline = SystemClock.elapsedRealtime() + (warm ? 1200 : fallback ? 6000 : 16000);
     Failure error = null;
     try {
       for (String api : new String[] {PRIMARY, ALT})
@@ -180,6 +192,16 @@ final class Net {
     } finally {
       workers.shutdownNow();
     }
+    Device.checkCancelled();
+    cached.removeIf(row -> !valid(row));
+    if (nodes.isEmpty() && !cached.isEmpty()
+        && (filter.isEmpty() || cached.stream().anyMatch(row -> filter.equals(row.optString("country")))))
+      return cached;
+    if (!chain && !nodes.isEmpty() && !filter.isEmpty()
+        && nodes.values().stream().noneMatch(row -> filter.equals(row.optString("country")))) {
+      for (JSONObject row : cached)
+        if (filter.equals(row.optString("country"))) nodes.putIfAbsent(row.getString("id"), row);
+    }
     if (nodes.isEmpty() && error == null && !fallback) {
       try {
         for (JSONObject row : decode(read(PRIMARY + "/v1/servers", 1000000), PRIMARY))
@@ -202,16 +224,7 @@ final class Net {
       }
       return new ArrayList<>(nodes.values());
     }
-    String data = null;
-    try {
-      data = Vault.open(p, "cache");
-    } catch (Exception ignored) {
-    }
-    if (data != null)
-      try {
-        return decode(data, p.getString("origin", PRIMARY));
-      } catch (Failure | JSONException expired) {
-      }
+    Device.checkCancelled();
     if (p.getBoolean("consent5", false)) return Direct.load(ctx, filter, chain);
     if (error != null) throw error;
     throw new Failure("Недоступны оба API · проверь сеть");

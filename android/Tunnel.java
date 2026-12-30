@@ -700,7 +700,9 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
             cycle = 0;
             int errors = 0, beats = 0;
             while (!stopped) {
-              long interval = mode == 7 ? 45000 : mode == 5 ? 6000 : 15000;
+              // Confirm a transient failure promptly, even in battery saver.
+              // A healthy link keeps its normal polling schedule.
+              long interval = errors > 0 ? 1500 : mode == 7 ? 45000 : mode == 5 ? 6000 : 15000;
               if (disconnectAt > 0)
                 interval =
                     Math.min(interval, Math.max(1, disconnectAt - SystemClock.elapsedRealtime()));
@@ -837,6 +839,8 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
                       && v.has("tested")
                       && Net.valid(v)
                       && !failed.contains(v.getString("id"))) reserve++;
+              } catch (InterruptedException cancelled) {
+                throw cancelled;
               } catch (Net.Failure fatal) {
                 throw fatal;
               } catch (Exception ex) {

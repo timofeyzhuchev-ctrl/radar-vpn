@@ -29,6 +29,13 @@ PATTERNS = {
     "clash": r"\bclash\b",
     "yaml": r"\byaml\b",
     "json": r"\bjson\b",
+    "tuic": r"\btuic\b",
+    "base64": r"\bbase64\b",
+    "uri": r"\b(?:vless|vmess|ss|trojan|hysteria2|tuic)://",
+    "ovpn": r"\.ovpn\b",
+    "openapi": r"\b(?:openapi|swagger)\b",
+    "quota": r"subscription-userinfo|traffic limit|лимит трафика",
+    "manual": r"captcha|ручн[а-я]+ подтверждени",
 }
 seen = {}
 
@@ -92,6 +99,24 @@ def overview(classifications):
             "reads": item["reads"],
             "signals": item["signals"],
             "kind": mapped.get(tuple(sorted(item["signals"])), "pending"),
+            "formats": [s for s in item["signals"] if s in {
+                "clash", "sing-box", "json", "yaml", "ovpn", "uri", "base64"
+            }],
+            "review": advice(item["signals"]),
         }
         for name, item in list(seen.items())[::-1][:12]
     ]
+
+
+def advice(signals):
+    # Never let classification imply authorization or trigger a provider request.
+    flags = set(signals)
+    if "manual" in flags:
+        return "manual"
+    if "authentication" in flags:
+        return "credentials"
+    if {"api", "trial"} <= flags:
+        return "trial_docs"
+    if "subscription" in flags:
+        return "feed_docs"
+    return "unknown"

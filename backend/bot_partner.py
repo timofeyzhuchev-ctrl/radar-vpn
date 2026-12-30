@@ -186,6 +186,29 @@ def menu_candidate(target, profile):
     return item if separate(item) else None
 
 
+# Match an explicit free action only. Pricing, WebApps, arbitrary callback
+# parameters and ambiguous choices are never execution instructions.
+FREE_ACTIONS = {c[1:].encode() for c in bot_formats.COMMANDS[:-1]} | {
+    b"trial:start", b"trial:activate", b"trial:get", b"activate_trial",
+    b"free_trial_start", b"get_free_vpn", b"try_vpn_free",
+}
+FREE_DURATION = re.compile(
+    r"(?:(?:взять|получить|подключить|активировать|начать|запустить) )?"
+    r"(?:бесплатн(?:ый|ая|ую) (?:пробн(?:ый|ая|ую) )?"
+    r"(?:доступ|период|тест|пробник|подписк[ау]|vpn|впн)|"
+    r"(?:пробный|тестовый) (?:доступ|период) бесплатно|попробовать бесплатно)"
+    r"(?: на)? [1-9][0-9]? (?:ч|час|часа|часов|день|дня|дней|сутки|суток)"
+    r"|(?:try|get|activate|claim|start)? ?(?:a )?free (?:vpn )?trial"
+    r"(?: for)? [1-9][0-9]? (?:hour|day)s?"
+)
+
+
+def caption(value):
+    value = " ".join((value or "").casefold().split())
+    value = value.strip("🎁🚀⚡🆓✅🔥🟢🛡️✨🎉⏳ ")
+    return re.sub(r" (?:[–—-] |\()([1-9]\d? [а-яa-z]+)\)?$", r" \1", value)
+
+
 def free_button(menu, uid, start):
     if (
         menu.out
@@ -205,9 +228,7 @@ def free_button(menu, uid, start):
     found = []
     for row in menu.buttons or []:
         for button in row:
-            label = " ".join(
-                button.text.strip().lstrip("🎁🚀⚡🆓✅🔥 ").casefold().split()
-            )
+            label = caption(button.text)
             # An independent purchase button is never the free action.
             if re.fullmatch(r"купить(?: подписку)?|тарифы|buy|pricing", label):
                 continue
@@ -222,6 +243,7 @@ def free_button(menu, uid, start):
             if (
                 (
                     duration
+                    or FREE_DURATION.fullmatch(label)
                     or bot_formats.LABEL.fullmatch(label)
                     or label
                     in {
@@ -235,8 +257,7 @@ def free_button(menu, uid, start):
                 and isinstance(button.button.type, types.InlineButtonTypeCallback)
                 and (
                     not button.button.type.requires_password
-                    and button.button.type.data
-                    in {c[1:].encode() for c in bot_formats.COMMANDS[:-1]}
+                    and button.button.type.data in FREE_ACTIONS
                 )
             ):
                 found.append(button)
@@ -265,6 +286,9 @@ def paid_welcome(msg, uid, sent):
         text,
         re.I,
     ):
+        return False
+    # A mixed offer is not evidence that /start did not already issue access.
+    if re.search(r"бесплат|пробн|тестов|\b(?:free|trial)\b", text, re.I):
         return False
     return bool(
         re.search(r"\d+\s*(?:₽|руб|usd|eur|\$)|только платн|paid only", text, re.I)

@@ -1186,6 +1186,15 @@ async def gemini_preview(body: dict):
     if now < gemini_next:
         raise HTTPException(429)
     gemini_next = now + 60
+    # Reuse successful scheduled suggestions, without an extra Google request.
+    cached = ai_search.state
+    if (
+        cached.get("status") == "ok"
+        and 0 <= time.time() - cached.get("at", 0) < ai_search.DAY
+        and cached.get("terms")
+    ):
+        return {"terms": search_terms.validated(cached["terms"]),
+                "insights": public_insights.overview(cached.get("classes", []))}
     try:
         async with asyncio.timeout(25):
             result = await asyncio.to_thread(query_suggestions)

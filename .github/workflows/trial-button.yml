@@ -25,7 +25,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 52610239785
+          run-id: 52649287590
           name: radar-apk
           path: candidate
       - name: Build isolated, non-distributable Android client and prepare loopback API
@@ -45,6 +45,7 @@ jobs:
           arch: x86_64
           emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
           script: |
+            bash tests/trial_button/upgrade.sh
             adb install -t build/button/build/RadarVPN.apk
             adb install candidate/RadarCheck.apk
             adb reverse tcp:18443 tcp:18443

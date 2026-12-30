@@ -87,7 +87,8 @@ function renderInsights(id,rows){
  const kinds={'trial-api':'API пробного периода','public-feed':'Открытая подписка',documentation:'Документация',unclear:'Недостаточно данных',exclude:'Исключить',pending:'Без оценки'}
  $(id).replaceChildren(...(rows||[]).map(row=>{
    const item=document.createElement('p')
-   item.textContent=[row.name,kinds[row.kind]||kinds.pending,row.signals.join(', '),'обнаружений '+row.reads].join(' · ')
+   const advice={manual:'Требуется ручное подтверждение',credentials:'Требуется авторизация',trial_docs:'Проверить условия API пробного доступа',feed_docs:'Проверить условия публикации подписки'}
+   item.textContent=[row.name,kinds[row.kind]||kinds.pending,advice[row.review],row.formats?.length?'Форматы по описанию · '+row.formats.join(', '):'',row.signals.join(', '),'обнаружений '+row.reads].filter(Boolean).join(' · ')
    return item
  }))
 }
@@ -97,7 +98,9 @@ function paintTelegram(r){
  const explain={no_data:'Для вывода пока мало запросов.',no_matches:'Мало совпадений. Проверьте короткие фразы.',filters:'Проверьте условия и формат выдачи найденных ботов.',menu:'Проверьте совместимость кнопок меню.',timeout:'Проверьте длительность ответов Telegram.',flood:'Соблюдайте паузу Telegram.',error:'Проверьте журнал ошибок.',compatible:'Найдены подходящие боты. Выдача зависит от провайдера.'}
  label('tgSummary',['Запросов '+(c.searches||0),'совпадений '+(c.matches||0),'новых '+(c.new||0),'просмотрено '+(c.reviewed||0),'совместимо '+(c.compatible||0)].join(' · '))
  label('tgReasons',Object.entries(reasons).map(([k,s])=>s+' '+(c[k]||0)).join(' · '))
- label('tgAdvice',r.diagnosis?'Gemini · '+new Date(r.at*1000).toLocaleString('ru-RU')+' · '+explain[r.diagnosis]:'Суточная оценка ещё не получена.')
+ const snap=r.dailySnapshot||{}
+ const daily=r.at&&Number.isInteger(snap.searches)?'Снимок '+new Date(r.at*1000).toLocaleString('ru-RU')+' · запросов '+snap.searches+', новых '+snap.new+', тайм-аутов '+snap.timeout:''
+ label('tgAdvice',['За последние 24 часа · '+(explain[r.localDiagnosis]||explain.no_data),daily,r.diagnosis?'Gemini · '+explain[r.diagnosis]:''].filter(Boolean).join('  '))
  label('tgPhrases',(r.terms||[]).join(' · ')||'Используются встроенные фразы.')
  label('tgRank',(r.ranking||[]).map(([q,n,added])=>q+' — новых ботов '+added+', запросов '+n).join(' · '))
  const tags={trial:'Есть признаки пробного доступа',paid_only:'Только платно',partner_api:'Возможен партнёрский API',unknown:'Неясно'}

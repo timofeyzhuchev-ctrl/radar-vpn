@@ -157,6 +157,7 @@ final class Profile {
         response = call(key, false, filter);
       }
     } catch (IOException e) {
+      Device.checkCancelled();
       note = "Нет ответа от провайдера · открытый поиск";
       return previous;
     }
