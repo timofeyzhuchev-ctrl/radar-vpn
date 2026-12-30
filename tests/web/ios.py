@@ -38,7 +38,11 @@ with sync_playwright() as p:
             page.locator("#exit").is_disabled()
             and page.locator("#exit").input_value() == "RU"
         )
+        page.locator("#direction").select_option("auto")
+        assert not page.locator("#hopFields").is_visible()
+        assert not page.locator("#chainResult").is_visible()
         page.locator("#direction").select_option("manual")
+        assert page.locator("#hopFields").is_visible()
         assert (
             page.locator("#entry").is_enabled() and page.locator("#exit").is_enabled()
         )
@@ -46,13 +50,15 @@ with sync_playwright() as p:
         assert not page.locator("#chainResult").is_visible()
         assert not page.locator("#profileUrl").input_value()
         unknown = context.request.get(origin + "/v1/cascade/" + "0" * 32 + ".json")
+        head = context.request.head(origin + "/v1/cascade/" + "0" * 32 + ".json")
+        assert head.status == 410 and head.headers["cache-control"] == "no-store"
         assert unknown.status == 410 and unknown.headers["cache-control"] == "no-store"
         assert (
             context.request.get(origin + "/v1/cascade").json()["format"] == "sing-box"
         )
         print(
             device,
-            "WebKit: cascade direction, manual controls, public API and expired link passed",
+            "WebKit: auto + both directions, manual controls, GET/HEAD expiry passed",
         )
         for _ in range(80):
             if page.evaluate("!!navigator.serviceWorker.controller"):
