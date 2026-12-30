@@ -1,4 +1,4 @@
-name: RADAR 7.2.0-rc.28-web.1 • verified web preview
+name: RADAR 7.2.0-rc.28-web.2 • verified web preview
 on:
   push:
     branches: [main]
@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   publish:
-    if: github.repository == 'timofeyzhuchev-ctrl/radar-vpn' && github.event.before == '421bc7e9b774964eb7a0afd16cc8b74efaddab14'
+    if: github.repository == 'timofeyzhuchev-ctrl/radar-vpn' && github.event.before == '33ca938b0541563d89cee54dd43fb5c07d6b64e2'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
@@ -16,17 +16,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 4
+          fetch-depth: 7
           persist-credentials: false
       - name: Require both verified revisions and unchanged code
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          api=15e94360a32685a8707e511e46a4ed46a4a8a97c
-          web=421bc7e9b774964eb7a0afd16cc8b74efaddab14
-          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52786503251" --jq '.head_sha + ":" + .conclusion')" = "$api:success"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52787263265" --jq '.head_sha + ":" + .conclusion')" = "$web:success"
+          api=ddb7b25dfe79787ed85fa89f0a66f8292f88d937
+          web=33ca938b0541563d89cee54dd43fb5c07d6b64e2
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52791499496" --jq '.head_sha + ":" + .conclusion')" = "$api:success"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52792160271" --jq '.head_sha + ":" + .conclusion')" = "$web:success"
           git diff --exit-code --quiet "$api" HEAD -- backend android
           git diff --exit-code --quiet "$web" HEAD -- tests
           git diff --binary 9583df29e375a1edefb1ec2fe8bbc323b498ef9a HEAD -- backend tests .github/workflows/backend.yml docs/cascade.md README.md VERIFICATION.md > RADAR-cascade.patch
@@ -38,7 +38,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create v7.2.0-rc.28-web.1 cascade.md RADAR-cascade.patch SHA256SUMS \
+          gh release create v7.2.0-rc.28-web.2 cascade.md RADAR-cascade.patch SHA256SUMS \
             --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "RADAR 7.2.0-rc.28-web.1 · Multi-Hop для sing-box" \
-            --notes-file docs/releases/7.2.0-rc.28-web.1.md
+            --title "RADAR 7.2.0-rc.28-web.2 · Multi-Hop для sing-box" \
+            --notes-file docs/releases/7.2.0-rc.28-web.2.md
