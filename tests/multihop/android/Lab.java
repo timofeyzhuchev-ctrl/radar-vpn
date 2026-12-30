@@ -12,7 +12,7 @@ import libv2ray.*;
 import org.json.*;
 
 /**
- * Emulator-only test service. No launcher, subscriptions, real country claims or default routes.
+ * Emulator-only test service. Only lab UIDs can use the test routes. No subscriptions.
  */
 public final class Lab extends Tunnel {
   public static class Consent extends Activity {
@@ -32,12 +32,17 @@ public final class Lab extends Tunnel {
     protected void onActivityResult(int request, int result, Intent data) {
       if (request == 1 && result == RESULT_OK)
         startService(
-            new Intent(this, Lab.class).putExtra("port", getIntent().getIntExtra("port", 0)));
+            new Intent(this, Lab.class)
+                .putExtra("external", getIntent().getBooleanExtra("external", false))
+                .putExtra("port", getIntent().getIntExtra("port", 0)));
     }
   }
 
+  private boolean external;
+
   @Override
   Builder routes() throws Exception {
+    if (external) return super.routes();
     return new Builder()
         .setSession("RADAR lab")
         .addAllowedApplication(getPackageName())
@@ -52,7 +57,9 @@ public final class Lab extends Tunnel {
   public int onStartCommand(Intent intent, int flags, int id) {
     if (worker != null || intent == null) return START_NOT_STICKY;
     prefs = getSharedPreferences("lab", 0);
-    prefs.edit().putInt("cascade", 1).apply();
+    external = intent.getBooleanExtra("external", false);
+    prefs.edit().putInt("cascade", 1)
+        .putStringSet("allowedApps", Collections.singleton("net.radarvpn.observer")).apply();
     worker =
         new Thread(
             () -> {
@@ -138,7 +145,7 @@ public final class Lab extends Tunnel {
     core = Libv2ray.newCoreController(this);
     core.startLoop(config.toString(), tun.getFd());
     if (!core.getIsRunning()) throw new IOException();
-    checkRoutes();
+    if (!external) checkRoutes();
     Direct.dns(port, password);
   }
 
@@ -231,12 +238,14 @@ public final class Lab extends Tunnel {
             sink = cmd.getInt("sink");
           } else if (action.equals("outage")) {
             stage = "down";
-            transfer("192.0.2.44", sink, digest, false);
+            if (!external) transfer("192.0.2.44", sink, digest, false);
             stage = "guard";
             clear();
             if (guard == null) throw new IOException();
-            transfer("192.0.2.44", sink, digest, false);
-            transfer("2001:db8::44", sink, digest, false);
+            if (!external) {
+              transfer("192.0.2.44", sink, digest, false);
+              transfer("2001:db8::44", sink, digest, false);
+            }
             out.println("blocked");
             continue;
           } else if (action.equals("retry") && direction == MultiHop.MANUAL) {
@@ -264,10 +273,12 @@ public final class Lab extends Tunnel {
           } else throw new IOException();
           stage = "attach";
           attach(current);
-          stage = "v4";
-          transfer("192.0.2.44", sink, digest, true);
-          stage = "v6";
-          transfer("2001:db8::44", sink, digest, true);
+          if (!external) {
+            stage = "v4";
+            transfer("192.0.2.44", sink, digest, true);
+            stage = "v6";
+            transfer("2001:db8::44", sink, digest, true);
+          }
           out.println("passed");
         } catch (Exception error) {
           out.println(

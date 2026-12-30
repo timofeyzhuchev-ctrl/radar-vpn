@@ -27,3 +27,14 @@ for file in classes.dex lib/x86_64/libgojni.so; do
   unzip -p "$OLDPWD/build/lab.apk" "$file" | cmp - "$file"
   echo "candidate content confirmed $file"
 done
+
+cd "$OLDPWD"
+# The observer has a separate manifest, DEX and Android UID, no core or settings.
+mkdir -p "$out/peer" "$out/peer-dex"
+javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$a" -cp "$t/core-lambda-stubs.jar" -d "$out/peer" "$src/observer/Observer.java"
+"$t/d8" --min-api 30 --lib "$a" --output "$out/peer-dex" "$out"/peer/net/radarvpn/observer/*.class
+"$t/aapt2" link -o "$out/observer.apk" -I "$a" --manifest "$src/observer/AndroidManifest.xml"
+zip -qj "$out/observer.apk" "$out/peer-dex/classes.dex"
+"$t/zipalign" -f 4 "$out/observer.apk" "$out/observer-aligned.apk"
+"$t/apksigner" sign --ks "$out/test.p12" --ks-pass env:TEST_PASS --out build/observer.apk "$out/observer-aligned.apk"
+"$t/apksigner" verify build/observer.apk

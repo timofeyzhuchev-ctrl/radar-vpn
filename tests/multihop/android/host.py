@@ -9,6 +9,7 @@ import subprocess
 import time
 
 import loopback as lab
+from peer import observer
 from network_check import shell, ui, click
 
 
@@ -36,6 +37,17 @@ def mapped(port):
 
 
 def suite(http, resolver, decoy):
+    run(http, resolver, decoy)
+    shell("am", "force-stop", "net.radarvpn.lab")
+    with observer(mapped) as peer:
+        run(http, resolver, decoy, peer)
+        shell("am", "force-stop", "net.radarvpn.lab")
+        time.sleep(1)  # Let Android withdraw the VPN before the final NIC control.
+
+
+def run(http, resolver, decoy, peer=None):
+    digest = base64.b64encode(hashlib.sha256(lab.PAYLOAD).digest()).decode()
+    print("test client", "independent UID" if peer else "VPN process", flush=True)
     with socket.socket() as control:
         control.bind((lab.LO, 0))
         control.listen(1)
@@ -47,6 +59,7 @@ def suite(http, resolver, decoy):
                 "start",
                 "-n",
                 r"net.radarvpn.lab/net.radarvpn.tv.Lab\$Consent",
+                "--ez", "external", str(bool(peer)).lower(),
                 "--ei",
                 "port",
                 str(port),
@@ -72,6 +85,9 @@ def suite(http, resolver, decoy):
                 def verify(action, **values):
                     tcp = len(http.observed)
                     dns = len(resolver.observed)
+                    if peer and action == "outage":
+                        peer.check(http, digest, True)
+                        print("peer blocked with dead leg before clear", flush=True)
                     start = time.monotonic()
                     channel.sendall(
                         (json.dumps(dict(action=action, **values)) + "\n").encode()
@@ -80,6 +96,8 @@ def suite(http, resolver, decoy):
                         return
                     blocked = action == "outage"
                     status("blocked" if blocked else "passed")
+                    if peer:
+                        peer.check(http, digest, blocked)
                     assert http.observed[tcp:] == ["127.0.0.3"] * (0 if blocked else 2)
                     assert resolver.observed[dns:] == ["127.0.0.3"] * (
                         0 if blocked else 1
@@ -90,7 +108,8 @@ def suite(http, resolver, decoy):
                         (
                             "blocked"
                             if blocked
-                            else "TUN v4+v6 payload and SOCKS UDP DNS verified"
+                            else "peer TUN IPv4+IPv6 HTTP and TCP+UDP DNS verified"
+                            if peer else "TUN v4+v6 payload and SOCKS UDP DNS verified"
                         ),
                         "elapsed_ms",
                         round((time.monotonic() - start) * 1000),
@@ -104,6 +123,8 @@ def suite(http, resolver, decoy):
                     first, last, backup_entry, backup_exit = servers
                     # Both reserved addresses terminate on the host-only test sink.
                     for exit_cfg in (last, backup_exit):
+                        if peer:
+                            peer.configure(exit_cfg)
                         exit_cfg["outbounds"][0]["settings"][
                             "redirect"
                         ] = f"{lab.LO}:{http.server_port}"
@@ -116,9 +137,7 @@ def suite(http, resolver, decoy):
                             direction=direction,
                             nodes=nodes,
                             sink=http.server_port,
-                            sha=base64.b64encode(
-                                hashlib.sha256(lab.PAYLOAD).digest()
-                            ).decode(),
+                            sha=digest,
                         )
                         lab.terminate(entry)
                         verify("outage")
