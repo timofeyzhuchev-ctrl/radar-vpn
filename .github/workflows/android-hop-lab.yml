@@ -19,15 +19,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 52502720643
-          name: radar-apk
-          path: build
-      - name: Verify exact 7.2.0-rc.24 and build isolated test application
+      - name: Verify archived rc.27 before unpacking either app
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/test-candidate.sh
+      - name: Verify exact 7.2.0-rc.27 and build isolated test application
         run: |
-          echo '3cd2cc381101673ea534b239af14d26d956f8fb666160931adb31743d7a5af16  build/RadarVPN.apk' | sha256sum -c -
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
           curl -fsSL --max-time 80 --retry 1 https://github.com/2dust/AndroidLibXrayLite/releases/download/v26.12.22/libv2ray.aar -o build/core.aar
           echo '6dd2e2a0d7a07713790b96109020667594db920153c5a0e924a7dbfa166330e0  build/core.aar' | sha256sum -c -
