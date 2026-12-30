@@ -37,12 +37,11 @@ def mapped(port, local=False):
 
 
 def suite(http, resolver, decoy):
-    run(http, resolver, decoy)
-    shell("am", "force-stop", "net.radarvpn.lab")
     with observer(mapped) as peer:
         run(http, resolver, decoy, peer)
         shell("am", "force-stop", "net.radarvpn.lab")
         time.sleep(1)  # Let Android withdraw the VPN before the final NIC control.
+    run(http, resolver, decoy)
 
 
 def run(http, resolver, decoy, peer=None):

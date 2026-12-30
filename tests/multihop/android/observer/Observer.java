@@ -14,6 +14,7 @@ import org.json.JSONObject;
 
 /** Disposable emulator only. No shared UID, VPN permission, proxy, keys or RADAR code. */
 public final class Observer extends Activity {
+  private String phase = "control";
   private final ExecutorService workers = Executors.newFixedThreadPool(6);
   private static final String[] SINKS = {"192.0.2.44", "2001:db8::44"};
   private static final String[] RESOLVERS = {"192.0.2.53", "2001:db8::53"};
@@ -39,6 +40,7 @@ public final class Observer extends Activity {
           if (line == null || line.length() > 256) return;
           JSONObject op = new JSONObject(line);
           String action = op.getString("action");
+          phase = action;
           try {
             if ("begin".equals(action) || "end".equals(action)) {
               marker(action, op.getInt("port"));
@@ -50,7 +52,8 @@ public final class Observer extends Activity {
             } else return;
           } catch (Exception e) {
             Throwable why = e.getCause() == null ? e : e.getCause();
-            out.println("failed " + why.getClass().getSimpleName() + " " + why.getStackTrace()[0].getLineNumber());
+            // Binder exceptions can have no Java frames. Never report live payloads.
+            out.println("failed " + phase + " " + why.getClass().getSimpleName());
             return;
           }
         }
@@ -94,15 +97,32 @@ public final class Observer extends Activity {
   }
 
   private void check(int port, String sha, boolean live) throws Exception {
+    phase = "routes-before";
     requireVpn();
+    phase = "requests";
     List<Callable<Boolean>> tasks = new ArrayList<>();
     for (String dst : SINKS) tasks.add(() -> http(dst, port, sha, live));
     for (String dst : RESOLVERS) {
       tasks.add(() -> dns(dst, false, live));
       tasks.add(() -> dns(dst, true, live));
     }
-    for (Future<Boolean> f : workers.invokeAll(tasks, live ? 12 : 5, TimeUnit.SECONDS))
-      if (!f.get()) throw new IllegalStateException();
+    String[] names = {"http4", "http6", "udp4", "tcp4", "udp6", "tcp6"};
+    StringBuilder failures = new StringBuilder();
+    int i = 0;
+    for (Future<Boolean> f : workers.invokeAll(tasks, live ? 12 : 5, TimeUnit.SECONDS)) {
+      try {
+        if (!f.get()) failures.append(names[i]).append("-content ");
+      } catch (ExecutionException | CancellationException e) {
+        Throwable why = e.getCause() == null ? e : e.getCause();
+        failures.append(names[i]).append("-").append(why.getClass().getSimpleName()).append(" ");
+      }
+      i++;
+    }
+    if (failures.length() > 0) {
+      phase = failures.toString();
+      throw new IOException();
+    }
+    phase = "routes-after";
     requireVpn();
   }
 

@@ -64,7 +64,7 @@ class Peer:
     def send(self, action, port, sha=""):
         payload = json.dumps(dict(action=action, port=port, sha=sha)) + "\n"
         self.channel.sendall(payload.encode())
-        result = self.stream.readline(128).decode().strip()
+        result = self.stream.readline(512).decode().strip()
         if result != action:
             if result.startswith("failed "):
                 raise RuntimeError(result)
@@ -93,7 +93,11 @@ class Peer:
     def check(self, http, sha, blocked):
         count = len(self.observed)
         before = len(http.observed)
-        self.send("blocked" if blocked else "live", http.server_port, sha)
+        try:
+            self.send("blocked" if blocked else "live", http.server_port, sha)
+        except Exception:
+            print("observer sink counts", len(http.observed) - before, len(self.observed) - count)
+            raise
         expected = [] if blocked else [("127.0.0.3", i) for i in range(4)]
         assert sorted(self.observed[count:]) == expected, "DNS path mismatch"
         assert http.observed[before:] == ["127.0.0.3"] * (0 if blocked else 2)
