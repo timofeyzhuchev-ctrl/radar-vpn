@@ -24,6 +24,36 @@ with sync_playwright() as p:
         page.locator("#lookup:enabled").wait_for()
         assert "недоступен" not in page.locator("#state").inner_text()
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        page.locator('a[href="#cascade"]').click()
+        page.wait_for_function("location.hash === '#cascade'")
+        page.wait_for_function(
+            "!document.querySelector('#candidateNote').textContent.includes('Обновляем')"
+        )
+        assert (
+            page.locator("#entry").is_disabled()
+            and page.locator("#entry").input_value() == "RU"
+        )
+        page.locator("#direction").select_option("to_ru")
+        assert (
+            page.locator("#exit").is_disabled()
+            and page.locator("#exit").input_value() == "RU"
+        )
+        page.locator("#direction").select_option("manual")
+        assert (
+            page.locator("#entry").is_enabled() and page.locator("#exit").is_enabled()
+        )
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        assert not page.locator("#chainResult").is_visible()
+        assert not page.locator("#profileUrl").input_value()
+        unknown = context.request.get(origin + "/v1/cascade/" + "0" * 32 + ".json")
+        assert unknown.status == 410 and unknown.headers["cache-control"] == "no-store"
+        assert (
+            context.request.get(origin + "/v1/cascade").json()["format"] == "sing-box"
+        )
+        print(
+            device,
+            "WebKit: cascade direction, manual controls, public API and expired link passed",
+        )
         for _ in range(80):
             if page.evaluate("!!navigator.serviceWorker.controller"):
                 break
@@ -45,6 +75,10 @@ with sync_playwright() as p:
         )
         context.set_offline(True)
         try:
+            page.locator("#direction").select_option("from_ru")
+            page.locator("#issue").click()
+            page.locator("#chainState").filter(has_text="недоступен").wait_for()
+            assert not page.locator("#chainResult").is_visible()
             page.locator("#lookup").click()
             page.locator("#state").filter(has_text="Каталог недоступен").wait_for()
             assert not page.locator("#found a").count()
