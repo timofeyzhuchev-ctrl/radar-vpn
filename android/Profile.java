@@ -25,7 +25,10 @@ final class Profile {
   static volatile String note = "";
 
   static boolean current(SharedPreferences p) {
-    return p.contains("enc." + CACHE) && p.getLong("profileUntil", 0) > Net.now()
+    // An unexpired lease may have no usable routes during revalidation.
+    // Keep it reserved so a retry can only ask for status.
+    return (p.contains("enc." + CACHE) || p.getBoolean("profileLookup", false))
+        && p.getLong("profileUntil", 0) > Net.now()
         && p.getLong("profileBytes", -1) != 0;
   }
 
@@ -53,6 +56,8 @@ final class Profile {
     if (until > 0 && (until <= Net.now() || left == 0))
       return (left == 0 ? "Трафик закончился" : "Срок подписки истёк") + " · доступен новый поиск";
     if (until <= 0) return note;
+    if (current(p) && !p.contains("enc." + CACHE))
+      return "Подписка сохранена · нужна повторная проверка";
     long m = (until - Net.now() + 59) / 60;
     return "Пробный доступ · "
         + (m >= 60 ? m / 60 + " ч " : "")
@@ -140,10 +145,13 @@ final class Profile {
     }
     JSONObject response;
     try {
-      long until = android.os.SystemClock.elapsedRealtime() + 24000;
+      // A status check may still be probing the feed after its short HTTP
+      // deadline. Only wait for it when there is no verified fallback.
+      long until = android.os.SystemClock.elapsedRealtime() + (claim ? 24000 : 15000);
       response = call(key, claim, filter);
       for (int i = 0; i < 5 && "checking".equals(response.optString("phase")); i++) {
-        if (!claim || android.os.SystemClock.elapsedRealtime() + 7500 > until) break;
+        if ((!claim && (!previous.isEmpty() || !current(p)))
+            || android.os.SystemClock.elapsedRealtime() + 7500 > until) break;
         note = "Проверяем серверы подписки";
         Thread.sleep(1800);
         response = call(key, false, filter);
@@ -169,8 +177,10 @@ final class Profile {
       return list;
     }
     if ("unavailable".equals(phase) || ("none".equals(phase) && current(p))) {
-      // Keep local metadata on a temporary partner outage. An unavailable response
-      // must not be used to connect through possibly revoked credentials.
+      // A subsequent offline retry must not revive the rejected routes.
+      // Commit on this worker before another request or process restart.
+      if (saved != null && !p.edit().remove("enc." + CACHE).remove(CACHE)
+          .putBoolean("profileLookup", true).commit()) throw new IOException();
       note = "Выдача временно недоступна · публичный поиск";
       return new ArrayList<>();
     }

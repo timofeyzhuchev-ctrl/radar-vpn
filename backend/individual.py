@@ -357,6 +357,7 @@ async def perform(db, key, owner, partners, action, country):
 
     first = False
     delivery = None
+    previous = {}
     if not row or view(row)["phase"] == "expired":
         if action != "claim":
             return view(row)
@@ -450,7 +451,11 @@ async def perform(db, key, owner, partners, action, country):
             or not await db.set(PREFIX + "tg-send", "1", nx=True, ex=15)
         ):
             return view(row)
-        row["at"] = now()
+        # Never let a failed or cancelled recheck renew the cooldown on old
+        # credentials. Persist the empty snapshot before the first external I/O.
+        # Retain only the ranking hints locally for this verification pass.
+        previous = {item["id"]: item.get("country") for item in row.get("reports", [])}
+        row.update(at=now(), reports=[])
         await save()
     try:
         if delivery is not None:
@@ -466,7 +471,6 @@ async def perform(db, key, owner, partners, action, country):
                 bot_partner.directory.pop(p["name"], None)
         else:
             expiry, left, nodes = await fetch(p, row, first)
-        previous = {item["id"]: item.get("country") for item in row.get("reports", [])}
         row.update(
             expires=min(row.get("expires", expiry), expiry), remaining=left, reports=[]
         )

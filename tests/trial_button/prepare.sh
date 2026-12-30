@@ -28,6 +28,19 @@ def change(path,old,new):
 change("AndroidManifest.xml", "<application ", '<application android:testOnly="true" android:networkSecurityConfig="@xml/loopback" ')
 for name in ("hub","reserve"):
     change("Net.java",f"https://radar-vpn-{name}.onrender.com","https://localhost:18443")
+# Exercise the production worker with a missing country, then a lost API.
+# Only this disposable localhost build understands the extra.
+change("Main.java", "Profile.identity(p);", '''Profile.identity(p);
+                if (getIntent().getBooleanExtra("checkRefusal", false)) {
+                  if (!Profile.current(p) || !p.contains("enc.individual"))
+                    throw new AssertionError("missing lease");
+                  if (!Profile.load(p, false, "ZZ").isEmpty()
+                      || p.contains("enc.individual") || !Profile.current(p))
+                    throw new AssertionError("refused routes retained");
+                  if (!Profile.load(p, false, "").isEmpty())
+                    throw new AssertionError("denied routes returned offline");
+                  android.util.Log.i("RadarTest", "refused_routes_evicted");
+                }''')
 change("Tunnel.java", 'state = "VPN активен";', '''state = "VPN активен";
             android.util.Log.i("RadarTest", "fixture_individual=" + x.optBoolean("individual"));''')
 PY

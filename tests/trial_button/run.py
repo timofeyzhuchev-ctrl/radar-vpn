@@ -8,6 +8,7 @@ import tempfile
 import time
 from types import SimpleNamespace as Obj
 from unittest.mock import AsyncMock
+from fastapi import HTTPException
 import httpx
 import uvicorn
 from telethon import functions, types
@@ -97,9 +98,12 @@ def provider(nodes):
         raw_text="Free trial\nhttps://fixture.invalid/sub/anonymousFixtureOnly",
         buttons=None,
     )
-    tg.get_messages.side_effect = lambda *a, **kw: {101: [menu], 102: [receipt]}.get(
-        kw.get("min_id"), []
-    )
+    def messages(target, **kw):
+        if kw.get("ids") == [receipt.id]:
+            return [receipt]
+        return {101: [menu], 102: [receipt]}.get(kw.get("min_id"), [])
+
+    tg.get_messages.side_effect = messages
     secure.current = "online"
     secure.session = True
     secure.client = lambda: tg
@@ -138,6 +142,10 @@ def connect():
     ok = ui().find(".//*[@resource-id='android:id/button1']")
     if ok is not None and ok.get("package") == "com.android.vpndialogs":
         click(ok)
+    verify_route()
+
+
+def verify_route():
     for _ in range(50):
         time.sleep(2)
         events = shell("logcat", "-d", "-s", "RadarTest:I")
@@ -157,14 +165,32 @@ def connect():
     raise RuntimeError("No verified individual route")
 
 
-def reopen():
+def restart(*args):
     shell("am", "force-stop", "net.radarvpn.tv")
     time.sleep(3)
-    shell("am", "start", "-W", "-n", "net.radarvpn.tv/.Main")
+    probe(True)
+    shell("logcat", "-c")
+    shell("am", "start", "-W", "-n", "net.radarvpn.tv/.Main", *args)
+
+
+def refuse():
+    restart("--ez", "checkRefusal", "true")
+    for _ in range(20):
+        time.sleep(1)
+        if "refused_routes_evicted" in shell("logcat", "-d", "-s", "RadarTest:I"):
+            print("refused_routes_evicted_offline")
+            return
+    raise RuntimeError("Cache refusal test failed")
+
+
+def reopen():
+    restart()
     time.sleep(3)
     tap("Найти новые серверы")
     labels = [x.get("text", "").strip().casefold() for x in ui().iter("node")]
     assert "использовать подписку" in labels and "запросить один пробник" not in labels
+    tap("Использовать подписку")
+    verify_route()
     print("restart_saved_offer_no_second_claim")
 
 
@@ -176,9 +202,19 @@ async def main():
     requests = []
     real_access = app.individual.access
 
+    faults = []
+
     async def counted(auth, body):
-        result = await real_access(auth, body)
         requests.append(body.get("action"))
+        if faults:
+            # No additional issuance is ever allowed in the recovery flow.
+            assert body.get("action") == "status"
+            phase = faults.pop(0)
+            print("injected_status", phase)
+            if phase == "outage":
+                raise HTTPException(503)
+            return {"phase": phase, "servers": []}
+        result = await real_access(auth, body)
         print(
             "api",
             body.get("action"),
@@ -209,7 +245,13 @@ async def main():
             await asyncio.sleep(0.05)
         assert server.started
         await asyncio.to_thread(connect)
+        faults.extend(["unavailable", "outage"])
+        await asyncio.to_thread(refuse)
+        assert not faults
+        faults.append("checking")
+        count = len(requests)
         await asyncio.to_thread(reopen)
+        assert not faults and len(requests) >= count + 2
         assert requests.count("claim") == 1
         tg.send_message.assert_awaited_once()
         button.click.assert_awaited_once()

@@ -206,6 +206,38 @@ class Individual(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(self.send.await_args.args[0].endswith("/status"))
         self.assertEqual(self.send.await_count, 2)
 
+    async def test_interrupted_recheck_cannot_republish_old_credentials(self):
+        self.assertEqual((await self.call(self.a)).json()["phase"], "active")
+        key = personal.PREFIX + personal.digest(self.a)
+        original = self.send.side_effect
+
+        during = []
+
+        async def interrupted(url, token, body):
+            # Check what a new process would read before a response arrives.
+            snapshot = json.loads(secure.box().decrypt(await self.db.get(key)))
+            during.append(personal.view(snapshot)["phase"])
+            raise asyncio.CancelledError()
+
+        self.send.side_effect = interrupted
+        owner = personal.digest(self.a)
+        with patch.object(personal, "now", return_value=personal.now() + 90):
+            with self.assertRaises(asyncio.CancelledError):
+                await personal.locked(
+                    self.db, key, owner, personal.providers(), "status", ""
+                )
+            self.assertEqual(during, ["unavailable"])
+            self.assertEqual(
+                (await self.call(self.a)).json(), {"phase": "unavailable", "servers": []}
+            )
+        self.send.side_effect = original
+        with patch.object(personal, "now", return_value=personal.now() + 180):
+            self.assertEqual((await self.call(self.a, "status")).json()["phase"], "active")
+        self.assertEqual(
+            [c.args[0].split("/")[-1] for c in self.send.await_args_list],
+            ["claim", "status", "status"],
+        )
+
     async def test_quota_and_ttl(self):
         self.send.side_effect = lambda u, t, b: receipt(b, "expired") | {"remaining": 0}
         self.assertEqual((await self.call(self.a)).json()["phase"], "expired")
@@ -904,6 +936,12 @@ class Individual(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 (await self.call(self.a, "status")).json()["phase"], "unavailable"
             )
+            # Another tap during the cooldown must not resurrect the old link.
+            for action in ("status", "claim"):
+                self.assertEqual(
+                    (await self.call(self.a, action)).json(),
+                    {"phase": "unavailable", "servers": []},
+                )
         tg.send_message.assert_awaited_once()
         self.assertEqual(self.feed.await_count, 2)
 
