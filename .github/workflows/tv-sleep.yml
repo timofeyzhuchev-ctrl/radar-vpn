@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['tests/device/sleep.py', '.github/workflows/tv-sleep.yml']
+    paths: ['tests/device/sleep.py', 'tests/device/soak.py', 'tests/integration/soak_test.py', '.github/workflows/tv-sleep.yml']
 permissions:
   contents: read
   actions: read
@@ -35,3 +35,5 @@ jobs:
             adb install build/RadarVPN.apk
             adb install build/RadarCheck.apk
             timeout 320 python -u tests/device/sleep.py
+            timeout 180 python -u tests/device/soak.py --seconds 60 --interval 20
+            PYTHONPATH=tests/device python tests/integration/soak_test.py
