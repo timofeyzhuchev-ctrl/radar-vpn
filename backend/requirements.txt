@@ -7,3 +7,4 @@ redis==5.2.1
 PyYAML==6.0.3
 Pillow==12.2.0
 zxing-cpp==3.0.0
+qrcode==8.2

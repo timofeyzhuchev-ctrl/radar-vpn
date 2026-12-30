@@ -188,6 +188,43 @@ with tempfile.TemporaryDirectory() as folder:
                 assert page.evaluate("document.documentElement.scrollWidth<=390")
                 if os.environ.get("WEB_SCREEN"):
                     page.screenshot(path=os.environ["WEB_SCREEN"], full_page=True)
+                page.locator("#issue").click()
+                page.locator("#chainState").filter(has_text="Нет подходящей пары").wait_for()
+                assert not page.locator("#chainResult").is_visible()
+
+                # No public traffic, provider sessions, real credentials or VPN claims.
+                from urllib.parse import quote
+                path = "/v1/cascade/" + "a"*32
+                link = "https://radar-vpn-hub.onrender.com" + path + ".json"
+                deep = "sing-box://import-remote-profile?url=" + quote(link, safe="") + "#RADAR"
+                def chain_reply(route):
+                    if route.request.method == "GET":
+                        route.fulfill(json={"countries":{"FR":2,"FI":1}})
+                        return
+                    assert route.request.post_data_json == dict(direction="manual",entry="FR",exit="FI")
+                    route.fulfill(json=dict(status="ready",format="sing-box",entry="FR",exit="FI",
+                        mbps=21,latency=144,ttl=12,url=link,importUrl=deep,qr=path+".png"))
+                page.route("**/v1/cascade", chain_reply)
+                png = page.request.get("http://127.0.0.1:18672/radar.png").body()
+                page.route("**"+path+".png", lambda route: route.fulfill(content_type="image/png", body=png))
+                page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+                page.reload()
+                page.locator("#direction").select_option("manual")
+                page.locator("#entry").select_option("FR")
+                page.locator("#exit").select_option("FI")
+                page.locator("#issue").click()
+                page.locator("#chainResult").wait_for()
+                assert page.locator("#openSfi").get_attribute("href") == deep
+                page.locator("#copyUrl").click()
+                page.locator("#copyUrl").filter(has_text="скопирована").wait_for()
+                assert page.evaluate("navigator.clipboard.readText()") == link
+                assert page.evaluate("document.documentElement.scrollWidth<=390")
+                page.evaluate("() => {const t = Date.now(); Date.now=()=>t+13000; document.dispatchEvent(new Event('visibilitychange'))}")
+                page.locator("#chainState").filter(has_text="истёк").wait_for()
+                assert not page.locator("#profileUrl").input_value()
+                assert not page.locator("#chainQr").get_attribute("src")
+                assert not page.locator("#openSfi").get_attribute("href")
+                print("Safari page in Chromium: empty catalog, mocked manual import, copy and expiry passed")
                 page.goto("http://127.0.0.1:18672/profile")
                 page.wait_for_load_state("networkidle")
                 calls = []

@@ -6,6 +6,7 @@ on:
       - 'backend/**'
       - 'tests/*.py'
       - 'tests/integration/vision_udp.py'
+      - 'tests/integration/export_profile.py'
       - 'tests/multihop/loopback.py'
       - 'android/Ranking.java'
       - 'android/Response.java'
@@ -33,6 +34,14 @@ jobs:
       - run: python -m unittest discover -s tests -v
       - name: Verify VLESS REALITY UDP 443 and outages on loopback
         run: PYTHONPATH=. timeout 45 python tests/integration/vision_udp.py
+      - name: Check the exported sing-box profile and both outages on loopback
+        run: |
+          mkdir -p build/checks
+          curl -fsSL --max-time 90 --retry 2 https://github.com/SagerNet/sing-box/releases/download/v1.14.11/sing-box-1.14.11-linux-amd64.tar.gz -o build/checks/core.tar.gz
+          echo '4ee312005becc6cdb9315508f42238d2908eac62cde895d2000aa278ec7feeec  build/checks/core.tar.gz' | sha256sum -c -
+          tar xzf build/checks/core.tar.gz -C build/checks --strip-components=1 sing-box-1.14.11-linux-amd64/sing-box
+          export SING_BOX=build/checks/sing-box
+          PYTHONPATH=.:tests/multihop timeout 70 python -u tests/integration/export_profile.py
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

@@ -1,4 +1,5 @@
 import os, asyncio, json, socket, time, statistics, ipaddress, ssl, httpx
+from contextlib import asynccontextmanager
 from .loss import dns_loss
 from .protocols import resolve, outbound, goodip
 
@@ -16,8 +17,8 @@ async def trace(c):
     return ipaddress.ip_address(d["ip"]), d["loc"]
 
 
-async def measure(c, direct):
-    exitip, cc = await trace(c)
+async def measure(c, direct, observed=None):
+    exitip, cc = observed or await trace(c)
     if exitip.version != direct.version or exitip == direct:
         raise ValueError("ip")
     dns = (await c.get(DNS)).json()
@@ -61,6 +62,25 @@ async def probe(n, direct):
         ob = await wg(n, ip)
     else:
         ob = outbound(n, ip)
+    async with via([ob]) as (c, port):
+        result = await verified_transfer(c, port, direct)
+        return dict(result, node=dict(n, host=ip))
+
+
+async def verified_transfer(c, port, direct, observed=None):
+    result = await measure(c, direct, observed)
+    try:
+        loss = await asyncio.wait_for(dns_loss(port), 3)
+    except (TimeoutError, OSError, asyncio.IncompleteReadError):
+        loss = None
+    if loss is None or loss >= 1:
+        raise ValueError("udp_dns")
+    return dict(result, dnsLoss=loss)
+
+
+@asynccontextmanager
+async def via(outbounds):
+    """Temporary local test proxy. Secrets are passed on stdin only."""
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -74,7 +94,7 @@ async def probe(n, direct):
                 settings=dict(auth="noauth", udp=True, ip="127.0.0.1"),
             )
         ],
-        outbounds=[ob],
+        outbounds=outbounds,
     )
     p = await asyncio.create_subprocess_exec(
         XR,
@@ -105,15 +125,7 @@ async def probe(n, direct):
         async with httpx.AsyncClient(
             proxy=f"socks5://127.0.0.1:{port}", trust_env=False, timeout=6
         ) as c:
-            result = await measure(c, direct)
-            try:
-                loss = await asyncio.wait_for(dns_loss(port), 3)
-            except (TimeoutError, OSError, asyncio.IncompleteReadError):
-                loss = None
-            # Android routes ordinary DNS to 1.1.1.1. DoH alone is insufficient.
-            if loss is None or loss >= 1:
-                raise ValueError("udp_dns")
-            return dict(result, node=dict(n, host=ip), dnsLoss=loss)
+            yield c, port
     finally:
         if p.returncode is None:
             try:

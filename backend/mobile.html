@@ -17,15 +17,59 @@ button:active,.link:active{transform:scale(.98)}.go{border:none;background:linea
 .orb button{position:relative;width:136px;height:136px;border-radius:50%;box-shadow:0 0 45px #22deff24;font-size:17px;letter-spacing:-.4px}
 @keyframes run{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){*,:before{animation:none!important;transition:none!important}}
 ol{padding-left:24px}li::marker{color:var(--a);font-weight:bold}#found:not(:empty){margin:14px 0}#found a{margin-top:6px}
+#cascade{scroll-margin:12px;border-color:#42c9ee55;background:linear-gradient(150deg,#1399eb14,transparent 50%),var(--glass)}
+#cascade .eyebrow,#countdown{color:var(--a);font-weight:700;letter-spacing:1px;font-size:12px}
+#cascade label{font-size:14px;color:var(--text);display:block;min-width:0;flex:1}
+#cascade select{padding:11px 6px;margin:4px 0 12px;text-overflow:ellipsis}
+.hops{gap:6px}.hops span{color:var(--a)}
+#candidateNote{display:block}#chainQr{max-width:100%;height:auto;margin-top:14px}
+#profileUrl{border:1px solid var(--line);padding:12px;border-radius:12px;width:100%;font-size:16px;background:var(--bg);color:var(--ink);margin:10px 0}
+#cascade details{margin-bottom:0;padding:12px;border-radius:16px}
 </style></head>
 <body><main><header><b><img width="34" height="34" src="/radar.png" alt="">RADAR</b><a href="/">Все платформы</a></header>
-<div class="c"><h1>VPN для iPhone и iPad</h1><small>Системное подключение по IKEv2</small>
+<div class="c"><h1>VPN для iPhone и iPad</h1><small>Системное подключение по IKEv2</small><br><a href="#cascade">Каскад в sing-box ↓</a>
 <div class="orb" aria-busy="false"><button id="lookup" class="go">Найти<br>сервер</button></div>
 <output id="state" aria-live="polite">Проверяем каталог…</output></div>
 <section><select aria-label="Страна" id="country"><option value="">Любая страна</option></select>
 <div id="found"></div>
 <p>Есть свой доступ IKEv2? Подготовь профиль прямо на устройстве. Пароль вводится только в настройках iOS.</p>
 <a href="/profile" class="link">Создать свой профиль</a></section>
+<section id="cascade" aria-labelledby="chain-title">
+ <small class="eyebrow">MULTI-HOP　/　SING-BOX</small>
+ <h2 id="chain-title">Каскад из двух серверов</h2>
+ <p>Первый узел принимает трафик, второй открывает сайты. На iPhone понадобится приложение sing-box (SFI).</p>
+ <label for="direction">Маршрут</label>
+ <select id="direction">
+  <option value="from_ru">Россия → другая страна</option>
+  <option value="to_ru">Другая страна → Россия</option>
+  <option value="manual">Выбрать обе страны</option>
+ </select>
+ <div class="row hops">
+  <label>Вход<select id="entry"></select></label>
+  <span aria-hidden="true">→</span>
+  <label>Выход<select id="exit"></select></label>
+ </div>
+ <small id="candidateNote">Обновляем список стран…</small>
+ <button id="issue" class="go">Проверить и получить ссылку</button>
+ <output id="chainState" role="status"></output>
+ <div id="chainResult" hidden>
+  <div class="c"><strong id="routeName"></strong><p id="measure"></p></div>
+  <a class="link go" id="openSfi">Открыть в sing-box</a>
+  <input id="profileUrl" readonly aria-label="Ссылка на профиль" autocomplete="off">
+  <button id="copyUrl">Скопировать ссылку</button>
+  <div class="c"><img id="chainQr" alt="QR-код для импорта в sing-box" width="224" height="224">
+  <div id="countdown"></div></div>
+ </div>
+ <p>Ссылка для импорта действует до 3 минут. Если изменится один из узлов, она закроется раньше. Для обновления получи новую ссылку и замени профиль. Загруженная копия останется в приложении.</p>
+ <details><summary>Как подключиться</summary>
+  <ol>
+   <li>Установи sing-box для iOS. Открой ссылку в нём или отсканируй QR с другого экрана.</li>
+   <li>Для ручного импорта выбери Profiles → + → Remote, вставь HTTPS-ссылку и сохрани. Отключи автообновление этого временного профиля.</li>
+   <li>Выбери профиль в sing-box, включи VPN и подтверди разрешение iOS. Вернись сюда, чтобы сравнить IP до и после подключения.</li>
+  </ol>
+  <p>Safari только выдаёт профиль. Сохраняй ссылку и QR в тайне. Узлы публичные, не доверяй им конфиденциальные данные.</p>
+ </details>
+</section>
 <section><h2>Проверка сети</h2><p>Замерь IP до и после подключения. Изменение IP само по себе не подтверждает работу VPN.</p>
 <div class="row"><button id="ip">Мой IP</button><button id="speed">Скорость ↓</button></div>
 <output id="reading" aria-live="polite"></output><small>По запросу обращаемся к ipify или Cloudflare. Тест загрузки расходует около 2 МБ.</small></section>
@@ -96,4 +140,97 @@ async function measure(ip){
 }
 el('ip').onclick=()=>measure(true);el('speed').onclick=()=>measure(false);
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js',{scope:'/iphone'}).catch(()=>{});
+</script>
+<script>
+(() => {
+ const mode=el('direction'), entry=el('entry'), exit=el('exit'), issue=el('issue');
+ const note=el('candidateNote'), result=el('chainResult'), message=el('chainState');
+ const url=el('profileUrl'), copy=el('copyUrl'), open=el('openSfi'), qr=el('chainQr');
+ let codes={}, request=null, tick, end=0, monotonicEnd=0, catalogLoaded=false;
+ function reset(text=''){
+  request?.abort();request=null;clearInterval(tick);result.hidden=true;
+  end=0;url.value='';open.removeAttribute('href');qr.removeAttribute('src');
+  copy.textContent='Скопировать ссылку';issue.textContent='Проверить и получить ссылку';
+  message.textContent=text;
+ }
+ function countries(){
+  const manual=mode.value==='manual', list=Object.keys(codes).sort((a,b)=>names.of(a).localeCompare(names.of(b),'ru'));
+  for(const field of [entry,exit]){
+   const old=field.value;
+   field.replaceChildren();
+   field.disabled=!manual && (mode.value==='from_ru')===(field===entry);
+   if(field.disabled)field.add(new Option('Россия','RU'));
+   else{
+    field.add(new Option(manual?'Страна':'Авто',''));
+    for(const c of list)if(manual||c!=='RU')field.add(new Option(names.of(c)+' · '+codes[c],c));
+    if(list.includes(old)&&(manual||old!=='RU'))field.value=old;
+   }
+  }
+  note.textContent=!catalogLoaded?'Нет списка стран. Можно повторить запрос.':
+   !manual&&!codes.RU?'Сейчас нет подходящего узла в России. Можно выбрать обе страны вручную.':
+   !list.length?'Пока нет доступных узлов.':'Цифры показывают число кандидатов. Пару проверим по запросу.';
+ }
+ async function catalog(){
+  try{codes=JSON.parse(new TextDecoder().decode(await get('/v1/cascade'))).countries;catalogLoaded=true}
+  catch{codes={};catalogLoaded=false}
+  if(!request&&result.hidden)countries();
+ }
+ function remaining(){
+  const seconds=Math.ceil(Math.min(end-Date.now(),monotonicEnd-performance.now())/1000);
+  if(seconds<=0){reset('Срок ссылки истёк. Запроси новую.');return false}
+  el('countdown').textContent='На импорт осталось '+seconds+' с';
+  return true;
+ }
+ function show(data){
+  if(data.format!=='sing-box'||!Number.isFinite(data.ttl)||data.ttl<=0||
+     !/^https:\/\/radar-vpn-(hub|reserve)\.onrender\.com\/v1\/cascade\/[0-9a-f]{32}\.json$/.test(data.url)||
+     data.importUrl!=='sing-box://import-remote-profile?url='+encodeURIComponent(data.url)+'#RADAR'||
+     data.qr!==new URL(data.url).pathname.replace(/\.json$/,'.png'))throw Error();
+  const ms=Math.min(180,data.ttl)*1000;
+  end=Date.now()+ms;monotonicEnd=performance.now()+ms;
+  message.textContent='Сервер проверил цепочку. Для подключения открой профиль в приложении.';
+  el('routeName').textContent=names.of(data.entry)+' → '+names.of(data.exit);
+  el('measure').textContent='Замер с сервера · '+data.mbps+' Мбит/с · '+data.latency+' мс';
+  url.value=data.url;open.href=data.importUrl;qr.hidden=false;qr.src=data.qr;
+  result.hidden=false;issue.textContent='Обновить ссылку';
+  remaining();tick=setInterval(remaining,1000);
+ }
+ copy.onclick=async()=>{
+  if(!remaining())return;
+  const link=url.value;
+  try{await navigator.clipboard.writeText(link);if(url.value===link)copy.textContent='Ссылка скопирована'}
+  catch{if(url.value===link){url.focus();url.select();copy.textContent='Выбери «Скопировать» в меню'}}
+ };
+ open.onclick=e=>{if(!remaining())e.preventDefault()};
+ qr.onerror=()=>{if(!result.hidden){qr.hidden=true;message.textContent='QR недоступен. Если ссылка устарела, обнови её.'}};
+ mode.onchange=()=>{reset();countries()};
+ entry.onchange=exit.onchange=()=>reset();
+ issue.onclick=async()=>{
+  if(request){reset('Запрос отменён.');return}
+  reset();
+  if(mode.value==='manual'&&(!entry.value||!exit.value)){
+   message.textContent='Укажи обе страны.';await catalog();return;
+  }
+  const ctl=request=new AbortController(), timer=setTimeout(()=>ctl.abort(),27000);
+  const body={direction:mode.value,entry:entry.value,exit:exit.value};
+  issue.textContent='Отменить';message.textContent='Подбираем и проверяем оба узла…';
+  try{
+   const r=await fetch('/v1/cascade',{method:'POST',body:JSON.stringify(body),headers:{'Content-Type':'application/json'},
+    credentials:'omit',cache:'no-store',redirect:'error',signal:ctl.signal});
+   const data=await r.json();
+   if(request!==ctl)return;
+   if(r.ok&&data.status==='ready')show(data);
+   else message.textContent=({no_pair:'Нет подходящей пары. Выбери другие страны или повтори позже.',
+    changed:'Один из узлов изменился. Повтори проверку.',verification_failed:'Пара не прошла проверку. Попробуй другой маршрут.',
+    busy:'Проверка занята. Повтори чуть позже.'})[data.status]||'Не удалось получить профиль.';
+  }catch{if(request===ctl)reset(ctl.signal.aborted?'Проверка заняла слишком много времени. Повтори позже.':'Сервис недоступен. Проверь интернет.')}
+  finally{
+   clearTimeout(timer);
+   if(request===ctl){request=null;if(result.hidden){issue.textContent='Повторить проверку';catalog()}}
+  }
+ };
+ window.addEventListener('pagehide',()=>reset());
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&end)remaining()});
+ countries();catalog();
+})();
 </script></body></html>

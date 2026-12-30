@@ -12,6 +12,7 @@ from .probe import probe, trace, XR
 from .telegram_source import box, messages, rules
 from . import (
     ai_search,
+    cascade,
     tg_metrics,
     bot_formats,
     ios,
@@ -745,6 +746,10 @@ async def headers(req, call_next):
         limits[now] = collections.Counter()
     key = req.client.host if req.client else "local"
     limits[now][key] += 1
+    if req.method == "POST" and req.url.path == "/v1/cascade":
+        limits[now][("cascade", key)] += 1
+        if limits[now][("cascade", key)] > 6:
+            return JSONResponse({"status": "busy"}, 429, headers={"Cache-Control": "no-store", "Retry-After": "60"})
     if req.url.path.startswith("/v1/lease"):
         limits[now][("wg", key)] += 1
         if limits[now][("wg", key)] > 6:
@@ -752,6 +757,8 @@ async def headers(req, call_next):
     if limits[now][key] > 90 and req.url.path != "/health":
         return JSONResponse({"detail": "rate"}, 429)
     r = await call_next(req)
+    if req.url.path.startswith("/v1/cascade"):
+        r.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
     r.headers.update(
         {
             "Cache-Control": "no-store",
@@ -816,6 +823,63 @@ async def servers():
     entries = live()
     state = await health()
     return dict(servers=entries, ttl=settings["recheck"] + 60, **state)
+
+
+
+def cascade_inventory():
+    """Only current, approved public feeds. Never traverse private subscriptions."""
+    now = clock()
+    for row in live():
+        key = row["id"]
+        owner = owners.get(key)
+        if (key not in pool or retry_after.get(key, 0) > now
+                or owner not in sources or not owner.startswith("https://")):
+            continue
+        original = pool[key][0]
+        if not isinstance(row.get("node"), dict) or "host" not in row["node"]:
+            continue
+        # probe() replaces a DNS hostname with the actual tested address.
+        if identity(original) == key and dict(original, host=row["node"]["host"]) == row["node"]:
+            yield row
+
+
+exporter = cascade.Exporter(
+    cascade_inventory, clock, lambda: settings["recheck"] + 60,
+    "https://radar-vpn-reserve.onrender.com" if edge else "https://radar-vpn-hub.onrender.com",
+)
+
+
+@app.get("/v1/cascade")
+async def cascade_options():
+    return dict(format="sing-box", countries=exporter.countries(), maxTtl=cascade.TTL,
+                version="7.2.0-rc.28-web.1")
+
+
+@app.post("/v1/cascade")
+async def cascade_issue(body: dict):
+    try:
+        filters = cascade.selection(body)
+    except ValueError:
+        raise HTTPException(422, "invalid_selection") from None
+    status, payload = await exporter.issue(filters)
+    return JSONResponse(payload, status, headers={"Retry-After": "15"} if status == 429 else {})
+
+
+@app.get("/v1/cascade/{slug}.json")
+async def cascade_json(slug: str):
+    pair = exporter.resolve(slug)
+    if not pair:
+        return JSONResponse({"status": "expired"}, 410)
+    return JSONResponse(cascade.profile(*pair))
+
+
+@app.get("/v1/cascade/{slug}.png")
+async def cascade_qr(slug: str):
+    if exporter.resolve(slug):
+        image = await asyncio.to_thread(exporter.qr, slug)
+        if exporter.resolve(slug):
+            return Response(image, media_type="image/png")
+    return JSONResponse({"status": "expired"}, 410)
 
 
 @app.post("/admin/ikev2/report")
