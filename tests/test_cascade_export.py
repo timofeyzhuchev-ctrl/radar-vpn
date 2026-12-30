@@ -196,6 +196,71 @@ class ExportTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(self.service.cache)
 
+    async def test_auto_available_without_ru_never_overrides_explicit_ru(self):
+        self.feed.remove(self.ru)
+        self.assertEqual((await self.service.issue(self.auto))[0], 503)
+        filters = cascade.selection({"direction": "auto"})
+        status, ready = await self.service.issue(filters)
+        self.assertEqual(status, 200)
+        self.assertEqual({ready["entry"], ready["exit"]}, {"DE", "FI"})
+        self.assertEqual((await self.service.issue(self.auto))[0], 503)
+        with self.assertRaises(ValueError):
+            cascade.selection({"direction": "auto", "entry": "DE"})
+        self.fi["country"] = "DE"
+        self.assertEqual((await self.service.issue(filters))[0], 503)
+
+    async def test_auto_keeps_rare_country_even_with_48_faster_nodes(self):
+        self.feed = [sample("DE", f"8.8.4.{k}", self.now, 60) for k in range(1, 51)] + [
+            self.fi
+        ]
+        status, ready = await self.service.issue(
+            cascade.selection({"direction": "auto"})
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual({ready["entry"], ready["exit"]}, {"DE", "FI"})
+
+    async def test_failed_recheck_revokes_old_link_before_ttl(self):
+        slug, ready = await self.issue()
+        self.now += ready["ttl"] - 12
+        self.verify.side_effect = TimeoutError()
+        result = await self.service.issue(cascade.selection({"exit": "FI"}))
+        self.assertEqual(result[0], 503)
+        self.assertIsNone(self.service.resolve(slug))
+
+    async def test_entry_failure_blocks_reuse_across_routes(self):
+        slug, _ = await self.issue()
+        other = sample("RU", "1.0.0.1", self.now, 15)
+        self.feed.append(other)
+        self.now += 6
+        self.verify.side_effect = [cascade.EntryFailure(), self.measured]
+        status, _ = await self.service.issue(cascade.selection({"exit": "DE"}))
+        self.assertEqual(status, 200)
+        self.assertIs(self.verify.await_args.args[0], other)
+        self.assertIsNone(self.service.resolve(slug))
+        self.assertEqual(self.service.countries()["RU"], 1)
+        self.now += 46
+        self.assertEqual(self.service.countries()["RU"], 2)
+
+    async def test_skip_withdrawn_candidate_before_retry(self):
+        def withdrawn(*_):
+            self.feed.remove(self.de)
+            raise TimeoutError()
+
+        self.verify.side_effect = withdrawn
+        status, _ = await self.service.issue(self.auto)
+        self.assertEqual(status, 409)
+        self.verify.assert_awaited_once()
+
+    async def test_reissue_after_revocation_does_not_restore_old_link(self):
+        slug, _ = await self.issue()
+        self.feed.remove(self.ru)
+        self.assertIsNone(self.service.resolve(slug))
+        self.feed.append(self.ru)
+        self.service.next_probe = 0
+        fresh, _ = await self.issue()
+        self.assertNotEqual(fresh, slug)
+        self.assertIsNone(self.service.resolve(slug))
+
     async def test_api_origin_qr_and_gone(self):
         source = "https://test.invalid/feed"
         pool = {r["id"]: (copy.deepcopy(r["node"]), 0) for r in self.feed}
@@ -234,12 +299,18 @@ class ExportTests(unittest.IsolatedAsyncioTestCase):
                 ready["importUrl"],
             )
             self.assertNotIn("untrusted", ready["importUrl"])
+            head = await c.head(ready["url"])
+            self.assertEqual(head.status_code, 200)
+            self.assertFalse(head.content)
+            self.assertEqual(int(head.headers["x-radar-ttl"]), ready["ttl"])
+            self.assertEqual(head.headers["cache-control"], "no-store")
             r = await c.get(ready["url"])
             self.assertEqual(r.json(), cascade.profile(self.ru, self.fi))
             for res in (r, qr):
                 self.assertEqual(res.headers["cache-control"], "no-store")
                 self.assertEqual(res.headers["referrer-policy"], "no-referrer")
             app.retry_after[self.fi["id"]] = self.now + 600
+            self.assertEqual((await c.head(ready["url"])).status_code, 410)
             for link in (ready["url"], ready["qr"]):
                 self.assertEqual((await c.get(link)).status_code, 410)
             self.assertEqual(

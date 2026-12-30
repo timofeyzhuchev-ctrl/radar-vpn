@@ -197,11 +197,17 @@ with tempfile.TemporaryDirectory() as folder:
                 path = "/v1/cascade/" + "a"*32
                 link = "https://radar-vpn-hub.onrender.com" + path + ".json"
                 deep = "sing-box://import-remote-profile?url=" + quote(link, safe="") + "#RADAR"
+                selections = []
                 def chain_reply(route):
                     if route.request.method == "GET":
                         route.fulfill(json={"countries":{"FR":2,"FI":1}})
                         return
-                    assert route.request.post_data_json == dict(direction="manual",entry="FR",exit="FI")
+                    request = route.request.post_data_json
+                    selections.append(request)
+                    if request["direction"]=="from_ru":
+                        route.fulfill(status=503,json={"status":"no_pair"})
+                        return
+                    assert request in ({"direction":"auto"},dict(direction="manual",entry="FR",exit="FI"))
                     route.fulfill(json=dict(status="ready",format="sing-box",entry="FR",exit="FI",
                         mbps=21,latency=144,ttl=12,url=link,importUrl=deep,qr=path+".png"))
                 page.route("**/v1/cascade", chain_reply)
@@ -209,6 +215,22 @@ with tempfile.TemporaryDirectory() as folder:
                 page.route("**"+path+".png", lambda route: route.fulfill(content_type="image/png", body=png))
                 page.context.grant_permissions(["clipboard-read", "clipboard-write"])
                 page.reload()
+                page.locator("#issue").click()
+                page.locator("#tryAuto").wait_for()
+                assert [item["direction"] for item in selections]==["from_ru"]
+                page.locator("#tryAuto").click()
+                page.locator("#chainResult").wait_for()
+                assert selections[-1]=={"direction":"auto"}
+                assert not page.locator("#hopFields").is_visible()
+                def revoked(route):
+                    assert route.request.method == "HEAD"
+                    route.fulfill(status=410, body="")
+                page.route("**"+path+".json",revoked)
+                page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+                page.locator("#chainState").filter(has_text="устарел").wait_for()
+                assert not page.locator("#profileUrl").input_value()
+                assert not page.locator("#chainResult").is_visible()
+                print("Explicit auto fallback and stale profile removal passed")
                 page.locator("#direction").select_option("manual")
                 page.locator("#entry").select_option("FR")
                 page.locator("#exit").select_option("FI")

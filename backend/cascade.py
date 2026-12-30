@@ -8,6 +8,7 @@ import io
 import json
 import math
 import re
+import secrets
 from urllib.parse import quote
 
 import httpx
@@ -97,6 +98,8 @@ def selection(body):
         isinstance(s, str) and re.fullmatch(r"(?:[A-Z]{2})?", s) for s in (a, b)
     ):
         raise ValueError()
+    if mode == "auto" and not a and not b:
+        return "", "", False
     if mode == "from_ru" and a in ("", "RU") and b != "RU":
         return "RU", b, True
     if mode == "to_ru" and b in ("", "RU") and a != "RU":
@@ -124,12 +127,24 @@ def pairs(rows, filters):
             key=key,
         )[:48]
 
-    entries, exits = legs(a), legs(b)
+    automatic = not a and not b
+    if automatic:
+        # Keep one candidate per country before filling the bounded shortlist.
+        ranked = sorted(rows, key=key)
+        best = {}
+        for row in ranked:
+            best.setdefault(row["country"], row)
+        entries = exits = (
+            list(best.values()) + [x for x in ranked if best[x["country"]] is not x]
+        )[:48]
+    else:
+        entries, exits = legs(a), legs(b)
     candidates = [
         (x, y)
         for x in entries
         for y in exits
-        if x["id"] != y["id"]
+        if (not automatic or x["country"] != y["country"])
+        and x["id"] != y["id"]
         and x["node"]["host"] != y["node"]["host"]
         and abs(x["checked"] - y["checked"]) <= MAX_SKEW
     ]
@@ -203,21 +218,29 @@ def test_route(first, last):
     return [b, a]
 
 
+class EntryFailure(ValueError):
+    """No verified entry IP. Exclude the leg for a short cooldown."""
+
+
 async def verify(first, last):
     # The existing production Xray core tests the same ordered VLESS endpoints as SFI.
     async with httpx.AsyncClient(timeout=4, trust_env=False) as client:
         direct, _ = await probe.trace(client)
     route = test_route(first, last)
-    async with probe.via([route[1]]) as (client, _):
-        via_ip, country = await probe.trace(client)
-        if (
-            not direct.is_global
-            or not via_ip.is_global
-            or country != first["country"]
-            or via_ip == direct
-            or via_ip.version != direct.version
-        ):
-            raise ValueError("entry")
+    try:
+        async with asyncio.timeout(6):
+            async with probe.via([route[1]]) as (client, _):
+                via_ip, country = await probe.trace(client)
+                if (
+                    not direct.is_global
+                    or not via_ip.is_global
+                    or country != first["country"]
+                    or via_ip == direct
+                    or via_ip.version != direct.version
+                ):
+                    raise ValueError("entry")
+    except Exception as exc:
+        raise EntryFailure() from exc
     async with probe.via(route) as (client, port):
         observed = await probe.trace(client)
         if (
@@ -262,7 +285,9 @@ class Exporter:
         return {
             x["id"]: x
             for x in self.inventory()
-            if eligible(x, now) and expiry(x, self.age()) > now
+            if eligible(x, now)
+            and expiry(x, self.age()) > now
+            and self.rejected.get((stamp(x),), 0) <= now
         }
 
     def fresh(self):
@@ -278,7 +303,7 @@ class Exporter:
         proof = self.cache.get(slug)
         if not proof:
             return None
-        if self.clock() < proof.until:
+        if proof.checked <= self.clock() < proof.until:
             rows = self.rows()
             pair = tuple(rows.get(k) for k in proof.ids)
             if all(pair) and tuple(map(stamp, pair)) == proof.stamps:
@@ -318,25 +343,54 @@ class Exporter:
             latency=p.latency,
         )
 
+    def reject(self, stamps, entry_failed):
+        # A failed entry is unusable with any exit. A failure after that point
+        # only proves this particular ordered route failed.
+        key = stamps[:1] if entry_failed else stamps
+        self.rejected[key] = self.clock() + 45
+        self.rejected.move_to_end(key)
+        if len(self.rejected) > MAX_LINKS:
+            self.rejected.popitem(last=False)
+        for slug, proof in list(self.cache.items()):
+            if proof.stamps == key or (entry_failed and stamps[0] in proof.stamps):
+                del self.cache[slug]
+
+    def standby(self, todo, previous):
+        # Refresh before dialing. The first probe may have outlived a catalogue update.
+        versions = {x["id"]: stamp(x) for x in self.fresh()}
+        failed = {x["node"]["host"] for x in previous}
+        options = (
+            (pair, versions_pair)
+            for pair, versions_pair in todo
+            if all(versions.get(x["id"]) == v for x, v in zip(pair, versions_pair))
+        )
+        # Prefer independent addresses to simply reversing the failed pair.
+        return min(
+            options,
+            key=lambda item: sum(x["node"]["host"] in failed for x in item[0]),
+            default=None,
+        )
+
     async def issue(self, filters):
         now = self.clock()
         fresh = self.fresh()
-        candidates = pairs(fresh, filters)
-        if not candidates:
+        choices = pairs(fresh, filters)
+        if not choices:
             return 503, dict(status="no_pair")
         ready = {
             p.stamps: slug
             for slug, p in self.cache.items()
-            if p.until >= now + MIN_VALID
+            if p.checked <= now and p.until >= now + MIN_VALID
         }
         versions = {r["id"]: stamp(r) for r in fresh}
         todo = []
-        for pair in candidates:
+        for pair in choices:
             stamps = tuple(versions[x["id"]] for x in pair)
+            if self.rejected.get(stamps, 0) > now:
+                continue
             if stamps in ready:
                 return 200, self.describe(ready[stamps], pair)
-            if len(todo) < MAX_ATTEMPTS and self.rejected.get(stamps, 0) <= now:
-                todo.append((pair, stamps))
+            todo.append((pair, stamps))
         if not todo:
             return 503, dict(status="verification_failed")
         if self.busy or now < self.next_probe:
@@ -344,13 +398,21 @@ class Exporter:
         self.busy = True
         self.next_probe = now + 5
         try:
-            for pair, stamps in todo[:MAX_ATTEMPTS]:
+            pair, stamps = todo.pop(0)
+            for attempt in range(MAX_ATTEMPTS):
                 try:
                     result = await asyncio.wait_for(verify(*pair), timeout=11)
-                except Exception:
-                    self.rejected[stamps] = self.clock() + 45
-                    if len(self.rejected) > MAX_LINKS:
-                        self.rejected.popitem(last=False)
+                except Exception as exc:
+                    self.reject(stamps, isinstance(exc, EntryFailure))
+                    if not todo or attempt + 1 == MAX_ATTEMPTS:
+                        break
+                    backup = self.standby(todo, pair)
+                    if not backup:
+                        if isinstance(exc, EntryFailure):
+                            break
+                        return 409, dict(status="changed")
+                    todo.remove(backup)
+                    pair, stamps = backup
                     continue
                 now = self.clock()
                 rows = self.rows()
@@ -362,10 +424,9 @@ class Exporter:
                 until = min(now + TTL, *(expiry(x, self.age()) for x in pair))
                 if until < now + MIN_VALID:
                     return 409, dict(status="changed")
-                # Public cache locator, no embedded credentials or personal tokens.
-                slug = hashlib.sha256(
-                    b"".join(stamps) + f"/{now}/{until}".encode()
-                ).hexdigest()[:32]
+                # Never derive a link from public catalogue fields or resurrect
+                # a previously invalidated URL on same-second reissue.
+                slug = secrets.token_hex(16)
                 self.cache[slug] = Proof(
                     ids, stamps, until, result["mbps"], result["latency"], now
                 )

@@ -852,7 +852,7 @@ exporter = cascade.Exporter(
 @app.get("/v1/cascade")
 async def cascade_options():
     return dict(format="sing-box", countries=exporter.countries(), maxTtl=cascade.TTL,
-                version="7.2.0-rc.28-web.1")
+                version="7.2.0-rc.28-web.2")
 
 
 @app.post("/v1/cascade")
@@ -863,6 +863,16 @@ async def cascade_issue(body: dict):
         raise HTTPException(422, "invalid_selection") from None
     status, payload = await exporter.issue(filters)
     return JSONResponse(payload, status, headers={"Retry-After": "15"} if status == 429 else {})
+
+
+@app.head("/v1/cascade/{slug}.json")
+async def cascade_head(slug: str):
+    if not exporter.resolve(slug):
+        return Response(status_code=410)
+    ttl = exporter.cache[slug].until - exporter.clock()
+    if ttl <= 0:
+        return Response(status_code=410)
+    return Response(media_type="application/json", headers={"X-Radar-TTL": str(ttl)})
 
 
 @app.get("/v1/cascade/{slug}.json")
