@@ -25,14 +25,34 @@ ol{padding-left:24px}li::marker{color:var(--a);font-weight:bold}#found:not(:empt
 #candidateNote{display:block}#chainQr{max-width:100%;height:auto;margin-top:14px}
 #profileUrl{border:1px solid var(--line);padding:12px;border-radius:12px;width:100%;font-size:16px;background:var(--bg);color:var(--ink);margin:10px 0}
 #cascade details{margin-bottom:0;padding:12px;border-radius:16px}
+#trial [hidden]{display:none}#trial{scroll-margin:12px}#trialState:empty{display:none}
 </style></head>
 <body><main><header><b><img width="34" height="34" src="/radar.png" alt="">RADAR</b><a href="/">Все платформы</a></header>
-<div class="c"><h1>VPN для iPhone и iPad</h1><small>Системное подключение по IKEv2</small><br><a href="#cascade">Каскад в sing-box ↓</a>
+<div class="c"><h1>VPN для iPhone и iPad</h1><small>Системное подключение по IKEv2</small><br><a href="#trial">Пробник ↓</a> · <a href="#cascade">Каскад в sing-box ↓</a>
 <div class="orb" aria-busy="false"><button id="lookup" class="go">Найти<br>сервер</button></div>
 <output id="state" aria-live="polite">Проверяем каталог…</output></div>
 <section><select aria-label="Страна" id="country"><option value="">Любая страна</option></select>
 <div id="found"></div>
-<p>Есть свой доступ IKEv2? Подготовь профиль прямо на устройстве. Пароль вводится только в настройках iOS.</p>
+</section>
+<section id="trial" aria-labelledby="trialTitle">
+ <h2 id="trialTitle">Пробный доступ</h2>
+ <p>Один сервер для <a href="https://apps.apple.com/app/sing-box-mt/id6785326793" rel="noreferrer">sing-box MT</a>. Бесплатный пробник зависит от условий провайдера.</p>
+ <div id="trialActions" class="row">
+  <button id="newTrial" class="go">Новый пробник</button>
+  <button id="trialStatus" hidden>Проверить статус</button>
+ </div>
+ <a hidden class="link" id="trialMain" href="https://radar-vpn-hub.onrender.com/iphone#trial">Открыть на основном сайте</a>
+ <output id="trialState" role="status"></output>
+ <div id="trialConfirm" hidden>
+  <p>Запросить один бесплатный пробник? Срок может начаться сразу. Для повторного доступа используй этот же браузер и сохрани данные сайта.</p>
+  <div class="row"><button id="cancelTrial">Отмена</button><button id="claimTrial" class="go">Активировать</button></div>
+ </div>
+ <div id="trialResult" hidden>
+  <a class="link go" id="trialFile" download="RADAR-trial.json">Скачать профиль</a>
+  <p>Импортируй файл в sing-box MT как локальный профиль и включи VPN. Файл содержит личный ключ. Не пересылай его и удали из загрузок после импорта.</p>
+ </div>
+</section>
+<section><p>Есть свой доступ IKEv2? Подготовь профиль прямо на устройстве. Пароль вводится только в настройках iOS.</p>
 <a href="/profile" class="link">Создать свой профиль</a></section>
 <section id="cascade" aria-labelledby="chain-title">
  <small class="eyebrow">MULTI-HOP　/　SING-BOX</small>
@@ -268,4 +288,116 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&end)validate()});
  countries();catalog();
 })();
-</script></body></html>
+</script>
+<script>
+(() => {
+ const start=el('newTrial'), status=el('trialStatus'), actions=el('trialActions');
+ const consent=el('trialConfirm'), message=el('trialState'), result=el('trialResult'), file=el('trialFile');
+ const key='radar.trial.installation';
+ if(location.hostname==='radar-vpn-reserve.onrender.com'){
+  actions.hidden=true;el('trialMain').hidden=false;return;
+ }
+ let busy=false, expiry=0, controller, timer;
+ function installation(){
+  let id=localStorage.getItem(key);
+  if(id===null){
+   id=crypto.randomUUID()+crypto.randomUUID();
+   localStorage.setItem(key,id);
+  }
+  if(!/^[a-f0-9-]{72}$/.test(id))throw Error();
+  return id;
+ }
+ // Build a single local outbound from a verified personal node. Never publish an import URL.
+ function outbound(n){
+  if(!n?.auth||!n.host||!n.port)return;
+  const out={tag:'trial',type:n.proto,server:n.host,server_port:n.port};
+  if(n.proto==='shadowsocks')return {...out,method:n.method,password:n.auth};
+  if(!['vless','trojan','vmess','hysteria2'].includes(n.proto)||!['tls','reality'].includes(n.security))return;
+  out.tls={enabled:true,server_name:n.sni};
+  if(n.proto!=='hysteria2')out.tls.utls={enabled:true,fingerprint:'chrome'};
+  if(n.security==='reality')out.tls.reality={enabled:true,public_key:n.pbk,short_id:n.sid};
+  if(n.proto==='vless'){
+   if(n.flow&&n.flow!=='xtls-rprx-vision')return;
+   Object.assign(out,{uuid:n.auth,flow:n.flow||'',packet_encoding:'xudp'});
+  }else if(n.proto==='vmess')Object.assign(out,{uuid:n.auth,security:'auto'});
+  else out.password=n.auth;
+  if(n.network==='ws')out.transport={type:'ws',path:n.path,headers:{Host:n.wsHost}};
+  else if(n.network==='grpc')out.transport={type:'grpc',service_name:n.service};
+  else if(!['tcp','raw','hysteria'].includes(n.network))return;
+  return out;
+ }
+ function clear(){
+  clearTimeout(timer);expiry=0;
+  if(file.hasAttribute('href'))URL.revokeObjectURL(file.href);
+  file.removeAttribute('href');result.hidden=true;
+ }
+ function checkExpiry(){
+  if(!expiry)return;
+  if(Date.now()>=expiry){clear();message.textContent='Пробный период закончился.';return;}
+  timer=setTimeout(checkExpiry,Math.min(expiry-Date.now(),2147483647));
+ }
+ function show(data){
+  const node=data.servers.filter(s=>s.individual===true).map(s=>outbound(s.node)).find(Boolean);
+  if(!node){message.textContent='Доступ активен, но совместимого профиля для sing-box пока нет.';return;}
+  const profile={
+   log:{disabled:true},
+   inbounds:[{type:'tun',address:['172.19.0.1/30','fdfe:dcba:9876::1/126'],auto_route:true,mtu:1400}],
+   outbounds:[node],
+   dns:{servers:[{type:'https',tag:'secure',server:'1.1.1.1',detour:'trial',
+    tls:{enabled:true,server_name:'cloudflare-dns.com'}}],final:'secure'},
+   route:{rules:[{port:53,action:'hijack-dns'}],final:'trial'}
+  };
+  expiry=data.expires*1000;
+  if(!Number.isFinite(expiry)||expiry<=Date.now())throw Error();
+  file.href=URL.createObjectURL(new Blob([JSON.stringify(profile)],{type:'application/json'}));
+  result.hidden=false;
+  message.textContent='Доступ активен до '+new Date(expiry).toLocaleString('ru-RU')+'.';
+  checkExpiry();
+ }
+ async function request(action,id){
+  const ctl=controller=new AbortController(), timeout=setTimeout(()=>ctl.abort(),25000);
+  try{
+   const response=await fetch('/v2/access',{method:'POST',cache:'no-store',credentials:'omit',
+    redirect:'error',signal:ctl.signal,headers:{'Content-Type':'application/json',Authorization:'Bearer '+id},
+    body:JSON.stringify(action==='claim'?{action,confirm:true}:{action})});
+   if(response.status===429)return {phase:'busy'};
+   if(!response.ok)throw Error();
+   return await response.json();
+  }finally{clearTimeout(timeout);controller=null}
+ }
+ async function run(action){
+  if(busy)return;
+  busy=true;clear();consent.hidden=true;actions.hidden=false;
+  status.disabled=start.disabled=true;
+  message.textContent=action==='claim'?'Ищем один пробник…':'Проверяем доступ…';
+  try{
+   const id=navigator.locks?await navigator.locks.request(key,installation):installation();
+   status.hidden=false;
+   const data=await request(action==='claim'?'claim':'status',id);
+   if(data.phase==='active'){show(data);return;}
+   if(action==='prepare'&&['none','expired'].includes(data.phase)){
+    message.textContent='';actions.hidden=true;consent.hidden=false;el('cancelTrial').focus();return;
+   }
+   message.textContent=({
+    none:action==='claim'?'Сейчас нет доступных предложений. Попробуй позже.':'Активного пробника нет.',
+    expired:'Пробник закончился. Нового предложения пока нет.',
+    checking:'Проверка продолжается. Нажми «Проверить статус» через минуту.',
+    busy:'Слишком много запросов. Проверь статус через минуту.',
+    unavailable:'Сейчас нет проверенного сервера. Проверь статус позже.'
+   })[data.phase]||'Не удалось проверить доступ.';
+  }catch{
+   message.textContent=status.hidden?'Для пробника нужен доступ к хранилищу сайта.':'Не удалось получить ответ. Проверь статус позже.';
+  }finally{busy=false;status.disabled=start.disabled=false}
+ }
+ try{status.hidden=!localStorage.getItem(key)}catch{}
+ start.onclick=()=>run('prepare');
+ status.onclick=()=>run('status');
+ el('claimTrial').onclick=()=>{if(!consent.hidden)run('claim')};
+ el('cancelTrial').onclick=()=>{consent.hidden=true;actions.hidden=false;start.focus()};
+ file.onclick=e=>{if(Date.now()>=expiry){e.preventDefault();checkExpiry()}};
+ window.addEventListener('pagehide',()=>{
+  controller?.abort();clear();message.textContent='';actions.hidden=false;consent.hidden=true;
+ });
+})();
+</script>
+</body></html>

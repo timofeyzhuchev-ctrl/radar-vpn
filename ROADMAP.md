@@ -1,5 +1,7 @@
 # RADAR VPN · путь к 10.0
 
+[Список дел ближайшего выпуска 7.2](docs/next-release.md)
+
 Приоритет — надёжность Android и Android TV. Номера ниже обозначают этапы разработки. Пользователям предлагается только проверенная версия из [отчёта](VERIFICATION.md).
 
 ## 7.2 · Multi-Hop на Android, Android TV и Google TV
