@@ -98,7 +98,7 @@ def suite(http, resolver, decoy):
                     )
 
                 status("ready")
-                for direction, vision in ((1, False), (2, True)):
+                for direction, vision in ((1, False), (2, True), (3, True)):
                     nodes, servers = lab.topology(http, resolver, decoy, vision)
                     a, b, c, d = nodes
                     first, last, backup_entry, backup_exit = servers
@@ -122,6 +122,15 @@ def suite(http, resolver, decoy):
                         )
                         lab.terminate(entry)
                         verify("outage")
+                        if direction == 3:
+                            # A pinned route must be restored with exactly the same endpoints.
+                            with lab.core(first, a["port"]):
+                                verify("retry")
+                                lab.terminate(exit_proc)
+                                verify("outage")
+                                with lab.core(last, b["port"]):
+                                    verify("retry")
+                            continue
                         with lab.core(backup_entry, c["port"]), mapped(c["port"]):
                             verify("replace", entry=True)
                             lab.terminate(exit_proc)

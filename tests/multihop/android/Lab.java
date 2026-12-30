@@ -79,6 +79,36 @@ public final class Lab extends Tunnel {
     return x;
   }
 
+  MultiHop manualPair(JSONArray nodes) throws Exception {
+    JSONArray entered = new JSONArray();
+    for (int i = 0; i < 2; i++) {
+      JSONObject src = nodes.getJSONObject(i);
+      String uri = "vless://" + src.getString("auth") + "@11.2.3." + (i+1) + ":"
+          + src.getInt("port") + "?security=reality&type=tcp&sni=radar.test&sid=aba1&pbk="
+          + src.getString("pbk") + "&flow=" + src.getString("flow");
+      entered.put(Cascade.imported(uri));
+    }
+    String pin = Cascade.key(entered.getJSONObject(0), entered.getJSONObject(1));
+    prefs.edit().putString("enc." + Cascade.STORE, Vault.seal(Cascade.STORE, entered.toString()))
+        .putString("hopPair", pin).apply();
+    JSONArray restored = new JSONArray(Vault.open(prefs, Cascade.STORE));
+    for (int i = 0; i < 2; i++) {
+      JSONObject row = restored.getJSONObject(i);
+      JSONObject parsed = Cascade.imported(row.getString("manualUri"));
+      if (!row.getString("id").equals(parsed.getString("id")) || MultiHop.eligible(parsed))
+        throw new IOException();
+      // Fixture-only measurements. The host permits loopback traffic exclusively.
+      parsed.remove("localPending");
+      parsed.remove("manualUri");
+      restored.put(i, parsed.put("country", i == 0 ? "DE" : "FR").put("directFeed", true)
+          .put("checked", Net.now()).put("tested", Net.now()).put("youtube", true).put("mbps", 1));
+    }
+    MultiHop result = MultiHop.fixed(restored.getJSONObject(0), restored.getJSONObject(1));
+    if (!MultiHop.matches(result, MultiHop.MANUAL, MultiHop.filter(prefs, MultiHop.MANUAL)))
+      throw new IOException();
+    return result;
+  }
+
   void attach(MultiHop pair) throws Exception {
     JSONArray obs = MultiHop.outbounds(pair, Net.route(pair));
     for (int i = 0; i < 2; i++)
@@ -187,8 +217,15 @@ public final class Lab extends Tunnel {
             List<JSONObject> fixtures = new ArrayList<>();
             for (int i = 0; i < 4; i++)
               fixtures.add(fixture(nodes.getJSONObject(i), i + 1, i % 2 == direction - 1));
-            routes = MultiHop.select(fixtures, direction, "DE", 0, false);
-            current = (MultiHop) routes.get(0);
+            prefs.edit().putInt("cascade", direction).apply();
+            if (direction == MultiHop.MANUAL) {
+              stage = "manual";
+              current = manualPair(nodes);
+              routes = Collections.singletonList(current);
+            } else {
+              routes = MultiHop.select(fixtures, direction, "DE", 0, false);
+              current = (MultiHop) routes.get(0);
+            }
             failed.clear();
             digest = cmd.getString("sha");
             sink = cmd.getInt("sink");
@@ -202,6 +239,10 @@ public final class Lab extends Tunnel {
             transfer("2001:db8::44", sink, digest, false);
             out.println("blocked");
             continue;
+          } else if (action.equals("retry") && direction == MultiHop.MANUAL) {
+            stage = "pinned";
+            if (guard == null || !MultiHop.replacements(current, routes, direction,
+                prefs.getString("hopPair", ""), failed).isEmpty()) throw new IOException();
           } else if (action.equals("replace")) {
             stage = "replace";
             failed.add(current.getString("id"));

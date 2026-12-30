@@ -19,11 +19,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Verify archived rc.27 before unpacking either app
+      - name: Verify archived rc.28 before unpacking either app
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash tools/test-candidate.sh
-      - name: Verify exact 7.2.0-rc.27 and build isolated test application
+      - name: Verify exact 7.2.0-rc.28 and build isolated test application
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
           curl -fsSL --max-time 80 --retry 1 https://github.com/2dust/AndroidLibXrayLite/releases/download/v26.12.22/libv2ray.aar -o build/core.aar
