@@ -79,20 +79,23 @@ RU_LABEL = re.compile(
 def records(text, limit=3500, *, ru_hints=None):
     result = {}
 
-    def add(row, public_line=False):
+    def add(row, entry=None):
         try:
             node = parse(row)
             key = identity(node)
             result[key] = node
             # Labels can only change probe order. Never persist a label or use it as GeoIP.
             if (
-                public_line
-                and ru_hints is not None
+                ru_hints is not None
                 and node["proto"] == "vless"
                 and node.get("network") in ("tcp", "raw")
-                and RU_LABEL.search(unquote(row.partition("#")[2][:512]))
             ):
-                ru_hints.add(key)
+                labels = (
+                    (entry.get("name"), entry.get("tag"), entry.get("country"))
+                    if entry is not None else (row.partition("#")[2],)
+                )
+                if any(isinstance(s, str) and RU_LABEL.search(unquote(s[:512])) for s in labels):
+                    ru_hints.add(key)
         except Exception:
             pass
 
@@ -118,7 +121,7 @@ def records(text, limit=3500, *, ru_hints=None):
                     ):
                         continue
                     try:
-                        add(convert(entry))
+                        add(convert(entry), entry)
                     except Exception:
                         continue
                     if len(result) >= limit:
@@ -128,7 +131,7 @@ def records(text, limit=3500, *, ru_hints=None):
             if '"servers"' in text:
                 return {}
     for row in rows(text):
-        add(row, public_line=True)
+        add(row)
         if len(result) >= limit:
             return result
     if len(text) > 1500000:
@@ -144,7 +147,7 @@ def records(text, limit=3500, *, ru_hints=None):
             return result
         for entry in (doc.get("outbounds") or doc["proxies"])[:3500]:
             try:
-                add(convert(entry))
+                add(convert(entry), entry)
             except Exception:
                 continue
             if len(result) >= limit:

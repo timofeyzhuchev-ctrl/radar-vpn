@@ -1,5 +1,6 @@
 """Local fixtures only. No provider or Telegram requests."""
 
+import json
 import unittest
 import uuid
 from unittest.mock import patch, AsyncMock
@@ -75,6 +76,68 @@ class CascadeQueue(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("pending", fresh)
             self.assertNotIn("due", fresh)
 
+    def test_only_admitted_structured_public_names_raise_priority(self):
+        sample = dict(type="vless", server="example.org", port=443,
+                      uuid=str(uuid.uuid4()), tls=True)
+        for field, label in (("name","🇷🇺"),("tag","Moscow"),("country","RU")):
+            with self.subTest(field=field):
+                entry = dict(sample, **{field:label})
+                for catalog in (
+                    {"outbounds":[entry]}, {"proxies":[entry]},
+                    dict(free_public=True, redistribution=True, servers=[dict(entry, free=True)])
+                ):
+                    data = json.dumps(catalog)
+                    hints = set()
+                    parsed = adapters.records(data, ru_hints=hints)
+                    self.assertEqual(len(parsed), 1)
+                    self.assertEqual(hints, set(parsed))
+                    self.assertEqual(parsed, adapters.records(data))
+                    self.assertNotIn("country", next(iter(parsed.values())))
+        yaml_feed = (
+            "proxies:\n  - name: 'Москва'\n    type: vless\n    tls: true\n"
+            "    port: 443\n    server: example.org\n    uuid: " + sample["uuid"]
+        )
+        yaml_hints = set()
+        parsed = adapters.records(yaml_feed, ru_hints=yaml_hints)
+        self.assertEqual(len(yaml_hints), 1)
+        self.assertEqual(set(parsed), yaml_hints)
+        hints = set()
+        entries = [dict(sample, tag="RU", **mods) for mods in (
+            {"network":"ws"}, {"tls":False}, {"skip-cert-verify":True})]
+        adapters.records(json.dumps({"outbounds":entries}), ru_hints=hints)
+        adapters.records(json.dumps({"servers":[dict(sample, free=True, country="RU")]}),
+                         ru_hints=hints)
+        self.assertFalse(hints)
+
+    @staticmethod
+    def report(key, host):
+        return dict(id=key, checked=399, country="RU", youtube=True, mbps=8,
+                    node=dict(proto="vless", network="tcp", security="tls",
+                              host=host, sni="example.org", port=443, auth=str(uuid.uuid4())))
+
+    def test_independent_reserve_and_backoff(self):
+        pool = {k: (dict(host=host), 0) for k,host in [
+            ("a","11.1.1.1"), ("b","11.1.1.1"), ("c","11.1.1.2"), ("d","11.1.1.3"),
+            ("e","11.1.1.4")]}
+        with patch.object(app, "pool", pool), patch.object(
+            app, "cascade_hints", set(pool)
+        ), patch.object(app, "retry_after", {"d":500}), patch.object(
+            app.discover, "weighted_sample", side_effect=lambda keys, owners, n: sorted(keys)[:n]
+        ):
+            _, fresh = app.next_batch(400, [], 6)
+            self.assertEqual([pool[k][0]["host"] for k in fresh[:2]],
+                             ["11.1.1.1","11.1.1.2"])
+            valid = self.report("first","11.1.1.1")
+            for other in (self.report("duplicate","11.1.1.1"),
+                          dict(self.report("empty","11.1.1.2"), remaining=0),
+                          dict(self.report("old","11.1.1.2"), expires=399),
+                          dict(self.report("private","11.1.1.2"), individual=True)):
+                _, fresh = app.next_batch(400, [valid,other], 6)
+                self.assertEqual(fresh[0], "c")
+                self.assertNotIn("d", fresh)
+                self.assertEqual(set(fresh), set("abce"))
+                self.assertEqual(len(fresh),4)
+
     def test_bounded_preference_and_no_priority_when_already_served(self):
         pool = {str(i): ({}, 0) for i in range(30)}
         hints = {"0", "1", "2", "3", "4"}
@@ -92,13 +155,8 @@ class CascadeQueue(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(calls[1][1], 10)
             self.assertFalse(set(fresh[:2]) & calls[1][0])
             calls.clear()
-            row = dict(
-                id="1",
-                checked=399,
-                country="RU",
-                node=dict(proto="vless", network="tcp"),
-            )
-            app.next_batch(400, [row], 12)
+            served = [self.report("1","11.1.1.1"), self.report("2","11.1.1.2")]
+            app.next_batch(400, served, 12)
             self.assertEqual(len(calls), 1)
             self.assertEqual(calls[0][1], 12)
 

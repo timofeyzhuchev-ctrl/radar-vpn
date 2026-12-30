@@ -6,6 +6,7 @@ from fastapi import FastAPI, HTTPException, Request, Depends
 from fastapi.responses import FileResponse, RedirectResponse, JSONResponse
 import httpx
 from .protocols import parse, rows, identity, resolve
+from tools.catalog_check import classify as classify_cascade
 from .probe import probe, trace, XR
 from .telegram_source import box, messages, rules
 from . import (
@@ -410,6 +411,36 @@ def restore_hints(saved, now):
             last_good[report["id"]] = report["checked"]
 
 
+def cascade_priority(free, verified, now, budget):
+    """Reserve up to two existing slots for separate RU hosts, including a spare."""
+    if budget < 4 or not cascade_hints:
+        return []
+    served = set()
+    for row in verified:
+        if row.get("country") != "RU":
+            continue
+        try:
+            if classify_cascade(row, now) == "ru":
+                served.add(row["node"]["host"])
+        except (ValueError, TypeError, AttributeError, KeyError):
+            continue
+        if len(served) >= 2:
+            return []
+    # Don't give a host extra priority for publishing many UUIDs or ports.
+    # Other records remain available to the ordinary weighted sampler.
+    representatives = {}
+    for key in free.intersection(cascade_hints):
+        node = pool[key][0]
+        host = (node.get("host") or key).lower()
+        if host not in served:
+            representatives.setdefault(host, key)
+    if not representatives:
+        return []
+    return discover.weighted_sample(
+        list(representatives.values()), owners, min(2 - len(served), budget // 3)
+    )
+
+
 def next_batch(now, verified, budget, force=False):
     interval = min(300, settings["recheck"])
     live_keys = {x["id"] for x in verified}
@@ -444,22 +475,8 @@ def next_batch(now, verified, budget, force=False):
         )
     )[: budget // 2]
     free = available.difference(winners)
-    priority = []
-    if (
-        budget >= 4
-        and cascade_hints
-        and not any(
-            row.get("country") == "RU"
-            and row.get("node", {}).get("proto") == "vless"
-            and row.get("node", {}).get("network") in ("tcp", "raw")
-            for row in verified
-        )
-    ):
-        # Preserve the recheck queue, startup winners and total probe budget.
-        # An untrusted label can earn at most two slots, never an API listing.
-        candidates = list(free.intersection(cascade_hints))
-        priority = discover.weighted_sample(candidates, owners, min(2, budget // 3))
-        free.difference_update(priority)
+    priority = cascade_priority(free, verified, now, budget)
+    free.difference_update(priority)
     fresh = discover.weighted_sample(
         list(free), owners, budget - len(winners) - len(priority)
     )
