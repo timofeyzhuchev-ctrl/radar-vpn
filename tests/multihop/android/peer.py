@@ -104,6 +104,11 @@ class Peer:
             self.send("blocked" if blocked else "live", http.server_port, sha)
         except Exception:
             print("observer sink counts", len(http.observed) - before, len(self.observed) - count)
+            routes = shell("ip", "-6", "route", "show", "table", "all").splitlines()
+            addresses = shell("ip", "-6", "addr", "show")
+            print("tun6 defaults", sum(r.startswith("default dev tun") for r in routes),
+                  "address state", ["tentative" if "tentative" in line else "present"
+                                    for line in addresses.splitlines() if "fd52:ab01:23::2" in line])
             events = b"".join(f.read_bytes() for f in self.folder.iterdir())
             for tag in (b"observer-tcp", b"observer-udp", b"resolver", b"reject", b"forward"):
                 print("exit route count", tag.decode(), events.count(tag))

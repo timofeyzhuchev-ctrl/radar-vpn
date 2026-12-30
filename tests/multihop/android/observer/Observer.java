@@ -75,6 +75,17 @@ public final class Observer extends Activity {
     }
   }
 
+  // A connected UDP socket selects an address without sending a packet.
+  // Never bind to a VPN network: the normal UID policy must choose the TUN.
+  private boolean usesTun(String target, String source) throws IOException {
+    try (DatagramSocket probe = new DatagramSocket()) {
+      probe.connect(new InetSocketAddress(target, 53));
+      return probe.getLocalAddress().equals(InetAddress.getByName(source));
+    } catch (SocketException | UncheckedIOException pending) {
+      return false;
+    }
+  }
+
   private void requireVpn() throws Exception {
     ConnectivityManager manager = getSystemService(ConnectivityManager.class);
     for (int i = 0; i < 40; i++) {
@@ -90,13 +101,10 @@ public final class Observer extends Activity {
           v6 |= r.getDestination().getAddress() instanceof Inet6Address;
         }
         if (v4 && v6) {
-          // Route callbacks may predate IPv6 address readiness. A local bind sends
-          // nothing and does not select a network for any of the six probes.
-          try (DatagramSocket probe = new DatagramSocket(null)) {
-            probe.bind(new InetSocketAddress("fd52:ab01:23::2", 0));
-            return;
-          } catch (SocketException pending) {
-            phase = "await-ipv6-address";
+          phase = "route-ipv4";
+          if (usesTun(RESOLVERS[0], "172.28.8.2")) {
+            phase = "route-ipv6";
+            if (usesTun(RESOLVERS[1], "fd52:ab01:23::2")) return;
           }
         }
       }
