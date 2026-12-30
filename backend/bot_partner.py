@@ -469,6 +469,46 @@ def subscription_link(reply, partner, record):
     return SubscriptionLink(url)
 
 
+def plain_greeting(message, uid, start):
+    """An isolated salutation may arrive one poll before the actual menu."""
+    return (
+        not message.out
+        and message.sender_id == uid
+        and message.id > start
+        and message.reply_to_msg_id in (None, start)
+        and not any(getattr(message, k, None) for k in (
+            "edit_date", "media", "noforwards", "fwd_from", "via_bot_id",
+            "buttons", "reply_markup", "entities", "action",
+        ))
+        and re.fullmatch(
+            r"(?:👋 +)?(?:привет|здравствуйте|добро пожаловать|hello|welcome)[!.]?",
+            (message.raw_text or "").strip().casefold(),
+        ) is not None
+    )
+
+
+def trace_start(record, exc):
+    """Report a closed vocabulary only, never bot names, replies or exceptions."""
+    from . import tg_metrics
+
+    stage = "callback" if record.get("clicked") else (
+        "welcome" if record.get("sent_id") else "before_start"
+    )
+    code = exc.args[0] if type(exc) in (ValueError, NotSent) and exc.args else None
+    if isinstance(exc, TimeoutError):
+        code = "timeout"
+        tg_metrics.count("timeout")
+    elif isinstance(exc, PaidMenu):
+        code = "paid"
+    elif type(code) is not str or code not in (
+        "identity", "permission", "existing_conversation", "no_trial_button",
+        "ambiguous", "unsupported_menu", "missing_reply", "unbound", "conditions",
+        "missing_expiry", "remote_feed", "cooldown", "disabled", "login", "offline",
+    ):
+        code = "other"
+    logging.warning("radar individual_menu stage=%s reason=%s", stage, code)
+
+
 async def single_delivery(tg, target, partner, record, first, save, permitted):
     """One advertised command for the entire bot. Status reads the exact reply only."""
     from . import telegram_source, subscription
@@ -515,6 +555,16 @@ async def single_delivery(tg, target, partner, record, first, save, permitted):
             messages = await tg.get_messages(target, min_id=sent_id, limit=5)
         if not messages:
             continue
+        if starting and first and not record.get("clicked") and permitted():
+            if len(messages) == 1 and plain_greeting(messages[0], target.id, sent_id):
+                continue
+            if len(messages) == 2:
+                latest, earlier = sorted(messages, key=lambda msg: msg.id, reverse=True)
+                if (
+                    earlier.id < latest.id and latest.buttons
+                    and plain_greeting(earlier, target.id, sent_id)
+                ):
+                    messages = [latest]
         if len(messages) != 1 or not permitted():
             raise ValueError("ambiguous")
         reply = messages[0]

@@ -2,7 +2,7 @@
 import time
 import unittest
 from types import SimpleNamespace as Obj
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from telethon import types
 from backend import ai_search, app, bot_partner, public_insights, tg_metrics
@@ -17,6 +17,39 @@ def menu(text, data=b"trial:start", greeting="VPN"):
 
 
 class Refresh(unittest.IsolatedAsyncioTestCase):
+    async def test_separate_greeting_then_menu_once(self):
+        for rejected in (False, True):
+            hello = menu("")
+            hello.raw_text = "👋 Привет!"
+            hello.buttons = []
+            if rejected:
+                hello.entities = [object()]
+            welcome = menu("🎁 Free trial 24 hours")
+            welcome.id = 3
+            button = welcome.buttons[0][0]
+            button.click = AsyncMock(side_effect=TimeoutError())
+            client = AsyncMock()
+            client.send_message.return_value = Obj(id=1)
+            client.get_messages.side_effect = [[], [hello], [welcome, hello]]
+            record = {}
+            with patch.object(bot_partner, "POLL_DELAYS", (0, 0)):
+                with self.assertRaises((ValueError if rejected else TimeoutError)):
+                    await bot_partner.single_delivery(
+                        client, Obj(id=20), {"single":"start"}, record,
+                        True, AsyncMock(), lambda: True,
+                    )
+            self.assertEqual(button.click.await_count, 0 if rejected else 1)
+            self.assertEqual(record.get("clicked", False), not rejected)
+
+    def test_log_reason_never_interpolates_untrusted_text(self):
+        with self.assertLogs(level="WARNING") as captured:
+            bot_partner.trace_start({"clicked":True}, ValueError("do-not-log"))
+            bot_partner.trace_start({"sent_id":777}, bot_partner.NotSent("no_trial_button"))
+        self.assertIn("stage=callback reason=other", captured.output[0])
+        self.assertIn("stage=welcome reason=no_trial_button", captured.output[1])
+        self.assertNotIn("do-not-log", str(captured.output))
+        self.assertNotIn("777", str(captured.output))
+
     def test_durations(self):
         for value in (
             "🎁 Бесплатный пробный период на 3 дня",

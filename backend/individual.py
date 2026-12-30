@@ -4,6 +4,7 @@ import asyncio
 from datetime import datetime
 import hashlib
 import json
+import logging
 import os
 import re
 import time
@@ -420,15 +421,18 @@ async def perform(db, key, owner, partners, action, country):
                 # can consume the second slot of this same discovery window.
                 try:
                     delivery = await fetch(p, row, True, save)
-                except bot_partner.PaidMenu:
+                except bot_partner.PaidMenu as exc:
+                    bot_partner.trace_start(row, exc)
                     await db.delete(key)
                     row = {}
                     continuation = True
                     continue
-                except bot_partner.NotSent:
+                except bot_partner.NotSent as exc:
+                    bot_partner.trace_start(row, exc)
                     await db.delete(key)
                     return {"phase": "unavailable", "servers": []}
-                except Exception:
+                except Exception as exc:
+                    bot_partner.trace_start(row, exc)
                     # Timeout or ambiguous delivery: retain the encrypted receipt.
                     return {"phase": "unavailable", "servers": []}
             first = True
@@ -506,6 +510,11 @@ async def perform(db, key, owner, partners, action, country):
                 exclusive.insert(0, exclusive.pop(preferred))
                 row["cursor"] = offset + 1
         reports = await verify(exclusive)
+        if p.get("single") == "start" and first:
+            logging.warning(
+                "radar individual_verification nodes=%d exclusive=%d verified=%d",
+                len(nodes), len(exclusive), len(reports),
+            )
         if p.get("single") == "start" and first and reports:
             from . import tg_metrics
             tg_metrics.count("compatible")
