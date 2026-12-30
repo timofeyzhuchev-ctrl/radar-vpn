@@ -10,7 +10,7 @@ from typing import NamedTuple
 
 from telethon import errors, functions, types
 
-from . import secure, trials, bot_formats
+from . import secure, trials, bot_formats, tg_metrics
 
 GRANT = "RADAR/1 free VPN trial per installation; automated individual delivery allowed; provider enforces limits"
 GRANT_RU = "RADAR/1 бесплатный пробный VPN на установку. Автоматическая индивидуальная выдача разрешена. Лимиты контролирует провайдер"
@@ -489,8 +489,6 @@ def plain_greeting(message, uid, start):
 
 def trace_start(record, exc):
     """Report a closed vocabulary only, never bot names, replies or exceptions."""
-    from . import tg_metrics
-
     stage = "callback" if record.get("clicked") else (
         "welcome" if record.get("sent_id") else "before_start"
     )
@@ -506,6 +504,12 @@ def trace_start(record, exc):
         "missing_expiry", "remote_feed", "cooldown", "disabled", "login", "offline",
     ):
         code = "other"
+    if stage == "before_start":
+        tg_metrics.count("pre_start_rejected")
+    elif code == "missing_reply":
+        tg_metrics.count("no_response")
+    elif code in ("ambiguous", "unbound"):
+        tg_metrics.count("ambiguous_response")
     logging.warning("radar individual_menu stage=%s reason=%s", stage, code)
 
 
@@ -537,6 +541,7 @@ async def single_delivery(tg, target, partner, record, first, save, permitted):
         )
         record["sent_id"] = sent.id
         if starting:
+            tg_metrics.count("start_sent")
             record["opened_at"] = int(time.time())
         await save()
     sent_id = record.get("sent_id")
@@ -569,8 +574,6 @@ async def single_delivery(tg, target, partner, record, first, save, permitted):
             raise ValueError("ambiguous")
         reply = messages[0]
         if starting and first and not record.get("clicked"):
-            from . import tg_metrics
-
             if paid_welcome(reply, target.id, sent_id):
                 tg_metrics.count("paid")
                 raise PaidMenu()
@@ -606,6 +609,7 @@ async def single_delivery(tg, target, partner, record, first, save, permitted):
                 await save()
                 if not permitted():
                     raise ValueError("disabled")
+                tg_metrics.count("callback_attempt")
                 await button.click()
                 sent_id = reply.id
                 delays = list(POLL_DELAYS)

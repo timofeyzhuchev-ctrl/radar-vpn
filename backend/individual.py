@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import HTTPException
 
-from . import secure, adapters, subscription, bot_partner, owner_trial
+from . import secure, adapters, subscription, bot_partner, owner_trial, tg_metrics
 from .probe import trace, probe
 from .protocols import identity
 
@@ -421,6 +421,7 @@ async def perform(db, key, owner, partners, action, country):
                 # can consume the second slot of this same discovery window.
                 try:
                     delivery = await fetch(p, row, True, save)
+                    tg_metrics.count("feed_received")
                 except bot_partner.PaidMenu as exc:
                     bot_partner.trace_start(row, exc)
                     await db.delete(key)
@@ -515,16 +516,19 @@ async def perform(db, key, owner, partners, action, country):
                 "radar individual_verification nodes=%d exclusive=%d verified=%d",
                 len(nodes), len(exclusive), len(reports),
             )
-        if p.get("single") == "start" and first and reports:
-            from . import tg_metrics
-            tg_metrics.count("compatible")
+            if not reports:
+                tg_metrics.count("no_verified_nodes")
         if p["kind"] == "owner":
             owner_trial.log("verified=%d" % len(reports))
         row["reports"] = [
             dict(x, expires=row["expires"], remaining=left) for x in reports
         ]
         await save()
-        return view(row)
+        result = view(row)
+        if p.get("single") == "start" and first and result["phase"] == "active":
+            tg_metrics.count("compatible")
+            tg_metrics.count("first_verified")
+        return result
     except bot_partner.NotSent:
         # Keep the one-shot marker but do not strand a new installation on a
         # rejected profile forever. Never clear a previously issued subscription.

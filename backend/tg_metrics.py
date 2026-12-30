@@ -34,6 +34,14 @@ FIELDS = (
     "error",
     "flood",
     "blocked",
+    "start_sent",
+    "callback_attempt",
+    "feed_received",
+    "first_verified",
+    "no_verified_nodes",
+    "no_response",
+    "ambiguous_response",
+    "pre_start_rejected",
 )
 DIAG = (
     "no_data",

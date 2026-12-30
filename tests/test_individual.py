@@ -848,6 +848,34 @@ class Individual(unittest.IsolatedAsyncioTestCase):
         )
         return tg
 
+    async def test_aggregate_start_counts_exclude_status_and_failed_nodes(self):
+        from backend import tg_metrics
+        self.immediate_trial()
+        with patch.dict(tg_metrics.hours, clear=True), patch.object(
+            personal, "verify", AsyncMock(return_value=[])
+        ):
+            await self.call(self.a, "status")
+            self.assertEqual(tg_metrics.totals()["start_sent"], 0)
+            self.assertEqual((await self.call(self.a)).json()["phase"], "unavailable")
+            await self.call(self.a, "status")
+            counts = tg_metrics.totals()
+            self.assertEqual(counts["start_sent"], 1)
+            self.assertEqual(counts["callback_attempt"], 0)
+            self.assertEqual(counts["feed_received"], 1)
+            self.assertEqual(counts["first_verified"], 0)
+            self.assertEqual(counts["no_verified_nodes"], 1)
+
+    async def test_aggregate_start_counts_only_one_save_for_ten_taps(self):
+        from backend import tg_metrics
+        self.immediate_trial()
+        with patch.dict(tg_metrics.hours, clear=True):
+            await asyncio.gather(*(self.call(self.a) for _ in range(10)))
+            await self.call(self.a, "status")
+            counts = tg_metrics.totals()
+            self.assertEqual(counts["start_sent"], 1)
+            self.assertEqual(counts["feed_received"], 1)
+            self.assertEqual(counts["first_verified"], 1)
+
     async def test_start_reserves_before_send_and_delivers_only_once(self):
         tg = self.immediate_trial()
         key = personal.PREFIX + personal.digest(self.a)

@@ -94,12 +94,12 @@ function renderInsights(id,rows){
 }
 function paintTelegram(r){
  const c=r.counts||{}
- const reasons={paid:'Платное название',restricted:'Ограничения в описании',existing:'Уже использован или открыт диалог',unsupported:'Нет совместимого формата',menu:'Меню недоступно или не подходит',blocked:'Исключено до просмотра',timeout:'Тайм-аут',flood:'Лимит Telegram',error:'Ошибка проверки'}
+ const reasons={paid:'Платное предложение',pre_start_rejected:'Остановка до /start',no_response:'Нет ответа',ambiguous_response:'Неоднозначный ответ',no_verified_nodes:'Все узлы отклонены',restricted:'Ограничения в описании',existing:'Уже использован или открыт диалог',unsupported:'Нет совместимого формата',menu:'Меню недоступно или не подходит',blocked:'Исключено до просмотра',timeout:'Тайм-аут',flood:'Лимит Telegram',error:'Ошибка проверки'}
  const explain={no_data:'Для вывода пока мало запросов.',no_matches:'Мало совпадений. Проверьте короткие фразы.',filters:'Проверьте условия и формат выдачи найденных ботов.',menu:'Проверьте совместимость кнопок меню.',timeout:'Проверьте длительность ответов Telegram.',flood:'Соблюдайте паузу Telegram.',error:'Проверьте журнал ошибок.',compatible:'Найдены подходящие боты. Выдача зависит от провайдера.'}
- label('tgSummary',['Запросов '+(c.searches||0),'совпадений '+(c.matches||0),'новых '+(c.new||0),'просмотрено '+(c.reviewed||0),'совместимо '+(c.compatible||0)].join(' · '))
+ label('tgSummary',['Запросов '+(c.searches||0),'совпадений '+(c.matches||0),'новых '+(c.new||0),'просмотрено '+(c.reviewed||0),'/start отправлено '+(c.start_sent||0),'попыток нажатия '+(c.callback_attempt||0),'получено подписок через /start '+(c.feed_received||0),'сохранено с проверенными узлами '+(c.first_verified||0),'совместимо '+(c.compatible||0)].join(' · '))
  label('tgReasons',Object.entries(reasons).map(([k,s])=>s+' '+(c[k]||0)).join(' · '))
  const snap=r.dailySnapshot||{}
- const daily=r.at&&Number.isInteger(snap.searches)?'Снимок '+new Date(r.at*1000).toLocaleString('ru-RU')+' · запросов '+snap.searches+', новых '+snap.new+', тайм-аутов '+snap.timeout:''
+ const daily=r.at&&Number.isInteger(snap.searches)?'Снимок '+new Date(r.at*1000).toLocaleString('ru-RU')+' · запросов '+snap.searches+', новых '+snap.new+', тайм-аутов '+snap.timeout+(Number.isInteger(snap.first_verified)?', первичных выдач с проверенными узлами '+snap.first_verified:''):''
  label('tgAdvice',['За последние 24 часа · '+(explain[r.localDiagnosis]||explain.no_data),daily,r.diagnosis?'Gemini · '+explain[r.diagnosis]:''].filter(Boolean).join('  '))
  label('tgPhrases',(r.terms||[]).join(' · ')||'Используются встроенные фразы.')
  label('tgRank',(r.ranking||[]).map(([q,n,added])=>q+' — новых ботов '+added+', запросов '+n).join(' · '))
