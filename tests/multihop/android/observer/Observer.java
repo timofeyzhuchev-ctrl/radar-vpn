@@ -89,7 +89,16 @@ public final class Observer extends Activity {
           v4 |= r.getDestination().getAddress() instanceof Inet4Address;
           v6 |= r.getDestination().getAddress() instanceof Inet6Address;
         }
-        if (v4 && v6) return;
+        if (v4 && v6) {
+          // Route callbacks may predate IPv6 address readiness. A local bind sends
+          // nothing and does not select a network for any of the six probes.
+          try (DatagramSocket probe = new DatagramSocket(null)) {
+            probe.bind(new InetSocketAddress("fd52:ab01:23::2", 0));
+            return;
+          } catch (SocketException pending) {
+            phase = "await-ipv6-address";
+          }
+        }
       }
       Thread.sleep(100);
     }
@@ -114,7 +123,10 @@ public final class Observer extends Activity {
         if (!f.get()) failures.append(names[i]).append("-content ");
       } catch (ExecutionException | CancellationException e) {
         Throwable why = e.getCause() == null ? e : e.getCause();
-        failures.append(names[i]).append("-").append(why.getClass().getSimpleName()).append(" ");
+        failures.append(names[i]).append("-").append(why.getClass().getSimpleName());
+        if (why.getCause() instanceof android.system.ErrnoException)
+          failures.append("-errno").append(((android.system.ErrnoException) why.getCause()).errno);
+        failures.append(" ");
       }
       i++;
     }

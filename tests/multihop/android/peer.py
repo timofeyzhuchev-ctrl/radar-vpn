@@ -2,6 +2,8 @@
 
 from contextlib import contextmanager
 import json
+from pathlib import Path
+import tempfile
 import socket
 import socketserver
 import threading
@@ -45,7 +47,9 @@ class Stream(socketserver.StreamRequestHandler):
 
 
 class Peer:
-    def __init__(self, channel, marker, tcp, udp):
+    def __init__(self, channel, marker, tcp, udp, folder):
+        self.folder = Path(folder)
+        self.index = 0
         self.channel = channel
         self.marker = marker
         self.observed = []
@@ -76,6 +80,9 @@ class Peer:
         assert packet == ("RADAR-LAB-NIC-" + action).encode()
 
     def configure(self, exit_cfg):
+        # Disposable lab only. Classify exit routing locally, never emit logs.
+        self.index += 1
+        exit_cfg["log"] = dict(loglevel="warning", access=str(self.folder / str(self.index)))
         # Each listener is bound to loopback only. Only the controlled entry
         # may reach it through this exit. Keep the normal SOCKS DNS check.
         for network, server in self.dns.items():
@@ -97,6 +104,9 @@ class Peer:
             self.send("blocked" if blocked else "live", http.server_port, sha)
         except Exception:
             print("observer sink counts", len(http.observed) - before, len(self.observed) - count)
+            events = b"".join(f.read_bytes() for f in self.folder.iterdir())
+            for tag in (b"observer-tcp", b"observer-udp", b"resolver", b"reject", b"forward"):
+                print("exit route count", tag.decode(), events.count(tag))
             raise
         expected = [] if blocked else [("127.0.0.3", i) for i in range(4)]
         assert sorted(self.observed[count:]) == expected, "DNS path mismatch"
@@ -105,7 +115,8 @@ class Peer:
 
 @contextmanager
 def observer(mapped):
-    with socket.socket() as listener, socket.socket(type=socket.SOCK_DGRAM) as marker, \
+    with tempfile.TemporaryDirectory() as folder, \
+            socket.socket() as listener, socket.socket(type=socket.SOCK_DGRAM) as marker, \
             socketserver.ThreadingTCPServer((lab.LO, 0), Stream) as tcp, \
             socketserver.UDPServer((lab.LO, 0), Datagram) as udp:
         listener.bind((lab.LO, 0))
@@ -120,7 +131,7 @@ def observer(mapped):
             with mapped(port, local=True):
                 shell("am", "start", "-n", APP + "/.Observer", "--ei", "port", str(port))
                 with listener.accept()[0] as channel:
-                    peer = Peer(channel, marker, tcp, udp)
+                    peer = Peer(channel, marker, tcp, udp, folder)
                     peer.boundary("begin")
                     yield peer
                     peer.boundary("end")
