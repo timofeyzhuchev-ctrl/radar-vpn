@@ -312,6 +312,25 @@ SEARCH_KEY = "radar:personal:tg-search"
 REPORT_KEY = SEARCH_KEY + ":report"
 
 
+def trial_candidates():
+    """Optional public handles for read-only lookups, never provider grants."""
+    names = re.split(r"[,\s]+", os.getenv("RADAR_TRIAL_CANDIDATES", ""))
+    return tuple(dict.fromkeys(
+        name.removeprefix("@").lower() for name in names
+        if re.fullmatch(r"@?[a-z0-9_]{2,29}bot", name, re.I | re.ASCII)
+    ))[:128]
+
+
+async def next_candidate(skip):
+    names = [n for n in trial_candidates() if "bot:" + n not in skip]
+    if not names:
+        return None
+    # Called only inside the acquired search window. Reloads and cache hits
+    # do not consume a turn. The shared cursor survives worker restarts.
+    turn = await secure.remote.incr(SEARCH_KEY + ":cursor")
+    return names[(turn - 1) % len(names)]
+
+
 def public_trial(target, profile):
     """A public description for manual inspection, never a grant to activate."""
     name = getattr(target, "username", "") or ""
@@ -341,7 +360,7 @@ async def discover_for_claim(db, *, report=None):
                 report.update(json.loads(secure.box().decrypt(cached)))
             report["cached"] = True
         logging.warning("radar individual_discovery recent")
-        return providers()
+        return providers(include_listed=report is not None)
     await db.delete(REPORT_KEY)
     slot = int(time.time() // (180 if report is not None else 900))
     terms = tg_metrics.TRIAL_TERMS
@@ -370,7 +389,7 @@ async def discover_for_claim(db, *, report=None):
             report["interrupted"] = True
         tg_metrics.count("error")
         logging.warning("radar individual_discovery interrupted reason=error")
-    ready = providers()
+    ready = providers(include_listed=report is not None)
     logging.warning(
         "radar individual_discovery compatible=%d pending_menus=%d",
         len(ready),
@@ -390,12 +409,14 @@ async def discover_for_claim(db, *, report=None):
     return ready or menus
 
 
-def providers():
+def providers(*, include_listed=False):
     if not enabled():
         return []
     from . import discovery
 
     blocked = {name.casefold() for name in discovery.blocked}
+    if not include_listed:
+        blocked.update("bot:" + name for name in trial_candidates())
     return [
         p
         for p in reversed(list(directory.values()))
@@ -732,7 +753,7 @@ async def exchange(partner, body, first, *, record=None, save=None):
                 and (
                     not first
                     or partner.get("single") == "start"
-                    or partner in providers()
+                    or partner in providers(include_listed=True)
                 )
                 and "bot:" + partner["username"]
                 not in {v.casefold() for v in discovery.blocked}

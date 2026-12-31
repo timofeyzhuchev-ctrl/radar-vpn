@@ -26,6 +26,11 @@ ol{padding-left:24px}li::marker{color:var(--a);font-weight:bold}#found:not(:empt
 #profileUrl{border:1px solid var(--line);padding:12px;border-radius:12px;width:100%;font-size:16px;background:var(--bg);color:var(--ink);margin:10px 0}
 #cascade details{margin-bottom:0;padding:12px;border-radius:16px}
 #botLinks a{margin-top:8px;overflow-wrap:anywhere}#trialState{white-space:pre-line}#telegramSearch+small{display:block;text-align:center;margin:9px 0 14px}#trial [hidden]{display:none}#trial{scroll-margin:12px}#trialState:empty{display:none}
+#myBots{padding:13px;border-radius:16px;margin:12px 0 0}
+#myBots select,#myBots textarea{font-size:16px;text-align:left;width:100%;margin:9px 0}
+#myBots textarea{border:1px solid var(--line);border-radius:12px;color:var(--ink);background:var(--bg);padding:10px}
+#myBots label{display:block;padding:10px 0;font-size:14px}#myBots input{accent-color:var(--a);width:18px;height:18px;vertical-align:middle}
+#myBots output:empty{display:none}
 </style></head>
 <body><main><header><b><img width="34" height="34" src="/radar.png" alt="">RADAR</b><a href="/">Все платформы</a></header>
 <div class="c"><h1>VPN для iPhone и iPad</h1><a href="#cascade">Каскад в sing-box ↓</a>
@@ -43,6 +48,19 @@ ol{padding-left:24px}li::marker{color:var(--a);font-weight:bold}#found:not(:empt
  </div>
  <a hidden class="link" id="trialMain" href="https://radar-vpn-hub.onrender.com/iphone#trial">Открыть на основном сайте</a>
  <output id="trialState" role="status"></output>
+ <details id="myBots">
+  <summary>Мои боты Telegram<span id="botCount"></span></summary>
+  <p>Выбери одного бота. RADAR откроет его профиль без команды запуска. Проверь условия у самого бота. Не отправляй коды входа и данные карты.</p>
+  <div id="botChoice" hidden>
+   <select id="myBot" aria-label="Бот Telegram"></select>
+   <a class="link" id="openBot" rel="noopener noreferrer">Открыть в Telegram ↗</a>
+   <label><input type="checkbox" id="botUsed"> Я уже брал здесь пробник</label>
+  </div>
+  <small>Список и отметки хранятся только в этом браузере. Добавляй имена через пробел или с новой строки.</small>
+  <textarea id="botNames" aria-label="Имена ботов" placeholder="@ExampleBot" rows="3" maxlength="4096" autocapitalize="none" autocorrect="off" spellcheck="false"></textarea>
+  <button id="saveBots">Сохранить список</button>
+  <output id="botNote" role="status"></output>
+ </details>
  <div id="manualBots" hidden>
   <p>Эти боты упоминают пробный доступ. Проверь условия в Telegram. Выдача не подтверждена. Не передавай коды входа и данные карты.</p>
   <div id="botLinks"></div>
@@ -300,6 +318,73 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
 </script>
 <script>
 (() => {
+ // Personal bookmarks are local. Never pass handles from a URL to the server.
+ const key='radar.botBookmarks.v1', select=el('myBot'),used=el('botUsed'),edit=el('botNames'),note=el('botNote');
+ const seen=new Set();
+ function parse(text){
+  const items=new Map();
+  for(const raw of text.split(/[,\s]+/).filter(Boolean)){
+   const name=raw.replace(/^@/,'');
+   if(!/^[a-z0-9_]{2,29}bot$/i.test(name))throw Error();
+   items.set(name.toLowerCase(),name);
+   if(items.size>100)throw Error();
+  }
+  return items;
+ }
+ let names=new Map();
+ function showChoice(){
+  const name=names.get(select.value);
+  el('botChoice').hidden=!name;
+  el('openBot').removeAttribute('href');
+  if(name)el('openBot').href='https://t.me/'+name;
+  used.checked=seen.has(select.value);
+ }
+ function render(chosen){
+  select.replaceChildren();
+  for(const [id,name] of names)select.add(new Option((seen.has(id)?'✓ ':'')+'@'+name,id));
+  select.value=names.has(chosen)?chosen:[...names.keys()].find(id=>!seen.has(id))||select.value;
+  el('botCount').textContent=names.size?' · '+names.size:'';
+  edit.value=[...names.values()].map(name=>'@'+name).join('\n');
+  showChoice();
+ }
+ function save(){
+  try{
+   localStorage.setItem(key,JSON.stringify({names:[...names.values()],used:[...names.keys()].filter(id=>seen.has(id))}));
+   note.textContent='Сохранено в этом браузере.';
+  }catch{note.textContent='Хранилище недоступно. Список останется только до закрытия страницы.'}
+ }
+ try{
+  const saved=JSON.parse(localStorage.getItem(key));
+  if(saved){names=parse(saved.names.join(','));for(const id of saved.used)if(names.has(id))seen.add(id)}
+ }catch{}
+ select.onchange=showChoice;
+ used.onchange=()=>{
+  if(used.checked)seen.add(select.value);else seen.delete(select.value);
+  select.selectedOptions[0].textContent=(used.checked?'✓ ':'')+'@'+names.get(select.value);
+  save();
+ };
+ el('saveBots').onclick=()=>{
+  try{names=parse(edit.value)}catch{note.textContent='Проверь имена. Нужны @имена с окончанием bot, до 100 штук.';return}
+  render(select.value);save();
+ };
+ function importNames(){
+  if(!location.hash.startsWith('#bots='))return;
+  const text=location.hash.slice(6);
+  history.replaceState(null,'',location.pathname+location.search+'#myBots');
+  el('myBots').open=true;
+  try{
+   if(text.length>4096)throw Error();
+   names=parse([...names.values(),decodeURIComponent(text)].join(','));
+   render();
+   note.textContent='Нажми «Сохранить список», чтобы оставить ботов в этом браузере.';
+  }catch{note.textContent='Не удалось прочитать список. Проверь имена ботов.'}
+  el('myBots').scrollIntoView();
+ }
+ render();importNames();window.addEventListener('hashchange',importNames);
+})();
+</script>
+<script>
+(() => {
  const telegram=el('telegramSearch'),start=el('newTrial'), status=el('trialStatus'), actions=el('trialActions');
  const consent=el('trialConfirm'), message=el('trialState'), result=el('trialResult'), file=el('trialFile');
  const key='radar.trial.installation';
@@ -312,6 +397,8 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
   if(Number.isInteger(r.found)){
    lines.push((r.cached?'Последний поиск. ':'')+'Найдено ботов — '+r.found+', проверено — '+r.reviewed+'.');
   }
+  if(r.listed==='reviewed')lines.push('Проверено описание одного бота из очереди RADAR.');
+  if(r.listed==='missing')lines.push('Очередной бот из списка RADAR недоступен для проверки.');
   if(r.limited)lines.push('Telegram временно ограничил поиск.');
   else if(r.interrupted||r.errors)lines.push('Поиск завершён не полностью. Часть профилей не удалось проверить.');
   else if(!r.complete)lines.push('Поиск на сервере уже запускался. Новый запрос пока недоступен.');
@@ -421,7 +508,8 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
    if(data.phase==='telegram_empty'){searchResult(data);return;}
    telegramConsent=action==='telegram_search'&&data.phase==='telegram_found';
    if(telegramConsent||(action==='prepare'&&['none','expired'].includes(data.phase))){
-    message.textContent=telegramConsent?'В Telegram найден подходящий бот. Выдачу подтвердит провайдер.':'';
+    const bot=data.listedBot;
+    message.textContent=!telegramConsent?'':bot?'Запросить пробник у @'+bot+'? Команда запуска может сразу активировать доступ.':'В Telegram найден подходящий бот. Выдачу подтвердит провайдер.';
     actions.hidden=true;consent.hidden=false;el('cancelTrial').focus();return;
    }
    message.textContent=({

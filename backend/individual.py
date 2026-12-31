@@ -353,6 +353,13 @@ async def locked(db, key, owner, partners, action, country):
         return None
 
 
+def telegram_offer(item):
+    offer = {"phase": "telegram_found", "servers": []}
+    if item.get("username") in bot_partner.trial_candidates():
+        offer["listedBot"] = item["username"]
+    return offer
+
+
 async def perform(db, key, owner, partners, action, country):
     box = secure.box()
     encoded = await db.get(key)
@@ -367,7 +374,7 @@ async def perform(db, key, owner, partners, action, country):
         saved = await db.get(candidate_key)
         if action == "telegram_search":
             if saved:
-                return {"phase": "telegram_found", "servers": []}
+                return telegram_offer(json.loads(box.decrypt(saved)))
             if secure.cooldown > time.time():
                 return {"phase": "telegram_empty", "servers": [], "search": {"limited": True},
                         "retryAfter": int(secure.cooldown - time.time()) + 1}
@@ -384,7 +391,7 @@ async def perform(db, key, owner, partners, action, country):
                 if await db.exists(marker):
                     continue
                 await db.set(candidate_key, box.encrypt(json.dumps(item).encode()), ex=300)
-                return {"phase": "telegram_found", "servers": []}
+                return telegram_offer(item)
             wait = max(0, await db.ttl(bot_partner.SEARCH_KEY), int(secure.cooldown - time.time() + 1))
             return {"phase": "telegram_empty", "retryAfter": wait, "servers": [], "search": report}
         if not saved:
@@ -394,7 +401,7 @@ async def perform(db, key, owner, partners, action, country):
             return {"phase": "busy", "servers": []}
         await db.delete(candidate_key)
         if (item.get("kind") != "telegram" or not bot_partner.separate(item)
-                or (item.get("single") != "start" and item not in bot_partner.providers())):
+                or (item.get("single") != "start" and item not in bot_partner.providers(include_listed=True))):
             return {"phase": "telegram_stale", "servers": []}
         partners = [item]
         action = "claim"

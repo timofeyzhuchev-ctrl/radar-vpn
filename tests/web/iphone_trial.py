@@ -44,7 +44,14 @@ def exercise(browser, device):
         return route.fulfill(json={"servers": [], "countries": {}})
 
     context.route("**/*", respond)
-    page.goto(url)
+    page.goto(url + "#bots=FirstBot,SecondBot,FirstBot")
+    expect(page.locator("#myBot option")).to_have_count(2)
+    expect(page.locator("#openBot")).to_have_attribute("href", "https://t.me/FirstBot")
+    page.locator("#saveBots").click()
+    page.locator("#botUsed").check()
+    page.reload()
+    expect(page.locator("#openBot")).to_have_attribute("href", "https://t.me/SecondBot")
+    assert "FirstBot" not in page.url
     assert not calls
     click = page.locator
     start, status = click("#newTrial"), click("#trialStatus")
