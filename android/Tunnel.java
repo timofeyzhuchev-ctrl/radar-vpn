@@ -175,8 +175,8 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
         new Builder()
             .setSession("Radar VPN")
             .setMtu(1500)
-            .addAddress("172.28.8.2", 30)
-            .addAddress("fd52:ab01:23::2", 126)
+            .addAddress(TunReadiness.V4, 30)
+            .addAddress(TunReadiness.V6, 126)
             .addRoute("0.0.0.0", 0)
             .addRoute("::", 0)
             .addDnsServer("1.1.1.1");
@@ -265,6 +265,16 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
     core = Libv2ray.newCoreController(this);
     core.startLoop(cfg.toString(), device ? tun.getFd() : 0);
     if (!core.getIsRunning()) throw new Net.Failure("Ошибка ядра VPN");
+  }
+
+  // Called on the VPN worker, outside the native start/stop monitor. A local
+  // socket probe supplements the exit and DNS tests, never replaces them.
+  boolean awaitCascadeRoutes(long deadline) throws InterruptedException, Net.Failure {
+    boolean ready = TunReadiness.ready(() -> stopped, deadline);
+    if (stopped) throw new InterruptedException();
+    if (tun == null || !tun.getFileDescriptor().valid() || core == null || !core.getIsRunning())
+      throw new Net.Failure("Туннель остановился при подключении");
+    return ready;
   }
 
   static JSONObject listener(int port, String password) throws Exception {
@@ -673,6 +683,17 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
               Direct.dns(port, password);
             }
             if (!Net.ip(exit).equals(ip)) throw new Net.Failure("IP изменился при запуске");
+            if (chain) {
+              state = "Проверка маршрутов IPv4 и IPv6";
+              long deadline = disconnectAt > 0 ? Math.min(waitUntil, disconnectAt) : waitUntil;
+              if (!awaitCascadeRoutes(deadline)) {
+                // A local route timeout says nothing about the provider. Keep the
+                // guard, do not blacklist the pair or spin through other servers.
+                failure = disconnectAt > 0 && SystemClock.elapsedRealtime() >= disconnectAt
+                    ? "Таймер · VPN отключён" : "Маршруты IPv4 и IPv6 не готовы";
+                return;
+              }
+            }
             if (!Net.valid(x)) throw new Net.Failure("Срок проверки истёк");
             if (stopped) return;
             if (chain && !MultiHop.matches(x, direction, MultiHop.filter(prefs, direction)))
