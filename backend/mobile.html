@@ -25,12 +25,8 @@ ol{padding-left:24px}li::marker{color:var(--a);font-weight:bold}#found:not(:empt
 #candidateNote{display:block}#chainQr{max-width:100%;height:auto;margin-top:14px}
 #profileUrl{border:1px solid var(--line);padding:12px;border-radius:12px;width:100%;font-size:16px;background:var(--bg);color:var(--ink);margin:10px 0}
 #cascade details{margin-bottom:0;padding:12px;border-radius:16px}
-#botLinks a{margin-top:8px;overflow-wrap:anywhere}#trialState{white-space:pre-line}#telegramSearch+small{display:block;text-align:center;margin:9px 0 14px}#trial [hidden]{display:none}#trial{scroll-margin:12px}#trialState:empty{display:none}
-#myBots{padding:13px;border-radius:16px;margin:12px 0 0}
-#myBots select,#myBots textarea{font-size:16px;text-align:left;width:100%;margin:9px 0}
-#myBots textarea{border:1px solid var(--line);border-radius:12px;color:var(--ink);background:var(--bg);padding:10px}
-#myBots label{display:block;padding:10px 0;font-size:14px}#myBots input{accent-color:var(--a);width:18px;height:18px;vertical-align:middle}
-#myBots output:empty{display:none}
+#trialState{white-space:pre-line}#trial [hidden],#trialState:empty{display:none}#trial{scroll-margin:12px}
+#trialActions small{display:block;text-align:center;margin:9px 0}
 </style></head>
 <body><main><header><b><img width="34" height="34" src="/radar.png" alt="">RADAR</b><a href="/">Все платформы</a></header>
 <div class="c"><h1>VPN для iPhone и iPad</h1><a href="#cascade">Каскад в sing-box ↓</a>
@@ -39,32 +35,12 @@ ol{padding-left:24px}li::marker{color:var(--a);font-weight:bold}#found:not(:empt
  <h2 id="trialTitle">Пробный доступ</h2>
  <p>Один сервер для <a href="https://apps.apple.com/app/sing-box-mt/id6785326793" rel="noreferrer">sing-box MT</a>. Бесплатный пробник зависит от условий провайдера.</p>
  <div id="trialActions">
-  <button id="telegramSearch" class="go">Найти пробник в Telegram</button>
-  <small>Поиск без активации. Вход в Telegram не нужен.</small>
-  <div class="row">
-  <button id="newTrial">Новый пробник</button>
+  <button id="newTrial" class="go">Новый пробник</button>
+  <small>RADAR выберет одного бота из заданного списка. Активация только после подтверждения.</small>
   <button id="trialStatus" hidden>Проверить статус</button>
-  </div>
  </div>
  <a hidden class="link" id="trialMain" href="https://radar-vpn-hub.onrender.com/iphone#trial">Открыть на основном сайте</a>
  <output id="trialState" role="status"></output>
- <details id="myBots">
-  <summary>Мои боты Telegram<span id="botCount"></span></summary>
-  <p>Выбери одного бота. RADAR откроет его профиль без команды запуска. Проверь условия у самого бота. Не отправляй коды входа и данные карты.</p>
-  <div id="botChoice" hidden>
-   <select id="myBot" aria-label="Бот Telegram"></select>
-   <a class="link" id="openBot" rel="noopener noreferrer">Открыть в Telegram ↗</a>
-   <label><input type="checkbox" id="botUsed"> Я уже брал здесь пробник</label>
-  </div>
-  <small>Список и отметки хранятся только в этом браузере. Добавляй имена через пробел или с новой строки.</small>
-  <textarea id="botNames" aria-label="Имена ботов" placeholder="@ExampleBot" rows="3" maxlength="4096" autocapitalize="none" autocorrect="off" spellcheck="false"></textarea>
-  <button id="saveBots">Сохранить список</button>
-  <output id="botNote" role="status"></output>
- </details>
- <div id="manualBots" hidden>
-  <p>Эти боты упоминают пробный доступ. Проверь условия в Telegram. Выдача не подтверждена. Не передавай коды входа и данные карты.</p>
-  <div id="botLinks"></div>
- </div>
  <div id="trialConfirm" hidden>
   <p>Запросить один бесплатный пробник? Срок может начаться сразу. Для повторного доступа используй этот же браузер и сохрани данные сайта.</p>
   <div class="row"><button id="cancelTrial">Отмена</button><button id="claimTrial" class="go">Активировать</button></div>
@@ -318,109 +294,26 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
 </script>
 <script>
 (() => {
- // Personal bookmarks are local. Never pass handles from a URL to the server.
- const key='radar.botBookmarks.v1', select=el('myBot'),used=el('botUsed'),edit=el('botNames'),note=el('botNote');
- const seen=new Set();
- function parse(text){
-  const items=new Map();
-  for(const raw of text.split(/[,\s]+/).filter(Boolean)){
-   const name=raw.replace(/^@/,'');
-   if(!/^[a-z0-9_]{2,29}bot$/i.test(name))throw Error();
-   items.set(name.toLowerCase(),name);
-   if(items.size>100)throw Error();
-  }
-  return items;
- }
- let names=new Map();
- function showChoice(){
-  const name=names.get(select.value);
-  el('botChoice').hidden=!name;
-  el('openBot').removeAttribute('href');
-  if(name)el('openBot').href='https://t.me/'+name;
-  used.checked=seen.has(select.value);
- }
- function render(chosen){
-  select.replaceChildren();
-  for(const [id,name] of names)select.add(new Option((seen.has(id)?'✓ ':'')+'@'+name,id));
-  select.value=names.has(chosen)?chosen:[...names.keys()].find(id=>!seen.has(id))||select.value;
-  el('botCount').textContent=names.size?' · '+names.size:'';
-  edit.value=[...names.values()].map(name=>'@'+name).join('\n');
-  showChoice();
- }
- function save(){
-  try{
-   localStorage.setItem(key,JSON.stringify({names:[...names.values()],used:[...names.keys()].filter(id=>seen.has(id))}));
-   note.textContent='Сохранено в этом браузере.';
-  }catch{note.textContent='Хранилище недоступно. Список останется только до закрытия страницы.'}
- }
- try{
-  const saved=JSON.parse(localStorage.getItem(key));
-  if(saved){names=parse(saved.names.join(','));for(const id of saved.used)if(names.has(id))seen.add(id)}
- }catch{}
- select.onchange=showChoice;
- used.onchange=()=>{
-  if(used.checked)seen.add(select.value);else seen.delete(select.value);
-  select.selectedOptions[0].textContent=(used.checked?'✓ ':'')+'@'+names.get(select.value);
-  save();
- };
- el('saveBots').onclick=()=>{
-  try{names=parse(edit.value)}catch{note.textContent='Проверь имена. Нужны @имена с окончанием bot, до 100 штук.';return}
-  render(select.value);save();
- };
- function importNames(){
-  if(!location.hash.startsWith('#bots='))return;
-  const text=location.hash.slice(6);
-  history.replaceState(null,'',location.pathname+location.search+'#myBots');
-  el('myBots').open=true;
-  try{
-   if(text.length>4096)throw Error();
-   names=parse([...names.values(),decodeURIComponent(text)].join(','));
-   render();
-   note.textContent='Нажми «Сохранить список», чтобы оставить ботов в этом браузере.';
-  }catch{note.textContent='Не удалось прочитать список. Проверь имена ботов.'}
-  el('myBots').scrollIntoView();
- }
- render();importNames();window.addEventListener('hashchange',importNames);
-})();
-</script>
-<script>
-(() => {
- const telegram=el('telegramSearch'),start=el('newTrial'), status=el('trialStatus'), actions=el('trialActions');
+ if(location.hash.startsWith('#bots='))history.replaceState(null,'',location.pathname+location.search+'#trial');
+ const start=el('newTrial'), status=el('trialStatus'), actions=el('trialActions');
  const consent=el('trialConfirm'), message=el('trialState'), result=el('trialResult'), file=el('trialFile');
  const key='radar.trial.installation';
  if(location.hostname==='radar-vpn-reserve.onrender.com'){
   actions.hidden=true;el('trialMain').hidden=false;return;
  }
- let busy=false, expiry=0, controller, timer,telegramConsent=false,retryTimer;
+ let busy=false, expiry=0, controller, timer,retryTimer;
  function searchResult(data){
-  const r=data.search||{}, lines=[];
-  if(Number.isInteger(r.found)){
-   lines.push((r.cached?'Последний поиск. ':'')+'Найдено ботов — '+r.found+', проверено — '+r.reviewed+'.');
-  }
-  if(r.listed==='reviewed')lines.push('Проверено описание одного бота из очереди RADAR.');
-  if(r.listed==='missing')lines.push('Очередной бот из списка RADAR недоступен для проверки.');
-  if(r.limited)lines.push('Telegram временно ограничил поиск.');
-  else if(r.interrupted||r.errors)lines.push('Поиск завершён не полностью. Часть профилей не удалось проверить.');
-  else if(!r.complete)lines.push('Поиск на сервере уже запускался. Новый запрос пока недоступен.');
-  else lines.push('В этой выборке нет пробника для автоматической выдачи.');
-  const reasons=[];
-  for(const [field,label] of [['restricted','ограничения в описании'],['existing','уже использованы или есть диалог'],['unsupported','неподдерживаемый формат'],['paid','признаки оплаты в названии']]){
-   if(r[field]>0)reasons.push(label+' — '+r[field]);
-  }
-  if(reasons.length)lines.push(reasons.join(' · '));
-  for(const name of (r.publicBots||[]).slice(0,3)){
-   if(typeof name!=='string'||!/^[a-z0-9_]{2,29}bot$/i.test(name))continue;
-   const a=document.createElement('a');
-   a.className='link';a.href='https://t.me/'+name;a.rel='noopener noreferrer';
-   a.textContent='Проверить @'+name+' в Telegram';el('botLinks').append(a);
-  }
-  el('manualBots').hidden=!el('botLinks').childElementCount;
-  message.textContent=lines.join('\n');
+  const r=data.search||{};
+  message.textContent=r.limited?'Telegram временно ограничил запросы.':
+   r.empty?'Список доступных ботов пуст.':
+   r.recent?'Предыдущая проверка только что завершилась.':
+   r.interrupted||r.errors?'Telegram не ответил. Попробуй ещё раз.':
+   'Пока нет подходящего пробника. Следующая проверка продолжит очередь.';
   const end=Date.now()+1000*Number(data.retryAfter||0);
   function countdown(){
    const left=Math.ceil((end-Date.now())/1000);
-   telegram.disabled=left>0;
-   telegram.textContent=left>0?'Новый поиск через '+Math.floor(left/60)+':'+String(left%60).padStart(2,'0'):'Найти пробник в Telegram';
+   start.disabled=left>0;
+   start.textContent=left>0?'Повторить через '+Math.floor(left/60)+':'+String(left%60).padStart(2,'0'):'Новый пробник';
    retryTimer=left>0?setTimeout(countdown,1000):null;
   }
   countdown();
@@ -454,8 +347,7 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
   return out;
  }
  function clear(){
-  clearTimeout(retryTimer);retryTimer=null;telegram.textContent='Найти пробник в Telegram';
-  el('manualBots').hidden=true;el('botLinks').replaceChildren();
+  clearTimeout(retryTimer);retryTimer=null;start.textContent='Новый пробник';
   clearTimeout(timer);expiry=0;
   if(file.hasAttribute('href'))URL.revokeObjectURL(file.href);
   file.removeAttribute('href');result.hidden=true;
@@ -488,7 +380,7 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
   try{
    const response=await fetch('/v2/access',{method:'POST',cache:'no-store',credentials:'omit',
     redirect:'error',signal:ctl.signal,headers:{'Content-Type':'application/json',Authorization:'Bearer '+id},
-    body:JSON.stringify(['claim','telegram_claim'].includes(action)?{action,confirm:true}:{action})});
+    body:JSON.stringify(action==='telegram_claim'?{action,confirm:true}:{action})});
    if(response.status===429)return {phase:'busy'};
    if(!response.ok)throw Error();
    return await response.json();
@@ -497,25 +389,23 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
  async function run(action){
   if(busy)return;
   busy=true;clear();consent.hidden=true;actions.hidden=false;
-  telegram.disabled=status.disabled=start.disabled=true;
-  message.textContent=action==='telegram_search'?'Ищем пробник в Telegram…':
-   action==='telegram_claim'?'Запрашиваем пробник в Telegram…':action==='claim'?'Ищем один пробник…':'Проверяем доступ…';
+  status.disabled=start.disabled=true;
+  message.textContent=action==='telegram_search'?'Проверяем очередь ботов…':
+   action==='telegram_claim'?'Запрашиваем пробник в Telegram…':'Проверяем доступ…';
   try{
    const id=navigator.locks?await navigator.locks.request(key,installation):installation();
    status.hidden=false;
-   const data=await request(action==='prepare'?'status':action,id);
+   const data=await request(action,id);
    if(data.phase==='active'){show(data);return;}
    if(data.phase==='telegram_empty'){searchResult(data);return;}
-   telegramConsent=action==='telegram_search'&&data.phase==='telegram_found';
-   if(telegramConsent||(action==='prepare'&&['none','expired'].includes(data.phase))){
-    const bot=data.listedBot;
-    message.textContent=!telegramConsent?'':bot?'Запросить пробник у @'+bot+'? Команда запуска может сразу активировать доступ.':'В Telegram найден подходящий бот. Выдачу подтвердит провайдер.';
+   if(action==='telegram_search'&&data.phase==='telegram_found'){
+    message.textContent='';
     actions.hidden=true;consent.hidden=false;el('cancelTrial').focus();return;
    }
    message.textContent=({
-    telegram_stale:'Предложение устарело. Повтори поиск в Telegram.',
-    telegram_offline:'Поиск в Telegram сейчас отключён. Попробуй позже.',
-    none:['claim','telegram_claim'].includes(action)?'Сейчас нет доступных предложений. Попробуй позже.':'Активного пробника нет.',
+    telegram_stale:'Предложение устарело. Нажми «Новый пробник» ещё раз.',
+    telegram_offline:'Подключение к Telegram недоступно. Попробуй позже.',
+    none:action==='telegram_claim'?'Бот не предложил бесплатный доступ. Нажми «Новый пробник» для следующего.':'Активного пробника нет.',
     expired:'Пробник закончился. Нового предложения пока нет.',
     checking:'Проверка продолжается. Нажми «Проверить статус» через минуту.',
     busy:'Слишком много запросов. Проверь статус через минуту.',
@@ -523,17 +413,16 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
    })[data.phase]||'Не удалось проверить доступ.';
   }catch{
    message.textContent=status.hidden?'Для пробника нужен доступ к хранилищу сайта.':'Не удалось получить ответ. Проверь статус позже.';
-  }finally{busy=false;status.disabled=start.disabled=false;if(!retryTimer)telegram.disabled=false}
+  }finally{busy=false;status.disabled=false;if(!retryTimer)start.disabled=false}
  }
  try{status.hidden=!localStorage.getItem(key)}catch{}
- telegram.onclick=()=>run('telegram_search');
- start.onclick=()=>run('prepare');
+ start.onclick=()=>run('telegram_search');
  status.onclick=()=>run('status');
- el('claimTrial').onclick=()=>{if(!consent.hidden)run(telegramConsent?'telegram_claim':'claim')};
- el('cancelTrial').onclick=()=>{consent.hidden=true;actions.hidden=false;(telegramConsent?telegram:start).focus()};
+ el('claimTrial').onclick=()=>{if(!consent.hidden)run('telegram_claim')};
+ el('cancelTrial').onclick=()=>{consent.hidden=true;actions.hidden=false;start.focus()};
  file.onclick=e=>{if(Date.now()>=expiry){e.preventDefault();checkExpiry()}};
  window.addEventListener('pagehide',()=>{
-  controller?.abort();clear();telegram.disabled=false;message.textContent='';actions.hidden=false;consent.hidden=true;
+  controller?.abort();clear();start.disabled=false;message.textContent='';actions.hidden=false;consent.hidden=true;
  });
 })();
 </script>

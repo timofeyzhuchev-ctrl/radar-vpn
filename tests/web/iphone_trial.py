@@ -45,12 +45,8 @@ def exercise(browser, device):
 
     context.route("**/*", respond)
     page.goto(url + "#bots=FirstBot,SecondBot,FirstBot")
-    expect(page.locator("#myBot option")).to_have_count(2)
-    expect(page.locator("#openBot")).to_have_attribute("href", "https://t.me/FirstBot")
-    page.locator("#saveBots").click()
-    page.locator("#botUsed").check()
-    page.reload()
-    expect(page.locator("#openBot")).to_have_attribute("href", "https://t.me/SecondBot")
+    assert not page.locator("#myBots,#manualBots,#telegramSearch,a[href*='t.me/']").count()
+    reply = {"phase": "telegram_found", "listedBot": "PrivateBot"}
     assert "FirstBot" not in page.url
     assert not calls
     click = page.locator
@@ -59,14 +55,15 @@ def exercise(browser, device):
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     start.click()
     click("#cancelTrial").click()
-    assert calls == [{"action": "status"}]
+    assert calls == [{"action": "telegram_search"}]
+    assert "PrivateBot" not in page.content()
     start.click()
     claim = click("#claimTrial")
     claim.wait_for()
     reply = {"phase": "checking"}
     claim.evaluate("b=>{b.click();b.click()}")
     expect(click("#trialState")).to_contain_text("продолжается")
-    assert calls[-1] == {"action": "claim", "confirm": True}
+    assert calls[-1] == {"action": "telegram_claim", "confirm": True}
     for phase, text in (("none", "нет"), ("unavailable", "нет проверенного"),
                         ("expired", "закончился"), ("offline", "получить ответ")):
         reply = "offline" if phase == "offline" else dict(phase=phase)
@@ -93,7 +90,7 @@ def exercise(browser, device):
             subprocess.run(["sing-box", "check", "-c", str(path)], check=True)
         assert node["auth"] not in page.content()
         assert node["auth"] not in page.evaluate("JSON.stringify(localStorage)")
-    assert len(tokens) == 1 and sum(c["action"] == "claim" for c in calls) == 1
+    assert len(tokens) == 1 and sum(c["action"] == "telegram_claim" for c in calls) == 1
     page.goto(url.replace("radar.test", "radar-vpn-reserve.onrender.com"))
     expect(start).to_be_hidden()
     expect(click("#trialMain")).to_be_visible()

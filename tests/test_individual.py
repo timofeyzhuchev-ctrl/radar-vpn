@@ -665,35 +665,48 @@ class Individual(unittest.IsolatedAsyncioTestCase):
         tg.send_message.assert_awaited_once()
         self.send.assert_not_awaited()
 
-    async def test_iphone_rotates_one_exact_candidate_without_start(self):
-        tg = self.telegram()
+    async def test_iphone_listed_only_skips_used_and_starts_one_after_consent(self):
+        tg = self.immediate_trial()
         self.enterContext(patch.dict(os.environ, RADAR_TRIAL_CANDIDATES=
-            "@FirstBot, firstbot https://invalid.invalid/ SecondBot"))
-        bots = [Item(id=14, username="FirstBot", bot=True),
-                Item(id=15, username="SecondBot", bot=True)]
-        reviews = []
+            "@FirstBot, firstbot https://invalid.invalid/ SecondBot ThirdBot"))
+        self.target.username = "SecondBot"
+        used = Item(id=14, username="FirstBot", bot=True)
+        await self.db.set("radar:v6:claimed:14", "1")
+        resolved = []
 
         def dispatch(req):
-            if isinstance(req, functions.contacts.SearchRequest):
-                return Item(chats=[], users=bots)
             if isinstance(req, functions.contacts.ResolveUsernameRequest):
-                return Item(users=[b for b in bots if b.username.lower() == req.username])
+                resolved.append(req.username)
+                return Item(users=[used if req.username == "firstbot" else self.target])
             self.assertIsInstance(req, functions.users.GetFullUserRequest)
-            reviews.append(req.id.id)
-            return Item(full_user=Item(about="WireGuard free trial", bot_info=None))
+            return Item(full_user=self.profile)
 
         tg.side_effect = dispatch
-        for index, candidate in enumerate(bots):
-            result = (await self.call(self.a, "telegram_search", False)).json()
-            self.assertEqual(result["phase"], "telegram_empty")
-            self.assertEqual(result["search"]["listed"], "reviewed")
-            self.assertEqual(result["search"]["publicBots"], [candidate.username])
-            await self.call(self.b, "telegram_search", False)
-            self.assertEqual(reviews, [b.id for b in bots[:index + 1]])
-            await self.db.delete(bot_partner.SEARCH_KEY)
-        self.assertEqual(await self.db.get(bot_partner.SEARCH_KEY + ":cursor"), b"2")
+        self.assertEqual(await secure.discover("vpn", set()), [])
+        for _ in range(2):
+            response = (await self.call(self.a, "telegram_search", False)).json()
+            self.assertEqual(response, {"phase": "telegram_found", "servers": []})
+        self.assertEqual(resolved, ["firstbot", "secondbot"])
         tg.send_message.assert_not_awaited()
-        tg.get_messages.assert_not_awaited()
+        self.assertEqual((await self.call(self.b, "telegram_claim")).json()["phase"], "telegram_stale")
+        result = (await self.call(self.a, "telegram_claim")).json()
+        self.assertEqual(result["phase"], "active")
+        self.assertEqual(tg.send_message.await_args.args, (self.target, "/start"))
+        await self.call(self.a, "telegram_claim")
+        tg.send_message.assert_awaited_once()
+        self.send.assert_not_awaited()
+
+    async def test_iphone_listed_only_rejects_stale_or_unlisted_bots(self):
+        tg = self.standard_bot()
+        self.assertEqual((await self.call(self.a, "telegram_search")).json()["phase"], "telegram_found")
+        tg.reset_mock()
+        with patch.dict(os.environ, RADAR_TRIAL_MODE="listed", RADAR_TRIAL_CANDIDATES=""):
+            self.assertEqual((await self.call(self.a, "telegram_claim")).json()["phase"], "telegram_stale")
+            result = (await self.call(self.b, "telegram_search", False)).json()
+            self.assertTrue(result["search"]["empty"])
+            self.assertEqual((await self.call(self.b)).json()["servers"], [])
+        tg.assert_not_awaited()
+        tg.send_message.assert_not_awaited()
 
     async def test_iphone_checks_beyond_first_three_profiles(self):
         tg = self.standard_bot()

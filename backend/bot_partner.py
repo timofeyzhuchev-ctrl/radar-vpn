@@ -158,9 +158,6 @@ def menu_candidate(target, profile):
         or any(
             getattr(target, f, False) for f in ("scam", "fake", "deleted", "restricted")
         )
-        or not re.search(
-            "vpn|впн", name + " " + (getattr(target, "first_name", "") or ""), re.I
-        )
     ):
         return None
     commands = getattr(getattr(profile, "bot_info", None), "commands", None) or []
@@ -172,6 +169,12 @@ def menu_candidate(target, profile):
         + " "
         + (getattr(info, "description", "") or "")
     )
+    label = name + " " + (getattr(target, "first_name", "") or "")
+    if not re.search("vpn|впн", label, re.I) and not (
+        name.lower() in trial_candidates()
+        and re.search("vpn|впн|vless|wireguard|hysteria", about, re.I)
+    ):
+        return None
     starts = [c.description for c in commands if c.command == "start"]
     # A free /start may return the entire subscription. The caller now reserves
     # this operation before opening the bot. Never follow a URL from its bio.
@@ -321,14 +324,97 @@ def trial_candidates():
     ))[:128]
 
 
-async def next_candidate(skip):
-    names = [n for n in trial_candidates() if "bot:" + n not in skip]
+LISTED_KEY = SEARCH_KEY + ":listed"
+
+
+def listed_only():
+    # An explicitly configured empty list must not fall back to global search.
+    return (os.getenv("RADAR_TRIAL_MODE") == "listed"
+            or "RADAR_TRIAL_CANDIDATES" in os.environ)
+
+
+def allowed_candidate(item):
+    return not listed_only() or item.get("username") in trial_candidates()
+
+
+async def listed_offers(db, report):
+    """Resolve exact handles only. Never start a conversation during selection."""
+    from . import discovery
+
+    blocked = {s.casefold() for s in discovery.blocked}
+    names = [n for n in trial_candidates() if "bot:" + n not in blocked]
     if not names:
-        return None
-    # Called only inside the acquired search window. Reloads and cache hits
-    # do not consume a turn. The shared cursor survives worker restarts.
-    turn = await secure.remote.incr(SEARCH_KEY + ":cursor")
-    return names[(turn - 1) % len(names)]
+        report["empty"] = True
+        return []
+    if not await db.set(LISTED_KEY, "1", nx=True, ex=15):
+        report["recent"] = True
+        return []
+    try:
+        async with asyncio.timeout(12), secure.lock:
+            if not enabled() or time.time() < secure.cooldown:
+                return []
+            tg = secure.client()
+            try:
+                await tg.connect()
+                if not await tg.is_user_authorized():
+                    secure.current = "expired"
+                    return []
+                secure.current = "online"
+                secure.checked = int(time.time())
+                # Skip unusable profiles, but return at most one eligible bot.
+                for _ in range(min(4, len(names))):
+                    turn = await db.incr(SEARCH_KEY + ":cursor")
+                    name = names[(turn - 1) % len(names)]
+                    try:
+                        res = await tg(functions.contacts.ResolveUsernameRequest(name))
+                    except (errors.UsernameInvalidError, errors.UsernameNotOccupiedError):
+                        continue
+                    matches = [u for u in res.users
+                               if (getattr(u, "username", "") or "").casefold() == name
+                               and getattr(u, "bot", False)
+                               and not any(getattr(u, flag, False)
+                                           for flag in ("scam", "fake", "deleted", "restricted"))]
+                    tg_metrics.results("", matches, True)
+                    if len(matches) != 1:
+                        continue
+                    target = matches[0]
+                    if not separate(dict(username=name, uid=target.id)):
+                        tg_metrics.count("blocked")
+                        continue
+                    tg_metrics.count("candidates")
+                    profile = (await tg(functions.users.GetFullUserRequest(target))).full_user
+                    tg_metrics.record_review(target.id)
+                    item = descriptor(target, profile)
+                    if not item:
+                        menu = menu_candidate(target, profile)
+                        if not menu:
+                            tg_metrics.count("unsupported")
+                            continue
+                        item = dict(menu, single="start")
+                    if item.get("single") and (
+                        await db.exists("radar:v6:claimed:" + str(target.id))
+                        or await db.exists("radar:personal:tg-inbox:" + str(target.id))
+                        or await tg.get_messages(target, limit=1)
+                    ):
+                        tg_metrics.count("existing")
+                        continue
+                    if item.get("single") == "start":
+                        tg_metrics.count("menu_candidate")
+                        return [item]
+                    if register(target, profile):
+                        tg_metrics.count("approved")
+                        return [directory[item["name"]]]
+                report["complete"] = True
+            finally:
+                await tg.disconnect()
+    except errors.FloodWaitError as exc:
+        await secure.backoff(exc.seconds)
+        tg_metrics.count("flood")
+        report["limited"] = True
+    except (TimeoutError, OSError, ValueError, errors.RPCError):
+        tg_metrics.count("error")
+        report["interrupted"] = True
+    return []
 
 
 def public_trial(target, profile):
@@ -353,6 +439,8 @@ async def discover_for_claim(db, *, report=None):
     if not enabled() or secure.lock.locked() or time.time() < secure.cooldown:
         logging.warning("radar individual_discovery busy_or_offline")
         return []
+    if listed_only():
+        return await listed_offers(db, report if report is not None else {})
     if not await db.set(SEARCH_KEY, "1", nx=True, ex=900):
         if report is not None:
             cached = await db.get(REPORT_KEY)
@@ -415,12 +503,13 @@ def providers(*, include_listed=False):
     from . import discovery
 
     blocked = {name.casefold() for name in discovery.blocked}
-    if not include_listed:
-        blocked.update("bot:" + name for name in trial_candidates())
+    if listed_only() and not include_listed:
+        return []
     return [
         p
         for p in reversed(list(directory.values()))
         if 0 <= time.time() - p["seen"] < MAX_AGE
+        and allowed_candidate(p)
         and separate(p)
         and "bot:" + p["username"] not in blocked
     ]
@@ -750,6 +839,7 @@ async def exchange(partner, body, first, *, record=None, save=None):
             return (
                 enabled()
                 and separate(partner)
+                and (not first or allowed_candidate(partner))
                 and (
                     not first
                     or partner.get("single") == "start"

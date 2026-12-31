@@ -353,6 +353,8 @@ async def discover(term, skip=None, *, individual_only=False, menus=None, report
     from . import trials, bot_partner, tg_metrics
 
     global current, checked
+    if bot_partner.listed_only():
+        return []  # No keyword lookups, including background and legacy callers.
     manual_search = individual_only and report is not None
     if manual_search:
         report.update(found=0, reviewed=0, existing=0, restricted=0, unsupported=0,
@@ -378,10 +380,9 @@ async def discover(term, skip=None, *, individual_only=False, menus=None, report
             out = []
             reviewed = 0
             entries = [*res.chats, *res.users]
-            listed = set(bot_partner.trial_candidates())
             if individual_only:
 
-                def public_bots(result, *, exact=None):
+                def public_bots(result):
                     return [
                         u
                         for u in result.users
@@ -392,8 +393,6 @@ async def discover(term, skip=None, *, individual_only=False, menus=None, report
                             for attr in ("scam", "fake", "deleted", "restricted")
                         )
                         and ("bot:" + u.username.casefold()) not in (skip or ())
-                        and (u.username.casefold() == exact if exact
-                             else u.username.casefold() not in listed)
                     ]
 
                 entries = public_bots(res)
@@ -413,29 +412,6 @@ async def discover(term, skip=None, *, individual_only=False, menus=None, report
                     logging.warning(
                         "radar individual_short_search matches=%d", len(entries)
                     )
-                # A supplied handle is only a lead. Resolve one exact match
-                # per explicit search, with the same checks and total budget.
-                preferred = None
-                if manual_search and listed:
-                    name = await bot_partner.next_candidate(skip or ())
-                    if name:
-                        report["listed"] = "missing"
-                        try:
-                            resolved = await tg(functions.contacts.ResolveUsernameRequest(name))
-                            match = public_bots(resolved, exact=name)
-                            tg_metrics.results("", match, True)
-                            if len(match) == 1:
-                                preferred = match[0].id
-                                entries.append(match[0])
-                                report["listed"] = "found"
-                        except (errors.UsernameInvalidError, errors.UsernameNotOccupiedError):
-                            pass
-                        except errors.FloodWaitError:
-                            raise
-                        except errors.RPCError:
-                            report["listed"] = "error"
-                            report["errors"] += 1
-                            tg_metrics.count("error")
                 # Rotate by actual reviews, even if the same bots change order
                 # or are returned by different phrases across worker restarts.
                 def review_key(entry):
@@ -452,8 +428,7 @@ async def discover(term, skip=None, *, individual_only=False, menus=None, report
                     def priority(u):
                         label = u.username + " " + (getattr(u, "first_name", "") or "")
                         signal = bool(re.search("trial|free|тест|пробн|бесплат", label, re.I))
-                        return (u.id != preferred, bool(last[u.id]), last[u.id],
-                                not signal if manual_search else False)
+                        return (bool(last[u.id]), last[u.id], not signal if manual_search else False)
                     entries.sort(key=priority)
             for entry in entries:
                 name = getattr(entry, "username", None)
@@ -464,8 +439,6 @@ async def discover(term, skip=None, *, individual_only=False, menus=None, report
                 ):
                     continue
                 if getattr(entry, "bot", False):
-                    if not manual_search and name.casefold() in listed:
-                        continue
                     kind = "bot"
                 elif getattr(entry, "broadcast", False):
                     kind = "channel"
@@ -501,8 +474,6 @@ async def discover(term, skip=None, *, individual_only=False, menus=None, report
                         tg_metrics.observe(name, profile)
                         if manual_search:
                             report["reviewed"] += 1
-                            if entry.id == preferred:
-                                report["listed"] = "reviewed"
                             if len(report["publicBots"]) < 3 and bot_partner.public_trial(entry, profile):
                                 report["publicBots"].append(name)
                         if bot_partner.enabled() and not trials.eligible(src):

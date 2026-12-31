@@ -238,6 +238,10 @@ async def search(sources, log, force=False, *, generate=None):
                     log("gemini_candidates_" + str(len(additions)))
 
             async def telegram():
+                from . import bot_partner
+
+                if bot_partner.listed_only():
+                    return
                 if trials.state.get("phase") == "seeking" and not force:
                     return
                 if not secure.session or trials.state.get("phase") in (

@@ -353,13 +353,6 @@ async def locked(db, key, owner, partners, action, country):
         return None
 
 
-def telegram_offer(item):
-    offer = {"phase": "telegram_found", "servers": []}
-    if item.get("username") in bot_partner.trial_candidates():
-        offer["listedBot"] = item["username"]
-    return offer
-
-
 async def perform(db, key, owner, partners, action, country):
     box = secure.box()
     encoded = await db.get(key)
@@ -372,9 +365,13 @@ async def perform(db, key, owner, partners, action, country):
             return view(row)
         candidate_key = key + ":telegram-candidate"
         saved = await db.get(candidate_key)
+        item = json.loads(box.decrypt(saved)) if saved else None
+        if item and not bot_partner.allowed_candidate(item):
+            await db.delete(candidate_key)
+            item = None
         if action == "telegram_search":
-            if saved:
-                return telegram_offer(json.loads(box.decrypt(saved)))
+            if item:
+                return {"phase": "telegram_found", "servers": []}
             if secure.cooldown > time.time():
                 return {"phase": "telegram_empty", "servers": [], "search": {"limited": True},
                         "retryAfter": int(secure.cooldown - time.time()) + 1}
@@ -383,7 +380,8 @@ async def perform(db, key, owner, partners, action, country):
             report = {}
             choices = await bot_partner.discover_for_claim(db, report=report)
             for item in choices:
-                if item["kind"] != "telegram" or not bot_partner.separate(item):
+                if (item["kind"] != "telegram" or not bot_partner.allowed_candidate(item)
+                        or not bot_partner.separate(item)):
                     continue
                 subject = await subject_for(item, owner)
                 marker = ("radar:v6:claimed:" + str(item["uid"]) if item.get("single")
@@ -391,12 +389,12 @@ async def perform(db, key, owner, partners, action, country):
                 if await db.exists(marker):
                     continue
                 await db.set(candidate_key, box.encrypt(json.dumps(item).encode()), ex=300)
-                return telegram_offer(item)
-            wait = max(0, await db.ttl(bot_partner.SEARCH_KEY), int(secure.cooldown - time.time() + 1))
+                return {"phase": "telegram_found", "servers": []}
+            limit_key = bot_partner.LISTED_KEY if bot_partner.listed_only() else bot_partner.SEARCH_KEY
+            wait = max(0, await db.ttl(limit_key), int(secure.cooldown - time.time() + 1))
             return {"phase": "telegram_empty", "retryAfter": wait, "servers": [], "search": report}
-        if not saved:
+        if not item:
             return {"phase": "telegram_stale", "servers": []}
-        item = json.loads(box.decrypt(saved))
         if secure.lock.locked() or secure.cooldown > time.time():
             return {"phase": "busy", "servers": []}
         await db.delete(candidate_key)
@@ -415,6 +413,8 @@ async def perform(db, key, owner, partners, action, country):
     if not row or view(row)["phase"] == "expired":
         if action != "claim":
             return view(row)
+        if bot_partner.listed_only() and not any(p["kind"] == "owner" for p in partners):
+            partners = [p for p in partners if p["kind"] == "telegram" and bot_partner.allowed_candidate(p)]
         if not partners:
             partners = await bot_partner.discover_for_claim(db)
         continuation = False
