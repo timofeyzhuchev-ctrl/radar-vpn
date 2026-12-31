@@ -7,6 +7,12 @@ from . import secure, trials, forge, ai_search, public_insights, tg_metrics
 from .telegram_source import rules
 
 RAW = "https://raw.githubusercontent.com/"
+# Fixed public subscriptions, never model-supplied URLs. Only the first feed
+# advertises measured exit geography. Both still require our own exit check.
+RU_FEEDS = (
+    RAW + "0xRadikal/Free-v2ray-Configs/main/Countries/Russia.txt",
+    RAW + "megaworld12345/cxua-proxy/main/Russia.txt",
+)
 MIRROR = RAW + "nikita29a/FreeProxyList/main/mirror/"
 INDEX = RAW + "nikita29a/FreeProxyList/main/README.md"
 PUBLIC = RAW + "MatinGhanbari/v2ray-configs/main/README.md"
@@ -22,6 +28,7 @@ history = {}
 last = 0
 cursor = 0
 telegram_stats = {}
+ru_search_at = 0
 
 lock = asyncio.Lock()
 
@@ -137,6 +144,7 @@ async def search(sources, log, force=False, *, generate=None):
                     log("index " + type(e).__name__)
 
             async def github():
+                global ru_search_at
                 generated = (
                     await ai_search.refresh(generate, log, cursor) if generate else []
                 )
@@ -146,6 +154,12 @@ async def search(sources, log, force=False, *, generate=None):
                     else cursor
                 )
                 term = ai_search.select(position, custom_terms, generated)
+                focused = (os.getenv("RADAR_RU_EXITS") == "1"
+                           and time.time() - ru_search_at >= 3600)
+                if focused:
+                    ru_search_at = int(time.time())
+                    term = ai_search.russian_term(generated, cursor)
+                    log("ru_search gemini=" + str(int(term in generated)))
                 descriptions = {}
                 tracking = term in generated
                 if tracking:
@@ -166,6 +180,8 @@ async def search(sources, log, force=False, *, generate=None):
                         x["full_name"]: x.get("description")
                         for x in json.loads(doc)["items"]
                     }
+                    if focused:
+                        log("ru_search repositories=" + str(len(descriptions)))
                     repos = [
                         (x["full_name"], x["default_branch"])
                         for x in json.loads(doc)["items"]

@@ -11,7 +11,9 @@ ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-f
 PROMPT = (
     "Suggest up to 12 distinct short GitHub repository search queries for legal "
     "free public VPN directories published with permission to redistribute. "
-    "Include a query for Russia VLESS REALITY TCP, one for authorized provider trial APIs, "
+    "Start with two short queries including russia or russian for verified Russian exit IPs, "
+    "especially VLESS REALITY TCP. Prefer exit-country catalogues over entry-only nodes. "
+    "Include one query for authorized provider trial APIs, "
     "and one for public multihop nodes. Country words are only discovery clues. "
     "Include official free provider APIs, documented free trials with authorized automation, "
     "and legal public feeds for different protocols. Avoid payment, resellers, secrets, "

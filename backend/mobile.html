@@ -54,7 +54,10 @@ ol{padding-left:24px}li::marker{color:var(--a);font-weight:bold}#found:not(:empt
 </section>
 <section id="publicServer">
  <h2>Публичный сервер</h2>
+ <label for="exitCountry">Страна выхода</label>
+ <select id="exitCountry"><option value="">Любая страна</option><option value="RU">Россия 🇷🇺</option></select>
  <output id="publicState" role="status">Обновляем каталог sing-box…</output>
+ <select id="exitIndex" aria-label="Сервер для скачивания" hidden></select>
  <a class="link go" id="publicFile" href="/v1/iphone/public.json" download="RADAR-public.json" hidden>Скачать профиль sing-box</a>
  <button id="publicRefresh" hidden>Обновить каталог</button>
  <p>Импортируй файл в sing-box MT как локальный профиль. Пробник не расходуется. Сервер принадлежит стороннему оператору, который может видеть метаданные трафика.</p>
@@ -211,14 +214,33 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
    !manual&&!codes.RU?'Узла в России пока нет. Выбери «Авто» или укажи обе страны.':
    !list.length?'Пока нет доступных узлов.':'Цифры показывают число кандидатов. Пару проверим по запросу.';
  }
- async function catalog(){
-  try{codes=JSON.parse(new TextDecoder().decode(await get('/v1/cascade'))).countries;catalogLoaded=true}
-  catch{codes={};catalogLoaded=false}
-  const count=Object.values(codes||{}).reduce((total,n)=>total+n,0);
-  el('publicState').textContent=count?'Проверено серверов VLESS — '+count+'. RADAR выберет один при скачивании.':
-   catalogLoaded?'Совместимые публичные серверы пока не прошли проверку.':'Не удалось загрузить каталог sing-box.';
+ const exitCountry=el('exitCountry'),exitIndex=el('exitIndex');
+ if(new URLSearchParams(location.search).get('country')==='RU')exitCountry.value='RU';
+ function updateLink(){
+  const query=new URLSearchParams({country:exitCountry.value,index:exitIndex.value||'0'});
+  el('publicFile').href='/v1/iphone/public.json?'+query;
+  el('publicFile').download='RADAR-'+(exitCountry.value||'public')+'-'+(exitIndex.selectedIndex+1)+'.json';
+ }
+ function publicOptions(){
+  const selected=exitCountry.value, previous=exitIndex.selectedIndex;
+  const count=selected?(codes[selected]||0):Object.values(codes).reduce((total,n)=>total+n,0);
+  exitIndex.replaceChildren();
+  for(let i=0;i<count;i++)exitIndex.add(new Option('Сервер №'+(i+1)+(i===0?' · самый быстрый':''),i));
+  exitIndex.hidden=count<2;
+  if(previous>=0&&previous<count)exitIndex.selectedIndex=previous;
+  el('publicState').textContent=!catalogLoaded?'Не удалось загрузить каталог sing-box.':
+   count?'Проверено серверов VLESS — '+count+'.'+(count>1?' Если один не работает, выбери другой.':''):
+   selected==='RU'?'Российский выход пока не подтверждён. Другая страна не подставляется.':'Подходящих серверов пока нет.';
+  updateLink();
   el('publicFile').hidden=!count;
-  el('publicRefresh').hidden=!!count;
+  el('publicRefresh').hidden=!!count&&!selected;
+ }
+ exitCountry.onchange=()=>{exitIndex.selectedIndex=-1;publicOptions()};
+ exitIndex.onchange=updateLink;
+ async function catalog(){
+  try{codes=(await json('/v1/cascade')).countries||{};catalogLoaded=true}
+  catch{codes={};catalogLoaded=false}
+  publicOptions();
   if(!request&&result.hidden)countries();
  }
  el('publicRefresh').onclick=()=>catalog();

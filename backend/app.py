@@ -222,6 +222,10 @@ async def source(s, nested=False):
             parsed, compatibility = await asyncio.to_thread(
                 adapters.inspect_feed, data, ru_hints=hints if public else None
             )
+            if public and s in discover.RU_FEEDS:
+                hints.update(k for k, n in parsed.items() if n["proto"] == "vless"
+                             and n.get("network") in ("tcp", "raw"))
+                log(f"ru_feed parsed={len(parsed)} vless={len(hints)}")
             records = PublicBatch(parsed, expiry, hints)
             bad = compatibility["rejected"] + compatibility["unsupported"]
             if nested:
@@ -375,6 +379,9 @@ async def check(key, direct):
         last_good.pop(key, None)
         retry_after[key] = clock() + 1200
     name = owners.get(key)
+    if name in discover.RU_FEEDS:
+        result = ("ru" if report.get("country") == "RU" else "other") if good else error
+        log(f"ru_check protocol={n['proto']} result={result}")
     if name in discover.history:
         h = discover.history[name]
         h["tested"] += 1
@@ -445,15 +452,24 @@ def cascade_priority(free, verified, now, budget):
     # Don't give a host extra priority for publishing many UUIDs or ports.
     # Other records remain available to the ordinary weighted sampler.
     representatives = {}
-    for key in free.intersection(cascade_hints):
+    def priority(key):
+        owner = owners.get(key)
+        return discover.RU_FEEDS.index(owner) if owner in discover.RU_FEEDS else len(discover.RU_FEEDS)
+
+    for key in sorted(free.intersection(cascade_hints), key=priority):
         node = pool[key][0]
         host = (node.get("host") or key).lower()
         if host not in served:
             representatives.setdefault(host, key)
     if not representatives:
         return []
-    return discover.weighted_sample(
-        list(representatives.values()), owners, min(2 - len(served), budget // 3)
+    slots = min(2 - len(served), budget // 3)
+    keys = list(representatives.values())
+    preferred = [k for k in keys if owners.get(k) in discover.RU_FEEDS][:slots]
+    if len(preferred) == slots:
+        return preferred
+    return preferred + discover.weighted_sample(
+        [k for k in keys if k not in preferred], owners, slots - len(preferred)
     )
 
 
@@ -530,7 +546,8 @@ async def run():
                     )
                 current = sorted(
                     (n for n in sources if not n.startswith("bot:")),
-                    key=lambda n: discover.history.get(n, {}).get("strikes", 0),
+                    key=lambda n: (n not in discover.RU_FEEDS,
+                                   discover.history.get(n, {}).get("strikes", 0)),
                 )
                 sets = await asyncio.gather(*(collect(s) for s in current))
                 retry_after_copy = {k: t for k, t in retry_after.items() if t > clock()}
@@ -597,10 +614,12 @@ async def run():
                             progress["done"] = progress["total"]
                     order = []
                     deadline = time.monotonic() + 45
-                    todo = due + fresh
+                    # Give dedicated exit checks a turn before a long recheck queue.
+                    urgent = [k for k in fresh if owners.get(k) in discover.RU_FEEDS][:2]
+                    todo = urgent + due + [k for k in fresh if k not in urgent]
                     for i in range(0, len(todo), 2):
                         if (
-                            i >= len(due)
+                            i >= len(urgent) + len(due)
                             and not scanning
                             and not actions
                             and time.monotonic() >= deadline
@@ -687,6 +706,10 @@ async def life(_):
                         box().encrypt(json.dumps(report).encode()),
                     ),
                 )
+    if os.getenv("RADAR_RU_EXITS") == "1":
+        for feed in discover.RU_FEEDS:
+            if feed not in sources and feed not in discover.blocked and len(sources) < 20:
+                sources.append(feed)
     if not edge:
         direct = os.environ.pop("RADAR_DIRECT_REQUEST", "")
         if direct:
@@ -850,12 +873,14 @@ exporter = cascade.Exporter(
 
 
 @app.get("/v1/iphone/public.json")
-async def public_iphone():
+async def public_iphone(country: str = "", index: int = 0):
     """One recent, public VLESS node. Never consult a personal lease or Telegram."""
-    rows = exporter.fresh()
-    if not rows:
+    if country and not re.fullmatch("[A-Z]{2}", country):
+        raise HTTPException(422, "invalid_country")
+    rows = [r for r in exporter.fresh() if not country or r["country"] == country]
+    if not 0 <= index < len(rows):
         raise HTTPException(503, "no_public_node")
-    best = max(rows, key=lambda r: (r["mbps"], r["stability"], -r["latency"]))
+    best = sorted(rows, key=lambda r: (-r["mbps"], -r["stability"], r["latency"], r["id"]))[index]
     return JSONResponse(
         cascade.sing_box([cascade.leg(best, "exit")]),
         headers={

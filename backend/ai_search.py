@@ -140,6 +140,15 @@ def guidance():
     )
 
 
+def russian_term(terms, cursor):
+    """Prefer an explicit country term from the current validated model batch."""
+    country = [q for q in search_terms.validated(list(terms))
+               if {"russia", "russian"}.intersection(q.split())]
+    if country:
+        return country[cursor % len(country)]
+    return "free russia vless"
+
+
 def prioritize(terms):
     """Place both search goals in the next round. Keep other legal queries in rotation."""
     terms = search_terms.validated(terms)
