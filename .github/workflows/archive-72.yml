@@ -1,0 +1,51 @@
+name: RADAR 7.2 • attach standalone previews to archive draft
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/archive-72.yml']
+permissions:
+  contents: read
+jobs:
+  attach:
+    if: github.repository == 'timofeyzhuchev-ctrl/radar-vpn' && github.event.before == 'ef5071b174ddbc5b7fbe77f82b73820686faec3b'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 16
+          persist-credentials: false
+      - name: Reproduce the reviewed preview archive without changing the update channels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: preview-7.2-rc22-30-web5
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/releases/505051908" | jq -e --arg tag "$TAG" --arg head "${{ github.event.before }}" \
+            '.draft and .prerelease and .tag_name==$tag and .target_commitish==$head and (.assets|length)==0'
+          mkdir dist
+          cat >dist/android-builds.json <<'JSON'
+          [{"run":52412698547,"commit":"df50281cdc51a135ae741224b63cd53c5cc82d94","sha256":"364ad3110c97090619916f386ce759a63dcee9166c97bf11aeea79c583d5a080","cert":"76fdacb9a6e0957b018576642dbdfbedc794d52f5f53dcb18fef747a8bfc71cb","name":"RADAR-7.2.0-rc.22-preview.apk"},{"run":52452349323,"commit":"873ee9278d6a00ff14b557286f33aaa827eed788","sha256":"fc7877209ecba672ef8a4d5bb95ac9ad3973a6066b76463e18c16619b3dffd26","cert":"d080d88d94017729e24fc7dc8fa344eb4166c99e366bc699546a6462505b3222","name":"RADAR-7.2.0-rc.23-preview.apk"},{"run":52502720643,"commit":"15a9975f4d47fac4ac231711ebee420c26db35b5","sha256":"3cd2cc381101673ea534b239af14d26d956f8fb666160931adb31743d7a5af16","cert":"5021d0956e056a7eee21144a83dc2b999cf6e49dbc2176f5ffed34e3a8ca2ca2","name":"RADAR-7.2.0-rc.24-preview.apk"},{"run":52610239785,"commit":"cf544307069a209a5975af9c89bd872e58e8835e","sha256":"3f89db3a97188afcd499b28b96ad7d706abe6108eaabb297627a8c95d20f8946","cert":"648295fe3b601cd20b985260dd885247cdf0d7502cbfbedbb27e6ebba38f2fc1","name":"RADAR-7.2.0-rc.25-preview.apk"},{"run":52649287590,"commit":"b1a03d9ff9803d36fd4fca7f1432e17e5867031a","sha256":"6ffcd6bb78fe754e2d9548864122001162bd3a2601fc33b04c88c6849470ab88","cert":"f7097bfbde6252c75643000405190c2c12b91a2c416afa67ccf230b356b927ca","name":"RADAR-7.2.0-rc.26-preview.apk"},{"run":52687022504,"commit":"2b2d576d4a142b54f0e8e1915767465e12f21c1b","sha256":"601012f4b66e4f3a37ab005a636fb8a2bdc69adf474cd782a5bcf1907f67a70e","cert":"d3170bbe17668cbf7c4d975547c23e0cb79f395659e0563af4b924209422e6fb","name":"RADAR-7.2.0-rc.27-preview.apk"},{"run":52737465541,"commit":"c90d56a34d99f48f2d3e34eb8fa4185e3be80567","sha256":"463b0f83afe5034542fda3083715c2fa693018a3df6730aeeb49fae84646128b","cert":"451b812298fd02a90c201b8638f62f5a67eab51c9e2ab0b71a59f0c5fc16f26e","name":"RADAR-7.2.0-rc.28-preview.apk"},{"run":52882283480,"commit":"ac78f197f89053546da66cfbbfb2c16f607e8923","sha256":"a99f2ac20ce9891255abae4b240c02820b4a329fbc02df1025b36441a6e211f9","cert":"e7cffdba45b8eba7b211ac63ee9943a1f927cea724b233d361efc5b0807253fc","name":"RADAR-7.2.0-rc.29-preview.apk"},{"run":52913032062,"commit":"4eec8821217ad6376aeba2586632cd2d0c9e2db9","sha256":"6623653542fd0e367da3a64042a339bd83fc14883b0bb5dc25bfb9a0a8f6ad25","cert":"e2644e963e1dceb1f24c3ea18946646c8c3a7c0275a87603a5bdf70dddd5a0f5","name":"RADAR-7.2.0-rc.30-preview.apk"}]
+          JSON
+          for n in {22..30}; do
+            file="RADAR-7.2.0-rc.$n-preview.apk"
+            read -r run rev hash cert < <(jq -r --arg f "$file" '.[]|select(.name==$f)|[.run,.commit,.sha256,.cert]|@tsv' dist/android-builds.json)
+            gh api "$repo/actions/runs/$run" | jq -e --arg rev "$rev" --argjson n "$n" \
+              '.head_sha==$rev and .head_branch=="main" and .run_number==$n and .conclusion=="success" and .path==".github/workflows/android.yml"'
+            read -r id digest < <(gh api "$repo/actions/runs/$run/artifacts" --jq '.artifacts[] | select(.name=="radar-apk" and (.expired|not)) | [.id,.digest] | @tsv')
+            gh api "$repo/actions/artifacts/$id/zip" > artifact.zip
+            echo "${digest#sha256:}  artifact.zip" | sha256sum -c -
+            unzip -p artifact.zip RadarVPN.apk > "dist/$file"
+            echo "$hash  dist/$file" | sha256sum -c -
+            test "$(unzip -p artifact.zip RadarVPN.apk.cert.sha256)" = "$cert"
+          done
+          for entry in be818dcb0833769c403165de8e5762d5d0cd8273:3 3273290f343b60efc2d62627343716af9af712d3:4 ef5071b174ddbc5b7fbe77f82b73820686faec3b:5; do
+            v=${entry#*:}
+            git archive --prefix="radar-web.$v/" --format=zip "${entry%:*}" backend tools docs/cascade.md README.md > "dist/RADAR-7.2.0-rc.28-web.$v-source.zip"
+          done
+          (cd dist && sha256sum *.apk *.zip android-builds.json > SHA256SUMS)
+          gh release upload "$TAG" dist/*
