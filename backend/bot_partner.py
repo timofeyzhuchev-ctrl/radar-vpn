@@ -327,10 +327,15 @@ def trial_candidates():
 LISTED_KEY = SEARCH_KEY + ":listed"
 
 
+def priority_mode():
+    return os.getenv("RADAR_TRIAL_MODE") == "priority"
+
+
 def listed_only():
     # An explicitly configured empty list must not fall back to global search.
-    return (os.getenv("RADAR_TRIAL_MODE") == "listed"
-            or "RADAR_TRIAL_CANDIDATES" in os.environ)
+    return not priority_mode() and (
+        os.getenv("RADAR_TRIAL_MODE") == "listed" or "RADAR_TRIAL_CANDIDATES" in os.environ
+    )
 
 
 def allowed_candidate(item):
@@ -434,13 +439,36 @@ def public_trial(target, profile):
 
 async def discover_for_claim(db, *, report=None):
     """One bounded discovery window. No trial button clicks during discovery."""
-    from . import discovery, ai_search, tg_metrics
-
     if not enabled() or secure.lock.locked() or time.time() < secure.cooldown:
         logging.warning("radar individual_discovery busy_or_offline")
         return []
     if listed_only():
         return await listed_offers(db, report if report is not None else {})
+    if not priority_mode():
+        return await keyword_offers(db, report)
+
+    # Leave time for the installation lock and response within the iPhone deadline.
+    deadline = time.monotonic() + 15
+    queue = {}
+    offers = await listed_offers(db, queue)
+    if offers:
+        return offers
+    if (not (queue.get("complete") or queue.get("empty"))
+            or not enabled() or secure.lock.locked() or time.time() < secure.cooldown):
+        if report is not None:
+            report.update(queue)
+        return []
+    alternatives = await keyword_offers(db, report, deadline=deadline)
+    if report is not None:
+        # Also scrub reports cached by earlier deployments.
+        report.pop("publicBots", None)
+    # The one-step Android flow must not try a second bot after a paid menu.
+    return alternatives if report is not None else alternatives[:1]
+
+
+async def keyword_offers(db, report, *, deadline=None):
+    from . import discovery, ai_search
+
     if not await db.set(SEARCH_KEY, "1", nx=True, ex=900):
         if report is not None:
             cached = await db.get(REPORT_KEY)
@@ -448,7 +476,7 @@ async def discover_for_claim(db, *, report=None):
                 report.update(json.loads(secure.box().decrypt(cached)))
             report["cached"] = True
         logging.warning("radar individual_discovery recent")
-        return providers(include_listed=report is not None)
+        return providers()
     await db.delete(REPORT_KEY)
     slot = int(time.time() // (180 if report is not None else 900))
     terms = tg_metrics.TRIAL_TERMS
@@ -459,7 +487,10 @@ async def discover_for_claim(db, *, report=None):
         term = tg_metrics.choose(ai_search.state, slot, term)
     menus = []
     try:
-        async with asyncio.timeout(14 if report is not None else 7):
+        budget = 14 if report is not None else 7
+        if deadline is not None:
+            budget = min(budget, deadline - time.monotonic())
+        async with asyncio.timeout(budget):
             await secure.discover(
                 term,
                 {x.casefold() for x in discovery.blocked},
@@ -477,7 +508,7 @@ async def discover_for_claim(db, *, report=None):
             report["interrupted"] = True
         tg_metrics.count("error")
         logging.warning("radar individual_discovery interrupted reason=error")
-    ready = providers(include_listed=report is not None)
+    ready = providers()
     logging.warning(
         "radar individual_discovery compatible=%d pending_menus=%d",
         len(ready),
@@ -494,6 +525,8 @@ async def discover_for_claim(db, *, report=None):
         ttl = max(1, await db.ttl(SEARCH_KEY))
         await db.set(REPORT_KEY, secure.box().encrypt(json.dumps(report).encode()), ex=ttl)
     # Menu candidates are scoped to this caller, never listed as usable offers.
+    if priority_mode() and menus:
+        return menus[:1]
     return ready or menus
 
 
@@ -505,6 +538,8 @@ def providers(*, include_listed=False):
     blocked = {name.casefold() for name in discovery.blocked}
     if listed_only() and not include_listed:
         return []
+    if priority_mode() and not include_listed:
+        blocked.update("bot:" + name for name in trial_candidates())
     return [
         p
         for p in reversed(list(directory.values()))

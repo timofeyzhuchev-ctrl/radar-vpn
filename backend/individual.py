@@ -357,6 +357,11 @@ async def perform(db, key, owner, partners, action, country):
     box = secure.box()
     encoded = await db.get(key)
     row = json.loads(box.decrypt(encoded)) if encoded else {}
+    if (action == "claim" and bot_partner.priority_mode()
+            and (not row or view(row)["phase"] == "expired")
+            and not any(p["kind"] == "owner" for p in partners)):
+        # Direct requests must start at the queue, not at a cached keyword hit.
+        partners = []
 
     # The browser never receives Telegram IDs or provides a bot/command.
     # Keep a short-lived candidate bound to the same installation and lock.
@@ -390,7 +395,9 @@ async def perform(db, key, owner, partners, action, country):
                     continue
                 await db.set(candidate_key, box.encrypt(json.dumps(item).encode()), ex=300)
                 return {"phase": "telegram_found", "servers": []}
-            limit_key = bot_partner.LISTED_KEY if bot_partner.listed_only() else bot_partner.SEARCH_KEY
+            # A cached keyword result must never block the next turn of the queue.
+            limit_key = (bot_partner.LISTED_KEY if bot_partner.listed_only() or bot_partner.priority_mode()
+                         else bot_partner.SEARCH_KEY)
             wait = max(0, await db.ttl(limit_key), int(secure.cooldown - time.time() + 1))
             return {"phase": "telegram_empty", "retryAfter": wait, "servers": [], "search": report}
         if not item:

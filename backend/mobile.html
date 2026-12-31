@@ -36,7 +36,7 @@ ol{padding-left:24px}li::marker{color:var(--a);font-weight:bold}#found:not(:empt
  <p>Один сервер для <a href="https://apps.apple.com/app/sing-box-mt/id6785326793" rel="noreferrer">sing-box MT</a>. Бесплатный пробник зависит от условий провайдера.</p>
  <div id="trialActions">
   <button id="newTrial" class="go">Новый пробник</button>
-  <small>RADAR выберет одного бота из заданного списка. Активация только после подтверждения.</small>
+  <small>Сначала RADAR проверит ботов из очереди, затем поищет других в Telegram. Подтверждение запустит только одного бота.</small>
   <button id="trialStatus" hidden>Проверить статус</button>
  </div>
  <a hidden class="link" id="trialMain" href="https://radar-vpn-hub.onrender.com/iphone#trial">Открыть на основном сайте</a>
@@ -308,7 +308,7 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
    r.empty?'Список доступных ботов пуст.':
    r.recent?'Предыдущая проверка только что завершилась.':
    r.interrupted||r.errors?'Telegram не ответил. Попробуй ещё раз.':
-   'Пока нет подходящего пробника. Следующая проверка продолжит очередь.';
+   'Пока нет подходящего пробника. При повторной проверке RADAR продолжит очередь.';
   const end=Date.now()+1000*Number(data.retryAfter||0);
   function countdown(){
    const left=Math.ceil((end-Date.now())/1000);
@@ -390,7 +390,7 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
   if(busy)return;
   busy=true;clear();consent.hidden=true;actions.hidden=false;
   status.disabled=start.disabled=true;
-  message.textContent=action==='telegram_search'?'Проверяем очередь ботов…':
+  message.textContent=action==='telegram_search'?'Проверяем ботов в Telegram…':
    action==='telegram_claim'?'Запрашиваем пробник в Telegram…':'Проверяем доступ…';
   try{
    const id=navigator.locks?await navigator.locks.request(key,installation):installation();

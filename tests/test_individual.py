@@ -708,6 +708,49 @@ class Individual(unittest.IsolatedAsyncioTestCase):
         tg.assert_not_awaited()
         tg.send_message.assert_not_awaited()
 
+    async def test_iphone_priority_queue_then_search_without_exposing_handles(self):
+        tg = self.immediate_trial()
+        listed = Item(id=51, username="FirstVpnBot", bot=True)
+        checks = []
+        self.enterContext(patch.dict(os.environ, RADAR_TRIAL_MODE="priority",
+                                     RADAR_TRIAL_CANDIDATES=listed.username))
+
+        def dispatch(req):
+            if isinstance(req, functions.contacts.ResolveUsernameRequest):
+                checks.append(req.username)
+                return Item(users=[listed])
+            if isinstance(req, functions.contacts.SearchRequest):
+                checks.append("search")
+                return Item(chats=[], users=[listed, self.target])
+            checks.append(req.id.id)
+            return Item(full_user=self.profile)
+
+        tg.side_effect = dispatch
+        await self.db.set("radar:v6:claimed:51", "1")
+        result = (await self.call(self.a, "telegram_search", False)).json()
+        self.assertEqual(result, {"phase": "telegram_found", "servers": []})
+        self.assertEqual(checks, ["firstvpnbot", 51, "search", self.target.id])
+        tg.send_message.assert_not_awaited()
+        active = (await self.call(self.a, "telegram_claim")).json()
+        self.assertEqual(active["phase"], "active")
+        tg.send_message.assert_awaited_once()
+        self.assertEqual(tg.send_message.await_args.args, (self.target, "/start"))
+
+    async def test_iphone_priority_skips_global_search_on_match_and_during_pause(self):
+        tg = self.immediate_trial()
+        self.enterContext(patch.dict(os.environ, RADAR_TRIAL_MODE="priority",
+                                     RADAR_TRIAL_CANDIDATES=self.target.username))
+        tg.side_effect = lambda req: (Item(users=[self.target])
+            if isinstance(req, functions.contacts.ResolveUsernameRequest)
+            else Item(full_user=self.profile))
+        result = (await self.call(self.a, "telegram_search", False)).json()
+        self.assertEqual(result["phase"], "telegram_found")
+        other = (await self.call(self.b, "telegram_search", False)).json()
+        self.assertTrue(other["search"]["recent"])
+        self.assertFalse(any(isinstance(c.args[0], functions.contacts.SearchRequest)
+                             for c in tg.await_args_list))
+        tg.send_message.assert_not_awaited()
+
     async def test_iphone_checks_beyond_first_three_profiles(self):
         tg = self.standard_bot()
         bots = [Item(id=i, username=f"Other{i}Bot", bot=True) for i in range(1, 10)]

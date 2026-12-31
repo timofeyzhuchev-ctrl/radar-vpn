@@ -355,6 +355,8 @@ async def discover(term, skip=None, *, individual_only=False, menus=None, report
     global current, checked
     if bot_partner.listed_only():
         return []  # No keyword lookups, including background and legacy callers.
+    # The priority queue resolves these handles separately by exact username.
+    listed = set(bot_partner.trial_candidates()) if bot_partner.priority_mode() else set()
     manual_search = individual_only and report is not None
     if manual_search:
         report.update(found=0, reviewed=0, existing=0, restricted=0, unsupported=0,
@@ -388,6 +390,7 @@ async def discover(term, skip=None, *, individual_only=False, menus=None, report
                         for u in result.users
                         if getattr(u, "bot", False)
                         and getattr(u, "username", None)
+                        and u.username.casefold() not in listed
                         and not any(
                             getattr(u, attr, False)
                             for attr in ("scam", "fake", "deleted", "restricted")
@@ -439,6 +442,8 @@ async def discover(term, skip=None, *, individual_only=False, menus=None, report
                 ):
                     continue
                 if getattr(entry, "bot", False):
+                    if name.casefold() in listed:
+                        continue
                     kind = "bot"
                 elif getattr(entry, "broadcast", False):
                     kind = "channel"
@@ -474,7 +479,8 @@ async def discover(term, skip=None, *, individual_only=False, menus=None, report
                         tg_metrics.observe(name, profile)
                         if manual_search:
                             report["reviewed"] += 1
-                            if len(report["publicBots"]) < 3 and bot_partner.public_trial(entry, profile):
+                            if (not bot_partner.priority_mode() and len(report["publicBots"]) < 3
+                                    and bot_partner.public_trial(entry, profile)):
                                 report["publicBots"].append(name)
                         if bot_partner.enabled() and not trials.eligible(src):
                             item = bot_partner.descriptor(entry, profile)
@@ -500,6 +506,8 @@ async def discover(term, skip=None, *, individual_only=False, menus=None, report
                                         continue
                                     tg_metrics.count("menu_candidate")
                                     menus.append(dict(candidate, single="start"))
+                                    if bot_partner.priority_mode():
+                                        break
                                     continue
                             if (
                                 item
@@ -529,7 +537,7 @@ async def discover(term, skip=None, *, individual_only=False, menus=None, report
                             continue
                         cmd = (
                             await permission(tg, entry, profile)
-                            if trials.eligible(src)
+                            if trials.eligible(src) and not bot_partner.priority_mode()
                             else None
                         )
                         if cmd and not await tg.get_messages(entry, limit=1):
