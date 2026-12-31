@@ -308,17 +308,42 @@ def register(target, profile):
     return True
 
 
-async def discover_for_claim(db):
+SEARCH_KEY = "radar:personal:tg-search"
+REPORT_KEY = SEARCH_KEY + ":report"
+
+
+def public_trial(target, profile):
+    """A public description for manual inspection, never a grant to activate."""
+    name = getattr(target, "username", "") or ""
+    if not re.fullmatch(r"[A-Za-z0-9_]{2,29}bot", name, re.I):
+        return False
+    info = getattr(profile, "bot_info", None)
+    text = " ".join([name, getattr(target, "first_name", "") or "",
+                     getattr(profile, "about", "") or "", getattr(info, "description", "") or ""])
+    text = re.sub(r"https?://\S+", "", text)
+    return (bool(re.search("vpn|впн|vless|wireguard", text, re.I))
+            and bool(re.search(r"free (?:vpn )?trial|пробн(?:ый|ого|ая|ую)|бесплатн\w* тест|попробовать бесплатно", text, re.I))
+            and not restricted(text)
+            and "RADAR/" not in text)
+
+
+async def discover_for_claim(db, *, report=None):
     """One bounded discovery window. No trial button clicks during discovery."""
     from . import discovery, ai_search, tg_metrics
 
     if not enabled() or secure.lock.locked() or time.time() < secure.cooldown:
         logging.warning("radar individual_discovery busy_or_offline")
         return []
-    if not await db.set("radar:personal:tg-search", "1", nx=True, ex=900):
+    if not await db.set(SEARCH_KEY, "1", nx=True, ex=900):
+        if report is not None:
+            cached = await db.get(REPORT_KEY)
+            if cached:
+                report.update(json.loads(secure.box().decrypt(cached)))
+            report["cached"] = True
         logging.warning("radar individual_discovery recent")
         return providers()
-    slot = int(time.time() // 900)
+    await db.delete(REPORT_KEY)
+    slot = int(time.time() // (180 if report is not None else 900))
     terms = tg_metrics.TRIAL_TERMS
     term = terms[slot % len(terms)]
     if slot % 2:
@@ -327,17 +352,22 @@ async def discover_for_claim(db):
         term = tg_metrics.choose(ai_search.state, slot, term)
     menus = []
     try:
-        async with asyncio.timeout(7):
+        async with asyncio.timeout(14 if report is not None else 7):
             await secure.discover(
                 term,
                 {x.casefold() for x in discovery.blocked},
                 individual_only=True,
                 menus=menus,
+                report=report,
             )
     except TimeoutError:
+        if report is not None:
+            report["interrupted"] = True
         tg_metrics.count("timeout")
         logging.warning("radar individual_discovery interrupted reason=timeout")
     except (ValueError, OSError, errors.RPCError):
+        if report is not None:
+            report["interrupted"] = True
         tg_metrics.count("error")
         logging.warning("radar individual_discovery interrupted reason=error")
     ready = providers()
@@ -346,6 +376,16 @@ async def discover_for_claim(db):
         len(ready),
         len(menus),
     )
+    if report is not None:
+        if secure.cooldown > time.time():
+            report["limited"] = True
+        # Only shorten our own negative-result cache after a completed read.
+        # Telegram flood waits, RPC errors and activation limits remain separate.
+        if (not ready and not menus and report.get("complete")
+                and not report.get("errors") and not report.get("limited")):
+            await db.expire(SEARCH_KEY, 180)
+        ttl = max(1, await db.ttl(SEARCH_KEY))
+        await db.set(REPORT_KEY, secure.box().encrypt(json.dumps(report).encode()), ex=ttl)
     # Menu candidates are scoped to this caller, never listed as usable offers.
     return ready or menus
 

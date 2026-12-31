@@ -348,11 +348,20 @@ async def authorize(body):
                     logging.warning("radar telegram_login disconnect_failed")
 
 
-async def discover(term, skip=None, *, individual_only=False, menus=None):
+async def discover(term, skip=None, *, individual_only=False, menus=None, report=None):
     from .telegram_source import permission
     from . import trials, bot_partner, tg_metrics
 
     global current, checked
+    manual_search = individual_only and report is not None
+    if manual_search:
+        report.update(found=0, reviewed=0, existing=0, restricted=0, unsupported=0,
+                      errors=0, paid=0, publicBots=[])
+
+    def record(reason):
+        tg_metrics.count(reason)
+        if manual_search and reason in report:
+            report[reason] += 1
     if not session or time.time() < cooldown:
         return []
     async with lock:
@@ -407,12 +416,18 @@ async def discover(term, skip=None, *, individual_only=False, menus=None):
                     return "radar:personal:review:" + str(entry.id)
 
                 entries = list({u.id: u for u in entries}.values())
+                if manual_search:
+                    report["found"] = len(entries)
                 tg_metrics.count("candidates", len(entries))
                 paid_names = 0
                 if entries:
                     stamps = await remote.mget([review_key(u) for u in entries])
                     last = {u.id: int(t or 0) for u, t in zip(entries, stamps)}
-                    entries.sort(key=lambda u: last[u.id])
+                    def priority(u):
+                        label = u.username + " " + (getattr(u, "first_name", "") or "")
+                        signal = bool(re.search("trial|free|тест|пробн|бесплат", label, re.I))
+                        return (bool(last[u.id]), last[u.id], not signal if manual_search else False)
+                    entries.sort(key=priority)
             for entry in entries:
                 name = getattr(entry, "username", None)
                 if (
@@ -435,7 +450,7 @@ async def discover(term, skip=None, *, individual_only=False, menus=None):
                     if individual_only:
                         paid_names += 1
                         tg_metrics.count("paid_name")
-                        tg_metrics.count("paid")
+                        record("paid")
                     continue
                 src = kind + ":" + name
                 grant = None
@@ -444,7 +459,7 @@ async def discover(term, skip=None, *, individual_only=False, menus=None):
                     and skip is not None
                     and src.casefold() not in skip
                     and (trials.eligible(src) or bot_partner.enabled())
-                    and reviewed < 3
+                    and reviewed < (12 if manual_search else 3)
                 ):
                     reviewed += 1
                     if individual_only:
@@ -455,6 +470,10 @@ async def discover(term, skip=None, *, individual_only=False, menus=None):
                             await tg(functions.users.GetFullUserRequest(entry))
                         ).full_user
                         tg_metrics.observe(name, profile)
+                        if manual_search:
+                            report["reviewed"] += 1
+                            if len(report["publicBots"]) < 3 and bot_partner.public_trial(entry, profile):
+                                report["publicBots"].append(name)
                         if bot_partner.enabled() and not trials.eligible(src):
                             item = bot_partner.descriptor(entry, profile)
                             # Discovery is read-only. /start may itself consume the trial.
@@ -475,7 +494,7 @@ async def discover(term, skip=None, *, individual_only=False, menus=None):
                                         )
                                         or await tg.get_messages(entry, limit=1)
                                     ):
-                                        tg_metrics.count("existing")
+                                        record("existing")
                                         continue
                                     tg_metrics.count("menu_candidate")
                                     menus.append(dict(candidate, single="start"))
@@ -491,7 +510,7 @@ async def discover(term, skip=None, *, individual_only=False, menus=None):
                                 )
                             ):
                                 if individual_only:
-                                    tg_metrics.count("existing")
+                                    record("existing")
                                 continue
                         if not trials.eligible(src) and bot_partner.register(
                             entry, profile
@@ -504,7 +523,7 @@ async def discover(term, skip=None, *, individual_only=False, menus=None):
                         if individual_only:
                             about = (getattr(profile, "about", "") or "") + " " + (
                                 getattr(getattr(profile, "bot_info", None), "description", "") or "")
-                            tg_metrics.count("restricted" if bot_partner.restricted(about) else "unsupported")
+                            record("restricted" if bot_partner.restricted(about) else "unsupported")
                             continue
                         cmd = (
                             await permission(tg, entry, profile)
@@ -518,8 +537,15 @@ async def discover(term, skip=None, *, individual_only=False, menus=None):
                     except Exception:
                         if individual_only:
                             tg_metrics.count("error")
+                            if manual_search:
+                                report["errors"] += 1
                 out.append((src, grant))
             if individual_only:
+                if manual_search:
+                    report["complete"] = True
+                    logging.warning(
+                        "radar individual_review existing=%d restricted=%d unsupported=%d errors=%d",
+                        report["existing"], report["restricted"], report["unsupported"], report["errors"])
                 # These were not inspected this round (budget or early success).
                 # They are not rejections and may appear again in later searches.
                 tg_metrics.count("deferred", len(entries) - reviewed - paid_names)
@@ -532,6 +558,8 @@ async def discover(term, skip=None, *, individual_only=False, menus=None):
         except errors.FloodWaitError as e:
             if individual_only:
                 tg_metrics.count("flood")
+                if manual_search:
+                    report["limited"] = True
             await backoff(e.seconds)
             return []
         finally:

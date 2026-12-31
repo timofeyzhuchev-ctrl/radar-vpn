@@ -22,7 +22,7 @@ HEX = "https://api.relayhub.surf"
 gate = asyncio.Semaphore(2)
 CONFIG = os.environ.pop("RADAR_FREE_PARTNERS", "[]")
 pending = set()
-WAIT = {"claim": 9, "status": 3, "telegram_search": 12, "telegram_claim": 9}
+WAIT = {"claim": 9, "status": 3, "telegram_search": 18, "telegram_claim": 9}
 
 
 def now():
@@ -368,9 +368,13 @@ async def perform(db, key, owner, partners, action, country):
         if action == "telegram_search":
             if saved:
                 return {"phase": "telegram_found", "servers": []}
-            if secure.lock.locked() or secure.cooldown > time.time():
+            if secure.cooldown > time.time():
+                return {"phase": "telegram_empty", "servers": [], "search": {"limited": True},
+                        "retryAfter": int(secure.cooldown - time.time()) + 1}
+            if secure.lock.locked():
                 return {"phase": "busy", "servers": []}
-            choices = await bot_partner.discover_for_claim(db)
+            report = {}
+            choices = await bot_partner.discover_for_claim(db, report=report)
             for item in choices:
                 if item["kind"] != "telegram" or not bot_partner.separate(item):
                     continue
@@ -381,8 +385,8 @@ async def perform(db, key, owner, partners, action, country):
                     continue
                 await db.set(candidate_key, box.encrypt(json.dumps(item).encode()), ex=300)
                 return {"phase": "telegram_found", "servers": []}
-            wait = max(0, await db.ttl("radar:personal:tg-search"))
-            return {"phase": "telegram_empty", "retryAfter": wait, "servers": []}
+            wait = max(0, await db.ttl(bot_partner.SEARCH_KEY), int(secure.cooldown - time.time() + 1))
+            return {"phase": "telegram_empty", "retryAfter": wait, "servers": [], "search": report}
         if not saved:
             return {"phase": "telegram_stale", "servers": []}
         item = json.loads(box.decrypt(saved))

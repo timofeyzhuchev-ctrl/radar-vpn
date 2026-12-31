@@ -25,7 +25,7 @@ ol{padding-left:24px}li::marker{color:var(--a);font-weight:bold}#found:not(:empt
 #candidateNote{display:block}#chainQr{max-width:100%;height:auto;margin-top:14px}
 #profileUrl{border:1px solid var(--line);padding:12px;border-radius:12px;width:100%;font-size:16px;background:var(--bg);color:var(--ink);margin:10px 0}
 #cascade details{margin-bottom:0;padding:12px;border-radius:16px}
-#telegramSearch+small{display:block;text-align:center;margin:9px 0 14px}#trial [hidden]{display:none}#trial{scroll-margin:12px}#trialState:empty{display:none}
+#botLinks a{margin-top:8px;overflow-wrap:anywhere}#trialState{white-space:pre-line}#telegramSearch+small{display:block;text-align:center;margin:9px 0 14px}#trial [hidden]{display:none}#trial{scroll-margin:12px}#trialState:empty{display:none}
 </style></head>
 <body><main><header><b><img width="34" height="34" src="/radar.png" alt="">RADAR</b><a href="/">Все платформы</a></header>
 <div class="c"><h1>VPN для iPhone и iPad</h1><a href="#cascade">Каскад в sing-box ↓</a>
@@ -43,6 +43,10 @@ ol{padding-left:24px}li::marker{color:var(--a);font-weight:bold}#found:not(:empt
  </div>
  <a hidden class="link" id="trialMain" href="https://radar-vpn-hub.onrender.com/iphone#trial">Открыть на основном сайте</a>
  <output id="trialState" role="status"></output>
+ <div id="manualBots" hidden>
+  <p>Эти боты упоминают пробный доступ. Проверь условия в Telegram. Выдача не подтверждена. Не передавай коды входа и данные карты.</p>
+  <div id="botLinks"></div>
+ </div>
  <div id="trialConfirm" hidden>
   <p>Запросить один бесплатный пробник? Срок может начаться сразу. Для повторного доступа используй этот же браузер и сохрани данные сайта.</p>
   <div class="row"><button id="cancelTrial">Отмена</button><button id="claimTrial" class="go">Активировать</button></div>
@@ -302,7 +306,38 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
  if(location.hostname==='radar-vpn-reserve.onrender.com'){
   actions.hidden=true;el('trialMain').hidden=false;return;
  }
- let busy=false, expiry=0, controller, timer,telegramConsent=false;
+ let busy=false, expiry=0, controller, timer,telegramConsent=false,retryTimer;
+ function searchResult(data){
+  const r=data.search||{}, lines=[];
+  if(Number.isInteger(r.found)){
+   lines.push((r.cached?'Последний поиск. ':'')+'Найдено ботов — '+r.found+', проверено — '+r.reviewed+'.');
+  }
+  if(r.limited)lines.push('Telegram временно ограничил поиск.');
+  else if(r.interrupted||r.errors)lines.push('Поиск завершён не полностью. Часть профилей не удалось проверить.');
+  else if(!r.complete)lines.push('Поиск на сервере уже запускался. Новый запрос пока недоступен.');
+  else lines.push('В этой выборке нет пробника для автоматической выдачи.');
+  const reasons=[];
+  for(const [field,label] of [['restricted','ограничения в описании'],['existing','уже использованы или есть диалог'],['unsupported','неподдерживаемый формат'],['paid','признаки оплаты в названии']]){
+   if(r[field]>0)reasons.push(label+' — '+r[field]);
+  }
+  if(reasons.length)lines.push(reasons.join(' · '));
+  for(const name of (r.publicBots||[]).slice(0,3)){
+   if(typeof name!=='string'||!/^[a-z0-9_]{2,29}bot$/i.test(name))continue;
+   const a=document.createElement('a');
+   a.className='link';a.href='https://t.me/'+name;a.rel='noopener noreferrer';
+   a.textContent='Проверить @'+name+' в Telegram';el('botLinks').append(a);
+  }
+  el('manualBots').hidden=!el('botLinks').childElementCount;
+  message.textContent=lines.join('\n');
+  const end=Date.now()+1000*Number(data.retryAfter||0);
+  function countdown(){
+   const left=Math.ceil((end-Date.now())/1000);
+   telegram.disabled=left>0;
+   telegram.textContent=left>0?'Новый поиск через '+Math.floor(left/60)+':'+String(left%60).padStart(2,'0'):'Найти пробник в Telegram';
+   retryTimer=left>0?setTimeout(countdown,1000):null;
+  }
+  countdown();
+ }
  function installation(){
   let id=localStorage.getItem(key);
   if(id===null){
@@ -332,6 +367,8 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
   return out;
  }
  function clear(){
+  clearTimeout(retryTimer);retryTimer=null;telegram.textContent='Найти пробник в Telegram';
+  el('manualBots').hidden=true;el('botLinks').replaceChildren();
   clearTimeout(timer);expiry=0;
   if(file.hasAttribute('href'))URL.revokeObjectURL(file.href);
   file.removeAttribute('href');result.hidden=true;
@@ -381,13 +418,13 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
    status.hidden=false;
    const data=await request(action==='prepare'?'status':action,id);
    if(data.phase==='active'){show(data);return;}
+   if(data.phase==='telegram_empty'){searchResult(data);return;}
    telegramConsent=action==='telegram_search'&&data.phase==='telegram_found';
    if(telegramConsent||(action==='prepare'&&['none','expired'].includes(data.phase))){
     message.textContent=telegramConsent?'В Telegram найден подходящий бот. Выдачу подтвердит провайдер.':'';
     actions.hidden=true;consent.hidden=false;el('cancelTrial').focus();return;
    }
    message.textContent=({
-    telegram_empty:'Подходящих пробников в Telegram пока нет.'+(data.retryAfter>0?' Повтори через '+Math.ceil(data.retryAfter/60)+' мин.':''),
     telegram_stale:'Предложение устарело. Повтори поиск в Telegram.',
     telegram_offline:'Поиск в Telegram сейчас отключён. Попробуй позже.',
     none:['claim','telegram_claim'].includes(action)?'Сейчас нет доступных предложений. Попробуй позже.':'Активного пробника нет.',
@@ -398,7 +435,7 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
    })[data.phase]||'Не удалось проверить доступ.';
   }catch{
    message.textContent=status.hidden?'Для пробника нужен доступ к хранилищу сайта.':'Не удалось получить ответ. Проверь статус позже.';
-  }finally{busy=false;telegram.disabled=status.disabled=start.disabled=false}
+  }finally{busy=false;status.disabled=start.disabled=false;if(!retryTimer)telegram.disabled=false}
  }
  try{status.hidden=!localStorage.getItem(key)}catch{}
  telegram.onclick=()=>run('telegram_search');
@@ -408,7 +445,7 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
  el('cancelTrial').onclick=()=>{consent.hidden=true;actions.hidden=false;(telegramConsent?telegram:start).focus()};
  file.onclick=e=>{if(Date.now()>=expiry){e.preventDefault();checkExpiry()}};
  window.addEventListener('pagehide',()=>{
-  controller?.abort();clear();message.textContent='';actions.hidden=false;consent.hidden=true;
+  controller?.abort();clear();telegram.disabled=false;message.textContent='';actions.hidden=false;consent.hidden=true;
  });
 })();
 </script>

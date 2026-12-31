@@ -665,6 +665,35 @@ class Individual(unittest.IsolatedAsyncioTestCase):
         tg.send_message.assert_awaited_once()
         self.send.assert_not_awaited()
 
+    async def test_iphone_checks_beyond_first_three_profiles(self):
+        tg = self.standard_bot()
+        bots = [Item(id=i, username=f"Other{i}Bot", bot=True) for i in range(1, 10)]
+        def dispatch(req):
+            if isinstance(req, functions.contacts.SearchRequest):
+                return Item(users=bots+[self.target], chats=[])
+            return Item(full_user=self.profile if req.id.id == self.target.id else Item(about="", bot_info=None))
+        tg.side_effect = dispatch
+        result = (await self.call(self.a, "telegram_search", False)).json()
+        self.assertEqual(result["phase"], "telegram_found")
+        self.assertEqual(tg.await_count, 11)
+        tg.send_message.assert_not_awaited()
+
+    async def test_iphone_partial_matches_are_public_not_automatic(self):
+        tg = self.telegram()
+        self.target.username = "ExampleWireBot"
+        self.profile.about = "WireGuard free trial"
+        self.profile.bot_info.commands = []
+        initial = (await self.call(self.a, "telegram_search", False)).json()
+        self.assertEqual(initial["phase"], "telegram_empty")
+        self.assertEqual(initial["search"]["publicBots"], ["ExampleWireBot"])
+        self.assertEqual(initial["search"]["reviewed"], 1)
+        self.assertLessEqual(initial["retryAfter"], 180)
+        count = tg.await_count
+        cached = (await self.call(self.b, "telegram_search", False)).json()
+        self.assertTrue(cached["search"]["cached"])
+        self.assertEqual(tg.await_count, count)
+        tg.send_message.assert_not_awaited()
+
     async def test_iphone_telegram_empty_is_read_only(self):
         tg = self.telegram()
         tg.side_effect = lambda req: Item(users=[], chats=[])
