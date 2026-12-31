@@ -5,6 +5,12 @@
 [hidden]{display:none!important}*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 85% 0,#241943,transparent 52%),#080b12;color:#f8fafc;min-height:100vh;font:15px/1.55 system-ui,sans-serif;word-break:break-word}
 header,main,#msg{max-width:1100px;margin:auto;padding:20px}header,nav,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{padding-top:32px}header b{letter-spacing:5px;font-size:20px;margin-right:auto}b i,em{color:#38bdf8;font-style:normal}small,p{color:#a6b6cc}h1{font-size:clamp(28px,5vw,45px);letter-spacing:-.04em;line-height:1.1;margin:16px 0}h2{font-size:19px;margin-top:0}a{color:#7dd3fc;text-decoration:none}button,input,select{font:inherit;color:inherit;background:#0a101d;border:1px solid #35465c;border-radius:14px;max-width:100%;padding:11px 15px}button{cursor:pointer;font-weight:550;background:#192439}button:hover,button:focus-visible,nav button.on{background:#243653;border-color:#38bdf8}button.accent{background:linear-gradient(110deg,#38bdf8,#98d9ff);color:#09101b}button:disabled{opacity:.45;cursor:progress}
 input:not([type=checkbox]),select{width:100%;margin:5px 0 10px}input[type=checkbox]{accent-color:#38bdf8;min-width:18px;height:18px;vertical-align:middle}label{display:block;margin:10px 0;color:#dbeafe}section,article{background:#111827d9;border:1px solid #263650;backdrop-filter:blur(16px);padding:22px;border-radius:24px;margin:16px 0}#login,#telegram{max-width:540px;margin:6vh auto}#msg{color:#ffc890;padding-block:0;position:sticky;top:0;background:#080b12;z-index:3}#msg:not(:empty){padding-block:10px}.tiles{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(145px,1fr))}article{margin:0;padding:18px}article b{display:block;font-size:26px;color:#22f5a0}#cards{margin:16px 0}.list{max-height:490px;overflow:auto}.line{padding:13px 0;border-bottom:1px solid #263650;white-space:pre-wrap}.line button{font-size:13px;margin:5px 7px 0 0;padding:7px 12px}.badge{display:inline-block;padding:6px 12px;background:#0e2a2a;border-radius:20px;color:#7afdc9}nav{margin:14px 0}nav button{padding:9px 12px}#login button,#tgform button{width:100%}a:hover{text-decoration:underline}#telegram{margin-top:22px}meter{display:block;width:min(100%,380px);accent-color:#38bdf8}#tgmsg{color:#ffce8d}#tgmsg:empty{display:none}details{margin:12px 0}summary{cursor:pointer}form{margin:0}#danger{color:#ffb4b4}@media(max-width:600px){header,main{padding:16px}section{padding:17px}.tiles{grid-template-columns:1fr 1fr}article{padding:14px}}
+
+#tgFunnel{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,215px),1fr));gap:10px}
+#tgFunnel section{background:#121c31;margin:0;border:1px solid #30415d;border-radius:14px;padding:14px}
+#tgFunnel h4{margin:0 0 8px;color:#67e8f9}
+#tgFunnel dl{margin:0;display:grid;grid-template-columns:1fr auto;gap:6px;font-size:14px}
+#tgFunnel dd{font-variant-numeric:tabular-nums;margin:0;font-weight:bold;text-align:right}
 </style></head>
 <body><header><b style="display:flex;align-items:center;gap:10px"><img width="48" height="48" style="border-radius:50%" src="/radar.png" alt=""> RADAR</b><a href="/">На сайт</a><button id="exit" hidden>Выйти</button></header><div id="msg" role="status"></div>
 <main>
@@ -45,7 +51,10 @@ input:not([type=checkbox]),select{width:100%;margin:5px 0 10px}input[type=checkb
 <label id="aiAutoRow" hidden><input type="checkbox" id="aiAuto"> Обновлять фразы раз в сутки при автоматическом поиске</label>
 <p id="aiTerms"></p>
 <details><summary>Поиск ботов · последние 24 часа</summary>
-<p id="tgSummary"></p><p id="tgReasons"></p><p id="tgAdvice"></p>
+<h3>Воронка поиска пробников</h3>
+<p id="tgSummary"></p><div id="tgFunnel"></div>
+<p>Здесь показаны события за 24 часа. Один бот может встречаться в разных запросах. Отложенные профили могут вернуться в поиск. Выдача через /start учитывается отдельно от других способов подключения.</p>
+<p id="tgReasons"></p><p id="tgAdvice"></p>
 <h3>Фразы Telegram</h3><p id="tgPhrases"></p><p id="tgRank"></p>
 <h3>Подсказки по публичным описаниям</h3>
 <p>Проверяйте условия у провайдера. Метки не запускают выдачу.</p><div id="tgLabels"></div>
@@ -148,10 +157,24 @@ function drawDaily(data){
 }
 function paintTelegram(r){
  const c=r.counts||{}
- const reasons={paid:'Платное предложение',pre_start_rejected:'Остановка до /start',no_response:'Нет ответа',ambiguous_response:'Неоднозначный ответ',no_verified_nodes:'Все узлы отклонены',restricted:'Ограничения в описании',existing:'Уже использован или открыт диалог',unsupported:'Нет совместимого формата',menu:'Меню недоступно или не подходит',blocked:'Исключено до просмотра',timeout:'Тайм-аут',flood:'Лимит Telegram',error:'Ошибка проверки'}
  const explain={no_data:'Для вывода пока мало запросов.',no_matches:'Мало совпадений. Проверьте короткие фразы.',filters:'Проверьте условия и формат выдачи найденных ботов.',menu:'Проверьте совместимость кнопок меню.',timeout:'Проверьте длительность ответов Telegram.',flood:'Соблюдайте паузу Telegram.',error:'Проверьте журнал ошибок.',compatible:'Найдены подходящие боты. Выдача зависит от провайдера.'}
- label('tgSummary',['Запросов '+(c.searches||0),'совпадений '+(c.matches||0),'новых '+(c.new||0),'просмотрено '+(c.reviewed||0),'/start отправлено '+(c.start_sent||0),'попыток нажатия '+(c.callback_attempt||0),'получено подписок через /start '+(c.feed_received||0),'сохранено с проверенными узлами '+(c.first_verified||0),'совместимо '+(c.compatible||0)].join(' · '))
- label('tgReasons',Object.entries(reasons).map(([k,s])=>s+' '+(c[k]||0)).join(' · '))
+ label('tgSummary','Запросов '+(c.searches||0)+' · совпадений '+(c.matches||0)+' · не встречались неделю '+(c.new||0))
+ const stages=[
+  ['Поиск',{'Исключено до просмотра':c.blocked,'Кандидатов':c.candidates,'Платные по названию':c.paid_name,'Отложено в раундах':c.deferred}],
+  ['Проверка профилей',{'Просмотров':c.reviewed,'Уникальных ботов':r.uniqueReviews,'Уже использован или есть диалог':c.existing,'Есть ограничения':c.restricted,'Формат не подходит':c.unsupported,'Подходящих профилей':c.approved,'Для проверки меню':c.menu_candidate}],
+  ['Запрос пробника',{'Остановлено до /start':c.pre_start_rejected,'Отправлено /start':c.start_sent,'Попыток нажатия':c.callback_attempt,'Платное меню':c.paid_menu,'Меню не подходит':c.menu,'Нет ответа':c.no_response,'Неоднозначный ответ':c.ambiguous_response}],
+  ['Выдача через /start',{'Получено подписок':c.feed_received,'Все узлы отклонены':c.no_verified_nodes,'Сохранено с рабочими узлами':c.first_verified}]
+ ]
+ $('tgFunnel').replaceChildren(...stages.map(([title,rows])=>{
+  const block=document.createElement('section'),heading=document.createElement('h4'),dl=document.createElement('dl')
+  heading.textContent=title
+  for(const [name,count] of Object.entries(rows)){
+   const dt=document.createElement('dt'),dd=document.createElement('dd')
+   dt.textContent=name;dd.textContent=String(count??0);dl.append(dt,dd)
+  }
+  block.append(heading,dl);return block
+ }))
+ label('tgReasons','Тайм-ауты '+(c.timeout||0)+' · ограничения Telegram '+(c.flood||0)+' · ошибки проверки '+(c.error||0))
  const snap=r.dailySnapshot||{}
  const daily=r.at&&Number.isInteger(snap.searches)?'Снимок '+new Date(r.at*1000).toLocaleString('ru-RU')+' · запросов '+snap.searches+', новых '+snap.new+', тайм-аутов '+snap.timeout+(Number.isInteger(snap.first_verified)?', первичных выдач с проверенными узлами '+snap.first_verified:''):''
  label('tgAdvice',['За последние 24 часа · '+(explain[r.localDiagnosis]||explain.no_data),daily,r.diagnosis?'Gemini · '+explain[r.diagnosis]:''].filter(Boolean).join('  '))

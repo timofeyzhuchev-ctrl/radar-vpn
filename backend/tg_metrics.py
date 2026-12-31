@@ -1,6 +1,7 @@
 """Bounded search telemetry. No messages, identifiers or model actions in prompts."""
 
 from collections import Counter
+import hashlib
 import re
 import time
 
@@ -9,6 +10,10 @@ WORDS = frozenset(
 )
 ANCHORS = WORDS - set(
     "бот bot free trial test пробный бесплатно тест доступ сервер server".split()
+)
+TRIAL_TERMS = (
+    "vpn бот", "free vpn", "vpn пробный", "впн бесплатно",
+    "vpn trial", "vpn тест", "впн пробный", "vpn доступ",
 )
 FLAGS = {
     "trial": r"\btrial\b|пробн|тестов\w* (доступ|период)",
@@ -24,6 +29,12 @@ FIELDS = (
     "matches",
     "new",
     "reviewed",
+    "candidates",
+    "deferred",
+    "paid_name",
+    "paid_menu",
+    "menu_candidate",
+    "approved",
     "paid",
     "restricted",
     "existing",
@@ -57,6 +68,27 @@ hours = {}
 performance = {}
 profiles = {}
 seen = {}
+# Local, bounded distinct counts for the same hour buckets as totals().
+# Only the counts leave this module in reports and model prompts.
+review_hours = {}
+
+
+def distinct_reviews():
+    hour = int(time.time() // 3600)
+    for key, stamp in list(review_hours.items()):
+        if not 0 <= hour - stamp < 24:
+            review_hours.pop(key)
+    return len(review_hours)
+
+
+def record_review(uid):
+    count("reviewed")
+    distinct_reviews()
+    key = hashlib.sha256(str(uid).encode()).hexdigest()[:24]
+    review_hours.pop(key, None)
+    review_hours[key] = int(time.time() // 3600)
+    if len(review_hours) > 1024:
+        review_hours.pop(next(iter(review_hours)))
 
 
 def terms(items):
@@ -210,6 +242,7 @@ def report(state):
     mapped = {tuple(x["signals"]): x["type"] for x in state.get("botClasses", [])}
     return dict(
         counts=totals(),
+        uniqueReviews=distinct_reviews(),
         localDiagnosis=diagnosis(totals()),
         dailySnapshot=state.get("counterSnapshot", {}),
         terms=terms(state.get("telegram")),
@@ -228,7 +261,9 @@ def report(state):
 
 
 def snapshot():
+    distinct_reviews()
     return dict(
+        reviewHours=dict(review_hours),
         hours={str(k): dict(v) for k, v in hours.items()},
         performance=performance,
         profiles=profiles,
@@ -238,6 +273,9 @@ def snapshot():
 
 def restore(data):
     hour = int(time.time() // 3600)
+    for key, stamp in list(data.get("reviewHours", {}).items())[-1024:]:
+        if re.fullmatch("[0-9a-f]{24}", key) and type(stamp) is int and 0 <= hour - stamp < 24:
+            review_hours[key] = stamp
     for key, values in data.get("hours", {}).items():
         if key.isdecimal() and 0 <= hour - int(key) < 24:
             hours[int(key)] = Counter(

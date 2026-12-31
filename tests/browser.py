@@ -86,6 +86,9 @@ with tempfile.TemporaryDirectory() as folder:
                 page.get_by_text("Поиск ботов · последние 24 часа", exact=True).click()
                 page.locator("#tgSummary").filter(has_text="Запросов").wait_for()
                 assert "Тайм-аут" in page.locator("#tgReasons").inner_text()
+                assert page.locator("#tgFunnel section").count() == 4
+                assert "Уникальных ботов" in page.locator("#tgFunnel").inner_text()
+                assert "Сохранено с рабочими узлами" in page.locator("#tgFunnel").inner_text()
                 assert "встроенные" in page.locator("#tgPhrases").inner_text()
                 assert page.evaluate("document.documentElement.scrollWidth<=390")
                 generated = []

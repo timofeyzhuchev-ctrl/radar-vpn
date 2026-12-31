@@ -78,8 +78,8 @@ class Priority(unittest.TestCase):
                 "at": ai.time.time(),
             },
         ):
-            self.assertEqual(ai.trial_term(1, 2, "original"), "free vless trial")
-            self.assertEqual(ai.trial_term(2, 2, "original"), "free wireguard trial")
+            self.assertEqual(ai.trial_term(1, 2, "original"), "vless trial")
+            self.assertEqual(ai.trial_term(2, 2, "original"), "wireguard trial")
             for attempt in (0, 1, 3):
                 self.assertEqual(ai.trial_term(1, attempt, "original"), "original")
             ai.state["terms"] = ["free vless trial", "free vpn /start"]

@@ -12,21 +12,7 @@ INDEX = RAW + "nikita29a/FreeProxyList/main/README.md"
 PUBLIC = RAW + "MatinGhanbari/v2ray-configs/main/README.md"
 FREE = re.compile("free|бесплат|пробн|public", re.I)
 PAID = re.compile("premium|paid[ -]|buy |оплат|купить|платный тариф|продажа|[₽$]", re.I)
-searches = [
-    "vpn пробный",
-    "free test vpn",
-    "пробная подписка впн",
-    "vpn trial access",
-    "бесплатный тест vless",
-    "бесплатный доступ vpn",
-    "free vpn configs",
-    "бесплатные конфиги vpn",
-    "free vless",
-    "бесплатный vpn бот",
-    "free vpn trial",
-    "vpn trial",
-    "впн бесплатно",
-]
+searches = [*tg_metrics.TRIAL_TERMS, "free vless", "впн", "vless", "vpn bot", "vless тест"]
 custom_terms = []
 queue = {}
 blocked = set()
@@ -264,21 +250,12 @@ async def search(sources, log, force=False, *, generate=None):
                 try:
                     skip = {x.casefold() for x in [*sources, *blocked]}
                     term = (
-                        [
-                            "бесплатный vpn бот",
-                            "впн бесплатно",
-                            "vpn trial",
-                            "vpn пробный",
-                            "free vpn trial",
-                            "впн пробный период",
-                            "vpn тестовый доступ",
-                            "бесплатный пробник vpn",
-                        ][
+                        tg_metrics.TRIAL_TERMS[
                             (
                                 trials.state.get("round", 0)
                                 + 4 * (trials.state.get("generation", 1) - 1)
                             )
-                            % 8
+                            % len(tg_metrics.TRIAL_TERMS)
                         ]
                         if trials.state.get("phase") == "seeking"
                         else searches[(cursor - 1) % len(searches)]

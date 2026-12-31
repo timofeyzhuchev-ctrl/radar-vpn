@@ -198,4 +198,4 @@ def trial_term(generation, attempt, default):
                 choices.append(protocol)
     if not choices:
         return default
-    return "free " + choices[(generation - 1) % len(choices)] + " trial"
+    return choices[(generation - 1) % len(choices)] + " trial"

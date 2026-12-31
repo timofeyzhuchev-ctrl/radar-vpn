@@ -170,6 +170,26 @@ class Search(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(metrics.category("partner_api", ["api"]), "unknown")
         self.assertEqual(metrics.category("paid_only", ["payment"]), "unknown")
 
+    def test_distinct_reviews_survive_restart_without_public_ids(self):
+        with patch.dict(metrics.review_hours, clear=True):
+            for uid in (729123456, 729123456, 129654321):
+                metrics.record_review(uid)
+            saved = json.loads(json.dumps(metrics.snapshot()))
+            self.assertNotIn("729123456", json.dumps(saved))
+            metrics.review_hours.clear()
+            metrics.restore(saved)
+            report = metrics.report({})
+            self.assertEqual(report["uniqueReviews"], 2)
+            self.assertEqual(report["counts"]["reviewed"], 3)
+            self.assertNotIn("reviewHours", report)
+            with patch.object(metrics.time, "time", return_value=time.time()+86400):
+                self.assertEqual(metrics.report({})["uniqueReviews"], 0)
+
+    def test_short_telegram_fallbacks(self):
+        from backend import discovery
+        for term in (*discovery.searches, *metrics.TRIAL_TERMS):
+            self.assertEqual(metrics.terms([term]), [term])
+
     def test_rotation_persistence_and_age(self):
         state = dict(telegram=["vpn", "впн"], at=int(time.time()))
         users = [Obj(username="NewVpnBot", bot=True)] * 2

@@ -805,6 +805,9 @@ class Individual(unittest.IsolatedAsyncioTestCase):
         tg.send_message.assert_not_awaited()
 
     async def test_next_windows_rotate_seven_bots_even_when_reordered(self):
+        from backend import tg_metrics
+        self.enterContext(patch.dict(tg_metrics.hours, clear=True))
+        self.enterContext(patch.dict(tg_metrics.review_hours, clear=True))
         tg = self.telegram()
         bots = [Item(id=i, username=f"Free{i}Bot", bot=True) for i in range(1, 8)]
         seen = []
@@ -822,6 +825,12 @@ class Individual(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(set(seen)), min(7, len(seen)))
             bots.reverse()
         self.assertEqual(len(set(seen[:7])), 7)
+        report = tg_metrics.report({})
+        self.assertEqual(report["uniqueReviews"], 7)
+        self.assertEqual(report["counts"]["candidates"], 21)
+        self.assertEqual(report["counts"]["reviewed"], 9)
+        self.assertEqual(report["counts"]["deferred"], 12)
+        self.assertEqual(report["counts"]["unsupported"], 9)
         tg.send_message.assert_not_awaited()
 
     def immediate_trial(self):

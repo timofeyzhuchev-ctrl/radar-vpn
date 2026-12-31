@@ -397,6 +397,7 @@ async def discover(term, skip=None, *, individual_only=False, menus=None):
                     fallback = await tg(functions.contacts.SearchRequest(q="vpn", limit=18))
                     tg_metrics.results("vpn", fallback.users, True)
                     entries = public_bots(fallback)
+                    tg_metrics.count("blocked", sum(bool(getattr(u, "bot", False)) for u in fallback.users)-len(entries))
                     logging.warning(
                         "radar individual_short_search matches=%d", len(entries)
                     )
@@ -406,6 +407,8 @@ async def discover(term, skip=None, *, individual_only=False, menus=None):
                     return "radar:personal:review:" + str(entry.id)
 
                 entries = list({u.id: u for u in entries}.values())
+                tg_metrics.count("candidates", len(entries))
+                paid_names = 0
                 if entries:
                     stamps = await remote.mget([review_key(u) for u in entries])
                     last = {u.id: int(t or 0) for u, t in zip(entries, stamps)}
@@ -430,6 +433,8 @@ async def discover(term, skip=None, *, individual_only=False, menus=None):
                     re.I,
                 ):
                     if individual_only:
+                        paid_names += 1
+                        tg_metrics.count("paid_name")
                         tg_metrics.count("paid")
                     continue
                 src = kind + ":" + name
@@ -443,7 +448,7 @@ async def discover(term, skip=None, *, individual_only=False, menus=None):
                 ):
                     reviewed += 1
                     if individual_only:
-                        tg_metrics.count("reviewed")
+                        tg_metrics.record_review(entry.id)
                         await remote.set(review_key(entry), time.time_ns(), ex=86400)
                     try:
                         profile = (
@@ -472,6 +477,7 @@ async def discover(term, skip=None, *, individual_only=False, menus=None):
                                     ):
                                         tg_metrics.count("existing")
                                         continue
+                                    tg_metrics.count("menu_candidate")
                                     menus.append(dict(candidate, single="start"))
                                     continue
                             if (
@@ -491,6 +497,7 @@ async def discover(term, skip=None, *, individual_only=False, menus=None):
                             entry, profile
                         ):
                             if individual_only:
+                                tg_metrics.count("approved")
                                 tg_metrics.count("compatible")
                                 break
                             continue
@@ -513,6 +520,9 @@ async def discover(term, skip=None, *, individual_only=False, menus=None):
                             tg_metrics.count("error")
                 out.append((src, grant))
             if individual_only:
+                # These were not inspected this round (budget or early success).
+                # They are not rejections and may appear again in later searches.
+                tg_metrics.count("deferred", len(entries) - reviewed - paid_names)
                 logging.warning(
                     "radar individual_profiles matches=%d reviewed=%d",
                     len(entries),

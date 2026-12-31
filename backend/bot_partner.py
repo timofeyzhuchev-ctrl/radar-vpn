@@ -319,14 +319,7 @@ async def discover_for_claim(db):
         logging.warning("radar individual_discovery recent")
         return providers()
     slot = int(time.time() // 900)
-    terms = (
-        "бесплатный vpn бот",
-        "free vpn trial",
-        "vpn пробный",
-        "впн бесплатно",
-        "vpn trial",
-        "vpn тестовый доступ",
-    )
+    terms = tg_metrics.TRIAL_TERMS
     term = terms[slot % len(terms)]
     if slot % 2:
         term = ai_search.trial_term(slot + 1, 2, term)
@@ -576,6 +569,7 @@ async def single_delivery(tg, target, partner, record, first, save, permitted):
         if starting and first and not record.get("clicked"):
             if paid_welcome(reply, target.id, sent_id):
                 tg_metrics.count("paid")
+                tg_metrics.count("paid_menu")
                 raise PaidMenu()
             if reply.buttons:
                 button = free_button(reply, target.id, sent_id)
