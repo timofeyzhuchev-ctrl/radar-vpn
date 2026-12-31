@@ -1,3 +1,4 @@
+from evidence import confirm_recovery, video_summary
 from network_check import probe, ui, shell, click, time, re
 
 probe(True)
@@ -39,6 +40,7 @@ for _ in range(62):
     result = shell("logcat", "-d", "-s", "RadarPlayback:I")
     if "result_" in result:
         print(result, flush=True)
+        print(video_summary(result), flush=True)
         break
 else:
     print("video_timeout", flush=True)
@@ -47,6 +49,7 @@ shell("am", "force-stop", "net.radarvpn.probe")
 # Toggle connectivity only on the disposable GitHub Actions emulator.
 if shell("getprop", "ro.kernel.qemu") != "1":
     raise RuntimeError("Network interruption requires emulator")
+shell("logcat", "-c")
 try:
     shell("svc", "wifi", "disable")
     shell("svc", "data", "disable")
@@ -59,24 +62,16 @@ try:
     else:
         raise RuntimeError("Could not confirm network loss")
 finally:
+    restore_started = time.monotonic()
     shell("svc", "wifi", "enable")
     shell("svc", "data", "enable")
 
 for _ in range(36):
     time.sleep(3)
-    events = shell("logcat", "-d", "-s", "RadarTest:I").split("waiting_network")[-1]
-    if "active" in events:
-        print("recovery_timings", re.findall(r"connect_ms=\d+", events), flush=True)
-        shell("logcat", "-c")
-        if "connect_ms" in events:
-            print(
-                "verified_timing", re.findall(r"connect_ms=\d+", events)[-1], flush=True
-            )
-        probe(False)
-        print("reconnect_verified", flush=True)
+    events = shell("logcat", "-d", "-s", "RadarTest:I")
+    proof = confirm_recovery(restore_started, events, probe)
+    if proof:
+        print(proof, flush=True)
         break
-    if "stopped:" in events:
-        print(events, flush=True)
-        raise RuntimeError("Tunnel recovery failed")
 else:
     raise RuntimeError("No tunnel after network loss")
