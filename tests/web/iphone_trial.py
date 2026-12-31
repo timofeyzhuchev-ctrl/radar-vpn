@@ -64,6 +64,13 @@ def exercise(browser, device):
     claim.evaluate("b=>{b.click();b.click()}")
     expect(click("#trialState")).to_contain_text("продолжается")
     assert calls[-1] == {"action": "telegram_claim", "confirm": True}
+    reply = {"phase": "telegram_found", "replace": True}
+    start.click()
+    expect(click("#replaceWarning")).to_be_visible()
+    reply = {"phase": "unavailable", "reason": "menu"}
+    claim.click()
+    expect(click("#trialState")).to_contain_text("меню")
+    assert calls[-1] == {"action": "telegram_replace", "confirm": True}
     for phase, text in (("none", "нет"), ("unavailable", "нет проверенного"),
                         ("expired", "закончился"), ("offline", "получить ответ")):
         reply = "offline" if phase == "offline" else dict(phase=phase)

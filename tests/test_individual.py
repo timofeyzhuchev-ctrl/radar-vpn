@@ -708,6 +708,31 @@ class Individual(unittest.IsolatedAsyncioTestCase):
         tg.assert_not_awaited()
         tg.send_message.assert_not_awaited()
 
+    async def test_iphone_failed_menu_can_be_replaced_only_after_new_consent(self):
+        tg = self.immediate_trial()
+        key = personal.PREFIX + personal.digest(self.a)
+        old = dict(kind="telegram", bot=dict(uid=123), operation="previous",
+                   at=personal.now()-3600, reports=[], sent_id=55)
+        encoded = secure.box().encrypt(json.dumps(old).encode())
+        await self.db.set(key, encoded)
+        await self.db.set("radar:v6:claimed:123", "1")
+        await self.db.set(key + ":cooldown", "1", ex=30)
+        delayed = (await self.call(self.a, "telegram_search", False)).json()
+        self.assertTrue(delayed["search"]["previous"])
+        await self.db.delete(key + ":cooldown")
+        for _ in range(2):
+            offer = (await self.call(self.a, "telegram_search", False)).json()
+            self.assertEqual(offer, dict(phase="telegram_found", replace=True, servers=[]))
+        self.assertEqual((await self.call(self.a, "telegram_claim")).json()["phase"], "telegram_stale")
+        self.assertEqual((await self.call(self.a, "telegram_replace", False)).status_code, 400)
+        self.assertEqual(await self.db.get(key), encoded)
+        tg.send_message.assert_not_awaited()
+        result = (await self.call(self.a, "telegram_replace")).json()
+        self.assertEqual(result["phase"], "active")
+        self.assertTrue(await self.db.exists("radar:v6:claimed:123"))
+        self.assertEqual((await self.call(self.a, "telegram_replace")).json()["phase"], "active")
+        tg.send_message.assert_awaited_once()
+
     async def test_iphone_priority_queue_then_search_without_exposing_handles(self):
         tg = self.immediate_trial()
         listed = Item(id=51, username="FirstVpnBot", bot=True)

@@ -66,6 +66,19 @@ class ExportTests(unittest.IsolatedAsyncioTestCase):
         slug = doc["url"].split("/")[-1].split(".")[0]
         return slug, doc
 
+    async def test_single_public_profile_excludes_private_and_old_nodes(self):
+        with patch.object(app, "exporter", self.service):
+            self.ru["individual"] = True
+            self.fi["checked"] -= 360
+            response = await app.public_iphone()
+            config = json.loads(response.body)
+            self.assertEqual(config["outbounds"], [cascade.leg(self.de, "exit")])
+            self.assertEqual(response.headers["X-Radar-Country"], "DE")
+            self.de["private"] = True
+            with self.assertRaises(app.HTTPException) as error:
+                await app.public_iphone()
+            self.assertEqual(error.exception.status_code, 503)
+
     async def test_filter_and_direction(self):
         _, ready = await self.issue()
         self.assertEqual((ready["entry"], ready["exit"]), ("RU", "FI"))

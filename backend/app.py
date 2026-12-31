@@ -849,6 +849,23 @@ exporter = cascade.Exporter(
 )
 
 
+@app.get("/v1/iphone/public.json")
+async def public_iphone():
+    """One recent, public VLESS node. Never consult a personal lease or Telegram."""
+    rows = exporter.fresh()
+    if not rows:
+        raise HTTPException(503, "no_public_node")
+    best = max(rows, key=lambda r: (r["mbps"], r["stability"], -r["latency"]))
+    return JSONResponse(
+        cascade.sing_box([cascade.leg(best, "exit")]),
+        headers={
+            "Content-Disposition": 'attachment; filename="RADAR-public.json"',
+            "X-Robots-Tag": "noindex, noarchive",
+            "X-Radar-Country": best["country"],
+        },
+    )
+
+
 @app.get("/v1/cascade")
 async def cascade_options():
     return dict(format="sing-box", countries=exporter.countries(), maxTtl=cascade.TTL,

@@ -22,7 +22,7 @@ HEX = "https://api.relayhub.surf"
 gate = asyncio.Semaphore(2)
 CONFIG = os.environ.pop("RADAR_FREE_PARTNERS", "[]")
 pending = set()
-WAIT = {"claim": 9, "status": 3, "telegram_search": 18, "telegram_claim": 9}
+WAIT = {"claim": 9, "status": 3, "telegram_search": 18, "telegram_claim": 9, "telegram_replace": 9}
 
 
 def now():
@@ -286,10 +286,10 @@ async def access(auth, body):
         not isinstance(action, str) or action not in WAIT
         or not isinstance(country, str)
         or not re.fullmatch("[A-Z]{2}|", country)
-        or (action in ("claim", "telegram_claim") and body.get("confirm") is not True)
+        or (action in ("claim", "telegram_claim", "telegram_replace") and body.get("confirm") is not True)
     ):
         raise HTTPException(400)
-    telegram = action in ("telegram_search", "telegram_claim")
+    telegram = action.startswith("telegram_")
     if telegram and not bot_partner.enabled():
         return {"phase": "telegram_offline", "servers": []}
     partners = providers() + bot_partner.providers()
@@ -365,10 +365,28 @@ async def perform(db, key, owner, partners, action, country):
 
     # The browser never receives Telegram IDs or provides a bot/command.
     # Keep a short-lived candidate bound to the same installation and lock.
-    if action in ("telegram_search", "telegram_claim"):
-        if row and view(row)["phase"] != "expired":
-            return view(row)
+    telegram = action.startswith("telegram_")
+    replacing = False
+    if telegram:
+        current = view(row)
+        if current["phase"] == "active":
+            return current
+        replacing = current["phase"] == "unavailable"
+        if replacing and (row.get("kind") != "telegram" or not row.get("operation")):
+            return current
+        if action != "telegram_search" and replacing != (action == "telegram_replace"):
+            return {"phase": "telegram_stale", "servers": []}
         candidate_key = key + ":telegram-candidate"
+        offer = {"phase": "telegram_found", "servers": []}
+        if replacing:
+            # Leave the old receipt recoverable on search and cancellation.
+            # Bind any replacement to this specific failed operation.
+            candidate_key += ":" + row["operation"]
+            offer["replace"] = True
+        wait = await db.ttl(key + ":cooldown")
+        if wait > 0:
+            return {"phase": "telegram_empty", "servers": [], "retryAfter": wait,
+                    "search": {"previous": True}}
         saved = await db.get(candidate_key)
         item = json.loads(box.decrypt(saved)) if saved else None
         if item and not bot_partner.allowed_candidate(item):
@@ -376,7 +394,7 @@ async def perform(db, key, owner, partners, action, country):
             item = None
         if action == "telegram_search":
             if item:
-                return {"phase": "telegram_found", "servers": []}
+                return offer
             if secure.cooldown > time.time():
                 return {"phase": "telegram_empty", "servers": [], "search": {"limited": True},
                         "retryAfter": int(secure.cooldown - time.time()) + 1}
@@ -388,13 +406,15 @@ async def perform(db, key, owner, partners, action, country):
                 if (item["kind"] != "telegram" or not bot_partner.allowed_candidate(item)
                         or not bot_partner.separate(item)):
                     continue
+                if replacing and item["uid"] == row.get("bot", {}).get("uid"):
+                    continue
                 subject = await subject_for(item, owner)
                 marker = ("radar:v6:claimed:" + str(item["uid"]) if item.get("single")
                           else PREFIX + "used:" + digest(item["name"] + ":" + subject))
                 if await db.exists(marker):
                     continue
                 await db.set(candidate_key, box.encrypt(json.dumps(item).encode()), ex=300)
-                return {"phase": "telegram_found", "servers": []}
+                return offer
             # A cached keyword result must never block the next turn of the queue.
             limit_key = (bot_partner.LISTED_KEY if bot_partner.listed_only() or bot_partner.priority_mode()
                          else bot_partner.SEARCH_KEY)
@@ -404,15 +424,25 @@ async def perform(db, key, owner, partners, action, country):
             return {"phase": "telegram_stale", "servers": []}
         if secure.lock.locked() or secure.cooldown > time.time():
             return {"phase": "busy", "servers": []}
+        if await db.exists(PREFIX + "tg-send"):
+            return {"phase": "busy", "servers": []}
         await db.delete(candidate_key)
         if (item.get("kind") != "telegram" or not bot_partner.separate(item)
                 or (item.get("single") != "start" and item not in bot_partner.providers(include_listed=True))):
             return {"phase": "telegram_stale", "servers": []}
         partners = [item]
         action = "claim"
+        if replacing:
+            row = {}
 
     async def save():
         await db.set(key, box.encrypt(json.dumps(row).encode()), ex=370 * 86400)
+
+    async def undo_reservation():
+        if replacing:
+            await db.set(key, encoded, ex=370 * 86400)
+        else:
+            await db.delete(key)
 
     first = False
     delivery = None
@@ -484,17 +514,26 @@ async def perform(db, key, owner, partners, action, country):
                     tg_metrics.count("feed_received")
                 except bot_partner.PaidMenu as exc:
                     bot_partner.trace_start(row, exc)
-                    await db.delete(key)
+                    await undo_reservation()
+                    if telegram:
+                        return {"phase": "unavailable", "reason": "paid", "servers": []}
                     row = {}
                     continuation = True
                     continue
                 except bot_partner.NotSent as exc:
                     bot_partner.trace_start(row, exc)
-                    await db.delete(key)
+                    await undo_reservation()
+                    if telegram:
+                        return {"phase": "unavailable", "reason": "no_offer", "servers": []}
                     return {"phase": "unavailable", "servers": []}
                 except Exception as exc:
                     bot_partner.trace_start(row, exc)
                     # Timeout or ambiguous delivery: retain the encrypted receipt.
+                    if telegram:
+                        code = exc.args[0] if isinstance(exc, ValueError) and exc.args else None
+                        reason = ("menu" if code == "unsupported_menu" else
+                                  "no_reply" if code == "missing_reply" else "unconfirmed")
+                        return {"phase": "unavailable", "reason": reason, "servers": []}
                     return {"phase": "unavailable", "servers": []}
             first = True
             break
@@ -585,6 +624,8 @@ async def perform(db, key, owner, partners, action, country):
         ]
         await save()
         result = view(row)
+        if telegram and result["phase"] == "unavailable":
+            result["reason"] = "verification"
         if p.get("single") == "start" and first and result["phase"] == "active":
             tg_metrics.count("compatible")
             tg_metrics.count("first_verified")
@@ -593,7 +634,7 @@ async def perform(db, key, owner, partners, action, country):
         # Keep the one-shot marker but do not strand a new installation on a
         # rejected profile forever. Never clear a previously issued subscription.
         if first:
-            await db.delete(key)
+            await undo_reservation()
         return {"phase": "unavailable", "servers": []}
     except Exception:
         return {"phase": "unavailable", "servers": []}

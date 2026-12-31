@@ -27,6 +27,7 @@ ol{padding-left:24px}li::marker{color:var(--a);font-weight:bold}#found:not(:empt
 #cascade details{margin-bottom:0;padding:12px;border-radius:16px}
 #trialState{white-space:pre-line}#trial [hidden],#trialState:empty{display:none}#trial{scroll-margin:12px}
 #trialActions small{display:block;text-align:center;margin:9px 0}
+#publicServer{scroll-margin:12px}#publicServer [hidden]{display:none}
 </style></head>
 <body><main><header><b><img width="34" height="34" src="/radar.png" alt="">RADAR</b><a href="/">Все платформы</a></header>
 <div class="c"><h1>VPN для iPhone и iPad</h1><a href="#cascade">Каскад в sing-box ↓</a>
@@ -42,6 +43,7 @@ ol{padding-left:24px}li::marker{color:var(--a);font-weight:bold}#found:not(:empt
  <a hidden class="link" id="trialMain" href="https://radar-vpn-hub.onrender.com/iphone#trial">Открыть на основном сайте</a>
  <output id="trialState" role="status"></output>
  <div id="trialConfirm" hidden>
+  <p id="replaceWarning" hidden>Предыдущий доступ пока не подтверждён. Новый запрос заменит его в RADAR. Чтобы ещё раз проверить старый ответ, нажми «Отмена», затем «Проверить статус».</p>
   <p>Запросить один бесплатный пробник? Срок может начаться сразу. Для повторного доступа используй этот же браузер и сохрани данные сайта.</p>
   <div class="row"><button id="cancelTrial">Отмена</button><button id="claimTrial" class="go">Активировать</button></div>
  </div>
@@ -50,8 +52,15 @@ ol{padding-left:24px}li::marker{color:var(--a);font-weight:bold}#found:not(:empt
   <p>Импортируй файл в sing-box MT как локальный профиль и включи VPN. Файл содержит личный ключ. Не пересылай его и удали из загрузок после импорта.</p>
  </div>
 </section>
-<div class="c"><small>Системное подключение по IKEv2</small><div class="orb" aria-busy="false"><button id="lookup" class="go">Найти<br>сервер</button></div>
-<output id="state" aria-live="polite">Проверяем каталог…</output></div>
+<section id="publicServer">
+ <h2>Публичный сервер</h2>
+ <output id="publicState" role="status">Обновляем каталог sing-box…</output>
+ <a class="link go" id="publicFile" href="/v1/iphone/public.json" download="RADAR-public.json" hidden>Скачать профиль sing-box</a>
+ <button id="publicRefresh" hidden>Обновить каталог</button>
+ <p>Импортируй файл в sing-box MT как локальный профиль. Пробник не расходуется. Сервер принадлежит стороннему оператору, который может видеть метаданные трафика.</p>
+</section>
+<div class="c"><small>Системное подключение по IKEv2</small><div class="orb" aria-busy="false"><button id="lookup" class="go">Искать<br>IKEv2</button></div>
+<output id="state" aria-live="polite">Проверяем каталог IKEv2…</output></div>
 <section><select aria-label="Страна" id="country"><option value="">Любая страна</option></select>
 <div id="found"></div>
 </section>
@@ -123,7 +132,7 @@ async function json(url){return JSON.parse(new TextDecoder().decode(await get(ur
 function show(){
  const row=servers.find(x=>!country.value||country.value===x.country),box=el('found');
  box.replaceChildren();
- state.textContent=row?'Есть проверенный сервер IKEv2':country.value?'В выбранной стране нет проверенных узлов':'Бесплатных проверенных IKEv2 сейчас нет';
+ state.textContent=row?'Есть проверенный сервер IKEv2':country.value?'В выбранной стране пока нет IKEv2.':'Шлюзов IKEv2 сейчас нет. Для sing-box доступен отдельный каталог выше.';
  if(!row)return;
  const a=document.createElement('a');
  a.className='link go';a.textContent='Создать профиль · '+names.of(row.country);
@@ -143,7 +152,7 @@ async function load(){
   for(const c of codes)country.add(new Option(names.of(c)+' · '+servers.filter(x=>x.country===c).length,c));
   country.value=saved;show();
  }catch{servers=[];state.textContent='Каталог недоступен. Проверь интернет и повтори поиск.'}
- finally{find.disabled=false;find.parentElement.setAttribute('aria-busy','false');find.textContent='Обновить поиск'}
+ finally{find.disabled=false;find.parentElement.setAttribute('aria-busy','false');find.textContent='Обновить IKEv2'}
 }
 country.onchange=()=>{try{localStorage.setItem('radar.country',country.value)}catch{}show()};
 find.onclick=load;load();
@@ -205,8 +214,15 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
  async function catalog(){
   try{codes=JSON.parse(new TextDecoder().decode(await get('/v1/cascade'))).countries;catalogLoaded=true}
   catch{codes={};catalogLoaded=false}
+  const count=Object.values(codes||{}).reduce((total,n)=>total+n,0);
+  el('publicState').textContent=count?'Проверено серверов VLESS — '+count+'. RADAR выберет один при скачивании.':
+   catalogLoaded?'Совместимые публичные серверы пока не прошли проверку.':'Не удалось загрузить каталог sing-box.';
+  el('publicFile').hidden=!count;
+  el('publicRefresh').hidden=!!count;
   if(!request&&result.hidden)countries();
  }
+ el('publicRefresh').onclick=()=>catalog();
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)catalog()});
  function remaining(){
   const seconds=Math.ceil(Math.min(end-Date.now(),monotonicEnd-performance.now())/1000);
   if(seconds<=0){reset('Срок ссылки истёк. Запроси новую.');return false}
@@ -301,10 +317,11 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
  if(location.hostname==='radar-vpn-reserve.onrender.com'){
   actions.hidden=true;el('trialMain').hidden=false;return;
  }
- let busy=false, expiry=0, controller, timer,retryTimer;
+ let busy=false, expiry=0, controller, timer,retryTimer,replace=false;
  function searchResult(data){
   const r=data.search||{};
-  message.textContent=r.limited?'Telegram временно ограничил запросы.':
+  message.textContent=r.previous?'После предыдущего запроса нужна короткая пауза. Можно проверить статус.':
+   r.limited?'Telegram временно ограничил запросы.':
    r.empty?'Список доступных ботов пуст.':
    r.recent?'Предыдущая проверка только что завершилась.':
    r.interrupted||r.errors?'Telegram не ответил. Попробуй ещё раз.':
@@ -380,7 +397,7 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
   try{
    const response=await fetch('/v2/access',{method:'POST',cache:'no-store',credentials:'omit',
     redirect:'error',signal:ctl.signal,headers:{'Content-Type':'application/json',Authorization:'Bearer '+id},
-    body:JSON.stringify(action==='telegram_claim'?{action,confirm:true}:{action})});
+    body:JSON.stringify(['telegram_claim','telegram_replace'].includes(action)?{action,confirm:true}:{action})});
    if(response.status===429)return {phase:'busy'};
    if(!response.ok)throw Error();
    return await response.json();
@@ -391,7 +408,7 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
   busy=true;clear();consent.hidden=true;actions.hidden=false;
   status.disabled=start.disabled=true;
   message.textContent=action==='telegram_search'?'Проверяем ботов в Telegram…':
-   action==='telegram_claim'?'Запрашиваем пробник в Telegram…':'Проверяем доступ…';
+   action==='status'?'Проверяем доступ…':'Запрашиваем пробник в Telegram…';
   try{
    const id=navigator.locks?await navigator.locks.request(key,installation):installation();
    status.hidden=false;
@@ -400,8 +417,19 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
    if(data.phase==='telegram_empty'){searchResult(data);return;}
    if(action==='telegram_search'&&data.phase==='telegram_found'){
     message.textContent='';
+    replace=data.replace===true;
+    el('replaceWarning').hidden=!replace;
+    el('claimTrial').textContent=replace?'Заменить':'Активировать';
     actions.hidden=true;consent.hidden=false;el('cancelTrial').focus();return;
    }
+   const failure={
+    menu:'Бот показал меню, но RADAR не смог распознать бесплатную кнопку.',
+    no_offer:'Бот не предложил подходящий пробник.',
+    paid:'Бот предложил только платный доступ. Оплаты не было.',
+    no_reply:'Бот пока не ответил. Проверь статус через минуту.',
+    unconfirmed:'RADAR не смог подтвердить выдачу профиля.',
+    verification:'Профиль получен, но его серверы не прошли проверку.'
+   }[data.reason];
    message.textContent=({
     telegram_stale:'Предложение устарело. Нажми «Новый пробник» ещё раз.',
     telegram_offline:'Подключение к Telegram недоступно. Попробуй позже.',
@@ -409,7 +437,7 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
     expired:'Пробник закончился. Нового предложения пока нет.',
     checking:'Проверка продолжается. Нажми «Проверить статус» через минуту.',
     busy:'Слишком много запросов. Проверь статус через минуту.',
-    unavailable:'Сейчас нет проверенного сервера. Проверь статус позже.'
+    unavailable:(failure||'Для этого пробника пока нет проверенного сервера.')+' Можно проверить статус или нажать «Новый пробник» для другого бота.'
    })[data.phase]||'Не удалось проверить доступ.';
   }catch{
    message.textContent=status.hidden?'Для пробника нужен доступ к хранилищу сайта.':'Не удалось получить ответ. Проверь статус позже.';
@@ -418,7 +446,7 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
  try{status.hidden=!localStorage.getItem(key)}catch{}
  start.onclick=()=>run('telegram_search');
  status.onclick=()=>run('status');
- el('claimTrial').onclick=()=>{if(!consent.hidden)run('telegram_claim')};
+ el('claimTrial').onclick=()=>{if(!consent.hidden)run(replace?'telegram_replace':'telegram_claim')};
  el('cancelTrial').onclick=()=>{consent.hidden=true;actions.hidden=false;start.focus()};
  file.onclick=e=>{if(Date.now()>=expiry){e.preventDefault();checkExpiry()}};
  window.addEventListener('pagehide',()=>{

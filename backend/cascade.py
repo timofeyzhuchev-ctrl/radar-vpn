@@ -182,6 +182,10 @@ def leg(row, tag):
 def profile(first, last):
     entry, exit_node = leg(first, "entry"), leg(last, "exit")
     exit_node["detour"] = "entry"
+    return sing_box([exit_node, entry])
+
+
+def sing_box(outbounds):
     # Numeric endpoints require no bootstrap resolver. No direct outbound.
     return dict(
         log={"disabled": True},
@@ -194,7 +198,7 @@ def profile(first, last):
                 mtu=1400,
             )
         ],
-        outbounds=[exit_node, entry],
+        outbounds=outbounds,
         dns=dict(
             servers=[
                 dict(
