@@ -34,7 +34,21 @@ jobs:
           java-version: '21'
           distribution: temurin
       - run: javac -d /tmp/response android/Response.java tests/ResponseTest.java && java -cp /tmp/response net.radarvpn.tv.ResponseTest
-      - run: pip install -r backend/requirements.txt && python backend/install.py && python -m unittest discover -s tests -v
+      - run: pip install -r backend/requirements.txt && python backend/install.py
+      - name: Enable Redis-backed trial and isolation tests
+        run: |
+          command -v redis-server || (sudo apt-get update -qq && sudo apt-get install -y redis-server)
+          redis-server --version
+      - name: Require all backend tests for this candidate
+        run: |
+          python - <<'PYTHON'
+          import unittest
+          result = unittest.TextTestRunner(verbosity=2).run(
+              unittest.defaultTestLoader.discover("tests")
+          )
+          if not result.wasSuccessful() or not result.testsRun or result.skipped:
+              raise SystemExit("Failed, empty or incomplete backend suite")
+          PYTHON
       - run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-35" "build-tools;35.0.0"
       - uses: actions/download-artifact@v4
         with:
