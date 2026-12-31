@@ -80,6 +80,33 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
             (await self.client.get("/profile?gateway=de")).status_code, 410
         )
 
+    async def test_channels_do_not_cross_or_fall_back(self):
+        with patch.object(app, "release_until", app.clock()+60), patch.dict(
+            app.android_channels, {"stable": None, "beta": app.release_url}, clear=True
+        ):
+            self.assertEqual((await self.client.get("/v1/android/channels")).json(),
+                             {"stable": None, "beta": "7.1.21"})
+            for path in ("/download", "/download?channel=beta"):
+                response = await self.client.get(path)
+                self.assertEqual(response.headers["location"], app.release_url)
+            self.assertEqual((await self.client.get("/download?channel=stable")).status_code, 404)
+            self.assertEqual((await self.client.get("/download?channel=preview")).status_code, 400)
+
+    def test_android_channel_assets_and_tags(self):
+        def release(tag, beta):
+            return dict(tag_name=tag, prerelease=beta, assets=[
+                dict(state="uploaded", browser_download_url=app.release_base + tag + "/RadarVPN.apk" + suffix)
+                for suffix in ("", ".sha256", ".cert.sha256")])
+        incomplete = release("v7.4.0", False)
+        incomplete["assets"].pop()
+        releases = [release("v7.2.0", False), release("v7.2.1-rc.9", True),
+                    release("v7.2.1-rc.11", True), release("v7.2.1-rc.12-web.2", True),
+                    release("v7.2.2-rc.20", False), dict(release("v7.3.0", True), draft=True),
+                    incomplete]
+        self.assertEqual(app.newest(releases, None, "stable"), app.release_base+"v7.2.0/RadarVPN.apk")
+        self.assertEqual(app.newest(releases, app.release_url, "beta"),
+                         app.release_base+"v7.2.1-rc.11/RadarVPN.apk")
+
     async def test_pwa_shell(self):
         self.assertEqual(
             (await self.client.get("/iphone/manifest.webmanifest")).json()["start_url"],

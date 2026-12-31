@@ -130,7 +130,12 @@ final class Access {
     if (nodes != null)
       for (int i = 0; i < nodes.length(); i++) {
         JSONObject x = nodes.getJSONObject(i);
-        if (Net.valid(x)) list.add(x.put("origin", Net.PRIMARY).put("trial", true));
+        if (Net.valid(x)) {
+          String source = r.optString("source");
+          list.add(x.put("origin", Net.PRIMARY).put("trial", true)
+              .put("ownAccess", "personal".equals(source))
+              .put("partnerAccess", source.startsWith("bot:")));
+        }
       }
     return list;
   }

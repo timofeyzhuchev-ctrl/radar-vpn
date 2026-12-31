@@ -20,6 +20,26 @@ if(apple){
 }else{
  cta.textContent=/Android TV|GoogleTV|SMART-TV/.test(ua)?t('Скачать для ТВ','Download for TV'):t('Скачать для Android','Download for Android');
 }
+// Never fall back to a beta download when stable is explicitly selected.
+let channel=read('androidChannel','beta')==='stable'?'stable':'beta';
+let versions={beta:'7.1.21',stable:null};
+const androidCta=cta.getAttribute('href')==='/download',androidTitle=cta.textContent;
+function chooseChannel(name){
+ channel=name;
+ const version=versions[name],href='/download?channel='+name;
+ for(const id of ['stable','beta'])$(id).setAttribute('aria-pressed',String(id===name));
+ document.querySelectorAll('.apkLink').forEach(a=>{a.hidden=!version;a.href=href});
+ document.querySelectorAll('.apkVersion').forEach(s=>s.textContent=(version||'—')+' · '+name.toUpperCase());
+ if(androidCta){
+  cta.href=version?href:'#apps';
+  cta.textContent=version?androidTitle+' · '+name:t('Выбрать версию','Choose a release');
+ }
+ $('channelStatus').textContent=version?(name==='beta'?t('Тестовая сборка. Проверь совместимость подписи перед установкой.','Beta build. Check signing compatibility before installing.'):t('Стабильный выпуск Android и TV.','Stable Android and TV release.')):t('Стабильный выпуск пока недоступен.','No stable release is available yet.');
+}
+for(const id of ['stable','beta'])$(id).onclick=()=>{save('androidChannel',id);chooseChannel(id)};
+chooseChannel(channel);
+fetch('/v1/android/channels',{cache:'no-store'}).then(r=>{if(!r.ok)throw Error();return r.json()})
+ .then(data=>{versions=data;chooseChannel(channel)}).catch(()=>{});
 const shots={phone:'Android',find:t('Новые серверы','Find servers'),tv:'Android TV','menu-tv':t('Поиск на ТВ','TV search'),countries:t('Страны','Countries'),settings:t('Настройки','Settings'),themes:t('Темы','Themes'),stats:t('История','History'),ios:'Web',windows:'Windows'};
 const guide={
  phone:t('Нажми на радар и подтверди запрос Android. Чтобы задать страну до подключения, открой «Страна».','Tap the radar and accept the Android prompt. Use Country to select an exit before connecting.'),

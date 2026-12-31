@@ -21,7 +21,7 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
   static volatile int quality, jitter, directLatency = -1;
   static volatile long connectedMs;
   static volatile int activeMode;
-  static volatile String activeCountry = "";
+  static volatile String activeCountry = "", source = "";
   private static volatile Tunnel instance;
   volatile boolean stopped;
   volatile boolean refreshRequested, compareRequested, claimRequested, replacing;
@@ -702,6 +702,7 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
             directLatency = -1;
             activeMode = mode;
             activeCountry = x.getString("country");
+            source = ServerSource.label(x);
             quality = Smart.score(x);
             connectedMs = SystemClock.elapsedRealtime() - started;
             remember(key, x);

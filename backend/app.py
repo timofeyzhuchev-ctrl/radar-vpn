@@ -1027,35 +1027,69 @@ release_lock = asyncio.Lock()
 release_until = 0
 
 
-def newest(releases, previous):
-    versions = [tuple(map(int, previous.split("/")[-2][1:].split(".")))]
+android_channels = {"stable": None, "beta": release_url}
+
+
+def newest(releases, previous, channel=None):
+    """Separate public APKs from web/desktop assets and unpublished build artifacts."""
+    def order(tag):
+        match = re.fullmatch(r"v7\.(\d{1,6})\.(\d{1,8})(?:-rc\.(\d{1,8}))?", tag)
+        if not match:
+            return None
+        minor, patch, rc = match.groups()
+        return int(minor), int(patch), rc is None, int(rc or 0)
+
+    best = order(previous.split("/")[-2]) if previous else None
     for rel in releases:
         tag = rel.get("tag_name", "")
-        if rel.get("draft") or not re.fullmatch(r"v7\.\d{1,6}\.\d{1,8}", tag):
+        version = order(tag)
+        if not version or rel.get("draft") or (best and version <= best):
             continue
+        if channel is not None:
+            if rel.get("prerelease") is not (channel == "beta"):
+                continue
+            if channel == "stable" and "-rc." in tag:
+                continue
         url = release_base + tag + "/RadarVPN.apk"
-        if any(
-            a.get("state") == "uploaded" and a.get("browser_download_url") == url
-            for a in rel.get("assets", [])
-        ):
-            versions.append(tuple(map(int, tag[1:].split("."))))
-    return release_base + "v" + ".".join(map(str, max(versions))) + "/RadarVPN.apk"
+        assets = {a.get("browser_download_url") for a in rel.get("assets", [])
+                  if a.get("state") == "uploaded"}
+        if url not in assets:
+            continue
+        # The release workflow attaches both checksums only after the upgrade gate.
+        if channel is not None and not {url + ".sha256", url + ".cert.sha256"} <= assets:
+            continue
+        best, previous = version, url
+    return previous
 
 
-@app.get("/download")
-async def download():
-    global release_url, release_until
+@app.get("/v1/android/channels")
+async def channels():
+    global release_until
     async with release_lock:
         if clock() >= release_until:
             try:
                 async with httpx.AsyncClient(timeout=4) as c:
-                    r = await c.get(f"https://api.github.com/repos/{REPO}/releases")
-                    r.raise_for_status()
-                    release_url = newest(r.json(), release_url)
+                    response = await c.get(f"https://api.github.com/repos/{REPO}/releases")
+                    response.raise_for_status()
+                    releases = response.json()
+                    updates = {k: newest(releases, v, k) for k, v in android_channels.items()}
+                    android_channels.update(updates)
             except Exception as exc:
                 log("release " + type(exc).__name__)
             release_until = clock() + 300
-    return RedirectResponse(release_url)
+    return {name: url.split("/")[-2][1:] if url else None
+            for name, url in android_channels.items()}
+
+
+@app.get("/download")
+async def download(channel: str = "beta"):
+    if channel not in android_channels:
+        raise HTTPException(400, "invalid_channel")
+    await channels()
+    url = android_channels[channel]
+    if not url:
+        raise HTTPException(404, "no_release")
+    return RedirectResponse(url)
 
 
 def trial_links(text):

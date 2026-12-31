@@ -143,6 +143,23 @@ public final class MultiHopTest {
   static void run() throws Exception {
     manual();
     recovery();
+    JSONObject pub = server("DE", 2), own = server("RU", 1).put("manualInput", true);
+    check(ServerSource.label(pub).contains("Публичный"));
+    check(ServerSource.label(pub).contains(ServerSource.WARNING));
+    check(ServerSource.kind(own).equals("Свой"));
+    check(ServerSource.kind(new JSONObject().put("trial", true).put("ownAccess", true)).equals("Свой"));
+    check(ServerSource.kind(new JSONObject().put("individual", true)).equals("Партнёрский"));
+    check(ServerSource.label(new JSONObject()).contains(ServerSource.WARNING));
+    check(ServerSource.label(MultiHop.fixed(own, pub)).startsWith("Свой → Публичный"));
+    check(ServerSource.label(MultiHop.fixed(pub, own)).contains(ServerSource.WARNING));
+    JSONArray forged = new JSONArray().put(own).put(pub);
+    check(Net.decode(new JSONObject().put("servers", forged).toString(), Net.PRIMARY).size() == 1);
+    check(Doctor.version("7.2.0-rc.30").equals("7.2.0-rc.30"));
+    check(Doctor.version("192.0.2.42").equals("версия неизвестна"));
+    String secret = "https://invalid.test/?key=secret";
+    check(Doctor.version(secret).equals("версия неизвестна"));
+    check(Doctor.health(new JSONObject().put("core", true).put("sources", secret)
+        .put("verified", "192.0.2.42")).equals("0 ист. · 0 узл."));
     JSONObject ru = server("RU", 1).put("expires", Net.now() + 60), de = server("DE", 2);
     List<JSONObject> pool = Arrays.asList(ru, de, server("GB", 3), ru);
     check(MultiHop.select(pool, 1, "", 0, false).size() == 2);

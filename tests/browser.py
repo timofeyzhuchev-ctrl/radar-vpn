@@ -56,6 +56,8 @@ with tempfile.TemporaryDirectory() as folder:
                 page.set_default_timeout(6000)
                 page.on("pageerror", lambda e: print("browser error", e.name))
                 time.sleep(3)
+                page.route("**/v1/android/channels", lambda route: route.fulfill(
+                    json={"stable": None, "beta": "7.1.21"}))
                 page.goto("http://127.0.0.1:18672/")
                 page.locator("#api").filter(has_text="Доступен").wait_for()
                 page.locator("#offers").filter(has_text="нет партнёров").wait_for()
@@ -72,6 +74,12 @@ with tempfile.TemporaryDirectory() as folder:
                 page.locator("#views button").filter(has_text="Поиск на ТВ").click()
                 assert "подписка напрямую" in page.locator("#shotGuide").text_content()
                 assert page.evaluate("document.documentElement.scrollWidth<=390")
+                page.locator("#stable").click()
+                assert not page.locator(".apkLink").first.is_visible()
+                assert page.locator("#primary").get_attribute("href") == "#apps"
+                page.locator("#beta").click()
+                assert page.locator(".apkLink").first.is_visible()
+                assert page.locator(".apkLink").first.get_attribute("href") == "/download?channel=beta"
                 page.locator("#lang").click()
                 page.locator("html[lang=en]").wait_for()
                 assert page.locator("#title").text_content() == "Find.Verify.Connect."

@@ -11,8 +11,7 @@ final class Doctor {
   static String check(String api) {
     try {
       JSONObject d = new JSONObject(Net.read(api + "/health", 4096));
-      if (!d.optBoolean("core")) return "нет ядра";
-      return d.optInt("sources") + " ист. · " + d.optInt("verified") + " узл.";
+      return health(d);
     } catch (Exception e) {
       return "нет ответа";
     }
@@ -26,8 +25,21 @@ final class Doctor {
     }
   }
 
-  static String report(Context ctx, SharedPreferences p) throws Exception {
-    StringBuilder s = new StringBuilder("RADAR · Android " + Build.VERSION.SDK_INT + "\n");
+  // Only numeric counters and predefined statuses can enter the clipboard report.
+  static String health(JSONObject data) {
+    if (!data.optBoolean("core")) return "нет ядра";
+    return Math.max(0, data.optInt("sources")) + " ист. · "
+        + Math.max(0, data.optInt("verified")) + " узл.";
+  }
+
+  static String version(String name) {
+    return name != null && name.matches("[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,4}(-rc\\.[0-9]{1,8})?")
+        ? name : "версия неизвестна";
+  }
+
+  static String report(Context ctx) throws Exception {
+    String app = version(ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName);
+    StringBuilder s = new StringBuilder("RADAR " + app + " · Android " + Build.VERSION.SDK_INT + "\n");
     ConnectivityManager cm = ctx.getSystemService(ConnectivityManager.class);
     NetworkCapabilities cap = cm.getNetworkCapabilities(cm.getActiveNetwork());
     s.append("Сеть · ").append(Smart.network(ctx)).append("\n");
@@ -42,7 +54,6 @@ final class Doctor {
     s.append("Туннель · ")
         .append(Tunnel.active ? "подключён" : Tunnel.busy ? "проверка" : "отключён")
         .append("\n");
-    if (Access.paired(p)) s.append(Access.summary(p)).append("\n");
     if (cap == null) return s.toString();
     ExecutorService pool = Executors.newFixedThreadPool(3);
     try {
@@ -64,7 +75,7 @@ final class Doctor {
         ok = true;
       } catch (Exception ignored) {
       }
-      s.append("Прямой доступ · ").append(ok ? "есть ответ" : "нет ответа").append("\n");
+      s.append("Доступ в интернет · ").append(ok ? "есть ответ" : "нет ответа").append("\n");
       s.append("DNS устройства · ").append(result(dns)).append("\n");
       s.append("API · ").append(result(primary)).append("\nРезерв · ").append(result(reserve));
       return s.toString();

@@ -240,6 +240,8 @@ final class Net {
       String source = "merged".equals(origin) ? row.optString("origin") : origin;
       if ((source.equals(PRIMARY) || source.equals(ALT))
           && valid(row)
+          && !row.has("manualInput")
+          && !row.has("manualUri")
           && !row.has("private")
           && !row.has("trial")
           && !row.has("lease")

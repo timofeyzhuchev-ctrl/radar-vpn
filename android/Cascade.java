@@ -37,7 +37,7 @@ final class Cascade {
   static String label(JSONObject row) {
     String id = row.optString("id");
     return row.has("manualUri") ? "Свой VLESS · " + address(row)
-        : Net.country(row) + "  ·  " + address(row) + "  ·  " + id.substring(0, Math.min(6, id.length()));
+        : ServerSource.kind(row) + " · " + Net.country(row) + "  ·  " + address(row) + "  ·  " + id.substring(0, Math.min(6, id.length()));
   }
 
   static String key(JSONObject first, JSONObject last) {
@@ -182,7 +182,8 @@ final class Cascade {
     swap.setEnabled(ready);
     swap.setAlpha(ready ? 1f : .45f);
     hint.setText(same ? "Нужны два разных IP-адреса"
-        : "Сайт увидит IP выхода. Вручную узлы не заменяются без твоего выбора.");
+        : "Сайт увидит IP выхода. Вручную узлы не заменяются без твоего выбора. "
+            + "Для публичных узлов особенно важно шифрование.");
   }
 
   interface Work { Runnable run() throws Exception; }

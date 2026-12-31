@@ -1091,7 +1091,7 @@ public class Main extends Activity {
         new Thread(
             () -> {
               try {
-                String text = Doctor.report(this, p);
+                String text = Doctor.report(this);
                 runOnUiThread(
                     () -> {
                       if (!dlg.isShowing() || isDestroyed()) return;
@@ -1409,7 +1409,7 @@ public class Main extends Activity {
                                             + DateFormat.getDateTimeInstance()
                                                 .format(new Date(exp * 1000))
                                         : "срок неизвестен",
-                                    Smart.label(x)),
+                                    ServerSource.label(x) + "\n" + Smart.label(x)),
                                 v -> {
                                   if (!Net.valid(x)) {
                                     catalog();
@@ -1534,6 +1534,7 @@ public class Main extends Activity {
     if (!sending && p.getBoolean("directFeed", false)) sub = "Напрямую · FreeProxyList";
     if (MultiHop.direction(p) != MultiHop.OFF)
       sub = MultiHop.direction(p) == MultiHop.MANUAL ? "Два выбранных узла · без автозамены" : "Multi-Hop · два публичных узла · без пробников";
+    if (Tunnel.active && !Tunnel.source.isEmpty()) sub = Tunnel.source + "\n" + sub;
     recheck.setEnabled(!sending && (!Tunnel.busy || Tunnel.active));
     if (!sub.contentEquals(trialLine.getText())) trialLine.setText(sub);
     trialLine.setVisibility(sub.isEmpty() ? View.GONE : View.VISIBLE);
