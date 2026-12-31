@@ -52,6 +52,7 @@ jobs:
         env:
           RADAR_CERT_SHA256: ${{ vars.RADAR_CERT_SHA256 }}
         run: bash tools/verify-android.sh build/RadarVPN.apk
+      - run: bash tests/upgrade_gate.sh
       - run: bash tests/multihop/release_gate.sh
       - name: Verify VLESS REALITY chains with Xray and sing-box
         run: bash tests/multihop/run.sh
@@ -96,6 +97,11 @@ jobs:
             bash android/smoke.sh || { adb exec-out screencap -p > build/radar-failure.png; adb logcat -b crash -d -t 30; exit 1; }
             bash tests/device/run.sh && touch build/recovery.ok || echo "::warning::Live external VPN probe inconclusive. See output."
             python tests/device/direct.py && python tests/device/restart.py && touch build/restart.ok || echo "::warning::Direct provider check inconclusive. See output."
+      - name: Require in-place upgrade of the published APK before release
+        if: github.event_name == 'workflow_dispatch' && inputs.publish
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"
+          bash tools/verify-upgrade.sh build/previous.apk build/RadarVPN.apk build/upgrade.log
       - name: Require actual recovery and direct restart for a release
         if: github.event_name == 'workflow_dispatch' && inputs.publish
         run: test -f build/recovery.ok && test -f build/restart.ok
