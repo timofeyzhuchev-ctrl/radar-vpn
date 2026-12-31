@@ -8,6 +8,15 @@ from fastapi import HTTPException
 
 
 class Terms(unittest.IsolatedAsyncioTestCase):
+    def test_country_search_uses_daily_terms(self):
+        choose = discovery.ai_search.russian_term
+        terms = ["free vpn trial api", "free global vless configs"]
+        self.assertEqual(choose(terms, 0, scope=True), ("russia free vless configs", "gemini_scoped"))
+        self.assertEqual(choose(terms, 0)[1], "default")
+        self.assertEqual(choose([], 1, scope=True)[1], "default")
+        self.assertEqual(choose(terms + ["public russian nodes"], 0, scope=True),
+                         ("public russian nodes", "gemini"))
+
     def test_only_public_queries(self):
         self.assertEqual(len(search_terms.validated(list(search_terms.DEFAULT))), 12)
         for bad in [

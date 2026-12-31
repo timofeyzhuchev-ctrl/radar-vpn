@@ -140,13 +140,33 @@ def guidance():
     )
 
 
-def russian_term(terms, cursor):
-    """Prefer an explicit country term from the current validated model batch."""
-    country = [q for q in search_terms.validated(list(terms))
-               if {"russia", "russian"}.intersection(q.split())]
+def russian_term(terms, cursor, *, scope=False):
+    """Return a validated public query and its origin, without another model call."""
+    terms = search_terms.validated(list(terms))
+    country = [q for q in terms if {"russia", "russian"}.intersection(q.split())]
     if country:
-        return country[cursor % len(country)]
-    return "free russia vless"
+        return country[cursor % len(country)], "gemini"
+    if scope:
+        # Stay within the same vocabulary and length limits as a direct model reply.
+        scoped = []
+        for term in terms:
+            words = term.split()
+            if set(words) & {"trial", "trials", "api", "documentation"}:
+                continue
+            words = [w for w in words if w != "global"]
+            if len(words) < 2:
+                continue
+            if len(words) == 6:
+                words.pop(0 if words[-1] in ("free", "public") else -1)
+            try:
+                scoped.extend(search_terms.validated(["russia " + " ".join(words)]))
+            except ValueError:
+                continue
+        preferred = [q for q in scoped if {"vless", "reality"}.intersection(q.split())]
+        options = preferred or scoped
+        if options:
+            return options[cursor % len(options)], "gemini_scoped"
+    return "free russia vless", "default"
 
 
 def prioritize(terms):

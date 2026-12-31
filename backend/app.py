@@ -706,7 +706,7 @@ async def life(_):
                         box().encrypt(json.dumps(report).encode()),
                     ),
                 )
-    if os.getenv("RADAR_RU_EXITS") == "1":
+    if os.getenv("RADAR_RU_EXITS") in ("1", "gemini"):
         for feed in discover.RU_FEEDS:
             if feed not in sources and feed not in discover.blocked and len(sources) < 20:
                 sources.append(feed)

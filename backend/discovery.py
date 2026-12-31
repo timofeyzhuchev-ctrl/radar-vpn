@@ -154,14 +154,17 @@ async def search(sources, log, force=False, *, generate=None):
                     else cursor
                 )
                 term = ai_search.select(position, custom_terms, generated)
-                focused = (os.getenv("RADAR_RU_EXITS") == "1"
+                ru_mode = os.getenv("RADAR_RU_EXITS")
+                focused = (ru_mode in ("1", "gemini")
                            and time.time() - ru_search_at >= 3600)
                 if focused:
                     ru_search_at = int(time.time())
-                    term = ai_search.russian_term(generated, cursor)
-                    log("ru_search gemini=" + str(int(term in generated)))
+                    term, origin = ai_search.russian_term(
+                        generated, cursor, scope=ru_mode == "gemini"
+                    )
+                    log("ru_search origin=" + origin)
                 descriptions = {}
-                tracking = term in generated
+                tracking = origin != "default" if focused else term in generated
                 if tracking:
                     log("gemini_query_selected")
                 try:
@@ -174,7 +177,7 @@ async def search(sources, log, force=False, *, generate=None):
                             "per_page": 12,
                         },
                     )
-                    if generated and term in generated:
+                    if tracking:
                         log("gemini_github_ok")
                     descriptions = {
                         x["full_name"]: x.get("description")
