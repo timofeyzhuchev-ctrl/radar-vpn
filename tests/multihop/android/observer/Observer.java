@@ -86,9 +86,9 @@ public final class Observer extends Activity {
     }
   }
 
-  private void requireVpn() throws Exception {
+  private void requireVpn(boolean immediate) throws Exception {
     ConnectivityManager manager = getSystemService(ConnectivityManager.class);
-    for (int i = 0; i < 40; i++) {
+    for (int i = 0; i < (immediate ? 1 : 40); i++) {
       Network n = manager.getActiveNetwork();
       NetworkCapabilities cap = manager.getNetworkCapabilities(n);
       LinkProperties props = manager.getLinkProperties(n);
@@ -108,14 +108,16 @@ public final class Observer extends Activity {
           }
         }
       }
-      Thread.sleep(100);
+      if (!immediate) Thread.sleep(100);
     }
     throw new IllegalStateException();
   }
 
   private void check(int port, String sha, boolean live) throws Exception {
     phase = "routes-before";
-    requireVpn();
+    // On a live route the very first independent packets must succeed.
+    // No route polling, source selection or retries before these requests.
+    if (!live) requireVpn(false);
     phase = "requests";
     List<Callable<Boolean>> tasks = new ArrayList<>();
     for (String dst : SINKS) tasks.add(() -> http(dst, port, sha, live));
@@ -143,7 +145,7 @@ public final class Observer extends Activity {
       throw new IOException();
     }
     phase = "routes-after";
-    requireVpn();
+    requireVpn(true);
   }
 
   private boolean http(String dst, int port, String sha, boolean live) throws Exception {
