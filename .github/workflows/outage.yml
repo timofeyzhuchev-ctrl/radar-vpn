@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Verify archived rc.28 before unpacking either app
+      - name: Verify archived rc.29 before unpacking either app
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash tools/test-candidate.sh
