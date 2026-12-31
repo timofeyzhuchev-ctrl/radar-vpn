@@ -652,6 +652,27 @@ class Individual(unittest.IsolatedAsyncioTestCase):
         )
         return tg
 
+    async def test_iphone_telegram_search_requires_separate_confirmation(self):
+        tg = self.standard_bot()
+        found = (await self.call(self.a, "telegram_search", False)).json()
+        self.assertEqual(found, {"phase": "telegram_found", "servers": []})
+        self.assertEqual((await self.call(self.a, "telegram_claim", False)).status_code, 400)
+        self.assertEqual((await self.call(self.b, "telegram_claim")).json()["phase"], "telegram_stale")
+        tg.send_message.assert_not_awaited()
+        active = (await self.call(self.a, "telegram_claim")).json()
+        self.assertEqual(active["phase"], "active")
+        self.assertEqual((await self.call(self.a, "telegram_search")).json()["phase"], "active")
+        tg.send_message.assert_awaited_once()
+        self.send.assert_not_awaited()
+
+    async def test_iphone_telegram_empty_is_read_only(self):
+        tg = self.telegram()
+        tg.side_effect = lambda req: Item(users=[], chats=[])
+        result = (await self.call(self.a, "telegram_search", False)).json()
+        self.assertEqual(result["phase"], "telegram_empty")
+        self.assertGreater(result["retryAfter"], 0)
+        tg.send_message.assert_not_awaited()
+
     async def test_standard_one_grant_for_entire_service(self):
         tg = self.standard_bot()
         await asyncio.gather(*(self.call(self.a) for _ in range(10)))

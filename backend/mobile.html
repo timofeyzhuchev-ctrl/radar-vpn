@@ -25,21 +25,21 @@ ol{padding-left:24px}li::marker{color:var(--a);font-weight:bold}#found:not(:empt
 #candidateNote{display:block}#chainQr{max-width:100%;height:auto;margin-top:14px}
 #profileUrl{border:1px solid var(--line);padding:12px;border-radius:12px;width:100%;font-size:16px;background:var(--bg);color:var(--ink);margin:10px 0}
 #cascade details{margin-bottom:0;padding:12px;border-radius:16px}
-#trial [hidden]{display:none}#trial{scroll-margin:12px}#trialState:empty{display:none}
+#telegramSearch+small{display:block;text-align:center;margin:9px 0 14px}#trial [hidden]{display:none}#trial{scroll-margin:12px}#trialState:empty{display:none}
 </style></head>
 <body><main><header><b><img width="34" height="34" src="/radar.png" alt="">RADAR</b><a href="/">Все платформы</a></header>
-<div class="c"><h1>VPN для iPhone и iPad</h1><small>Системное подключение по IKEv2</small><br><a href="#trial">Пробник ↓</a> · <a href="#cascade">Каскад в sing-box ↓</a>
-<div class="orb" aria-busy="false"><button id="lookup" class="go">Найти<br>сервер</button></div>
-<output id="state" aria-live="polite">Проверяем каталог…</output></div>
-<section><select aria-label="Страна" id="country"><option value="">Любая страна</option></select>
-<div id="found"></div>
-</section>
+<div class="c"><h1>VPN для iPhone и iPad</h1><a href="#cascade">Каскад в sing-box ↓</a>
+</div>
 <section id="trial" aria-labelledby="trialTitle">
  <h2 id="trialTitle">Пробный доступ</h2>
  <p>Один сервер для <a href="https://apps.apple.com/app/sing-box-mt/id6785326793" rel="noreferrer">sing-box MT</a>. Бесплатный пробник зависит от условий провайдера.</p>
- <div id="trialActions" class="row">
-  <button id="newTrial" class="go">Новый пробник</button>
+ <div id="trialActions">
+  <button id="telegramSearch" class="go">Найти пробник в Telegram</button>
+  <small>Поиск без активации. Вход в Telegram не нужен.</small>
+  <div class="row">
+  <button id="newTrial">Новый пробник</button>
   <button id="trialStatus" hidden>Проверить статус</button>
+  </div>
  </div>
  <a hidden class="link" id="trialMain" href="https://radar-vpn-hub.onrender.com/iphone#trial">Открыть на основном сайте</a>
  <output id="trialState" role="status"></output>
@@ -51,6 +51,11 @@ ol{padding-left:24px}li::marker{color:var(--a);font-weight:bold}#found:not(:empt
   <a class="link go" id="trialFile" download="RADAR-trial.json">Скачать профиль</a>
   <p>Импортируй файл в sing-box MT как локальный профиль и включи VPN. Файл содержит личный ключ. Не пересылай его и удали из загрузок после импорта.</p>
  </div>
+</section>
+<div class="c"><small>Системное подключение по IKEv2</small><div class="orb" aria-busy="false"><button id="lookup" class="go">Найти<br>сервер</button></div>
+<output id="state" aria-live="polite">Проверяем каталог…</output></div>
+<section><select aria-label="Страна" id="country"><option value="">Любая страна</option></select>
+<div id="found"></div>
 </section>
 <section><p>Есть свой доступ IKEv2? Подготовь профиль прямо на устройстве. Пароль вводится только в настройках iOS.</p>
 <a href="/profile" class="link">Создать свой профиль</a></section>
@@ -291,13 +296,13 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
 </script>
 <script>
 (() => {
- const start=el('newTrial'), status=el('trialStatus'), actions=el('trialActions');
+ const telegram=el('telegramSearch'),start=el('newTrial'), status=el('trialStatus'), actions=el('trialActions');
  const consent=el('trialConfirm'), message=el('trialState'), result=el('trialResult'), file=el('trialFile');
  const key='radar.trial.installation';
  if(location.hostname==='radar-vpn-reserve.onrender.com'){
   actions.hidden=true;el('trialMain').hidden=false;return;
  }
- let busy=false, expiry=0, controller, timer;
+ let busy=false, expiry=0, controller, timer,telegramConsent=false;
  function installation(){
   let id=localStorage.getItem(key);
   if(id===null){
@@ -359,7 +364,7 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
   try{
    const response=await fetch('/v2/access',{method:'POST',cache:'no-store',credentials:'omit',
     redirect:'error',signal:ctl.signal,headers:{'Content-Type':'application/json',Authorization:'Bearer '+id},
-    body:JSON.stringify(action==='claim'?{action,confirm:true}:{action})});
+    body:JSON.stringify(['claim','telegram_claim'].includes(action)?{action,confirm:true}:{action})});
    if(response.status===429)return {phase:'busy'};
    if(!response.ok)throw Error();
    return await response.json();
@@ -368,18 +373,24 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
  async function run(action){
   if(busy)return;
   busy=true;clear();consent.hidden=true;actions.hidden=false;
-  status.disabled=start.disabled=true;
-  message.textContent=action==='claim'?'Ищем один пробник…':'Проверяем доступ…';
+  telegram.disabled=status.disabled=start.disabled=true;
+  message.textContent=action==='telegram_search'?'Ищем пробник в Telegram…':
+   action==='telegram_claim'?'Запрашиваем пробник в Telegram…':action==='claim'?'Ищем один пробник…':'Проверяем доступ…';
   try{
    const id=navigator.locks?await navigator.locks.request(key,installation):installation();
    status.hidden=false;
-   const data=await request(action==='claim'?'claim':'status',id);
+   const data=await request(action==='prepare'?'status':action,id);
    if(data.phase==='active'){show(data);return;}
-   if(action==='prepare'&&['none','expired'].includes(data.phase)){
-    message.textContent='';actions.hidden=true;consent.hidden=false;el('cancelTrial').focus();return;
+   telegramConsent=action==='telegram_search'&&data.phase==='telegram_found';
+   if(telegramConsent||(action==='prepare'&&['none','expired'].includes(data.phase))){
+    message.textContent=telegramConsent?'В Telegram найден подходящий бот. Выдачу подтвердит провайдер.':'';
+    actions.hidden=true;consent.hidden=false;el('cancelTrial').focus();return;
    }
    message.textContent=({
-    none:action==='claim'?'Сейчас нет доступных предложений. Попробуй позже.':'Активного пробника нет.',
+    telegram_empty:'Подходящих пробников в Telegram пока нет.'+(data.retryAfter>0?' Повтори через '+Math.ceil(data.retryAfter/60)+' мин.':''),
+    telegram_stale:'Предложение устарело. Повтори поиск в Telegram.',
+    telegram_offline:'Поиск в Telegram сейчас отключён. Попробуй позже.',
+    none:['claim','telegram_claim'].includes(action)?'Сейчас нет доступных предложений. Попробуй позже.':'Активного пробника нет.',
     expired:'Пробник закончился. Нового предложения пока нет.',
     checking:'Проверка продолжается. Нажми «Проверить статус» через минуту.',
     busy:'Слишком много запросов. Проверь статус через минуту.',
@@ -387,13 +398,14 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
    })[data.phase]||'Не удалось проверить доступ.';
   }catch{
    message.textContent=status.hidden?'Для пробника нужен доступ к хранилищу сайта.':'Не удалось получить ответ. Проверь статус позже.';
-  }finally{busy=false;status.disabled=start.disabled=false}
+  }finally{busy=false;telegram.disabled=status.disabled=start.disabled=false}
  }
  try{status.hidden=!localStorage.getItem(key)}catch{}
+ telegram.onclick=()=>run('telegram_search');
  start.onclick=()=>run('prepare');
  status.onclick=()=>run('status');
- el('claimTrial').onclick=()=>{if(!consent.hidden)run('claim')};
- el('cancelTrial').onclick=()=>{consent.hidden=true;actions.hidden=false;start.focus()};
+ el('claimTrial').onclick=()=>{if(!consent.hidden)run(telegramConsent?'telegram_claim':'claim')};
+ el('cancelTrial').onclick=()=>{consent.hidden=true;actions.hidden=false;(telegramConsent?telegram:start).focus()};
  file.onclick=e=>{if(Date.now()>=expiry){e.preventDefault();checkExpiry()}};
  window.addEventListener('pagehide',()=>{
   controller?.abort();clear();message.textContent='';actions.hidden=false;consent.hidden=true;

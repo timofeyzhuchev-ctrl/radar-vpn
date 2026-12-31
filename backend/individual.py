@@ -22,7 +22,7 @@ HEX = "https://api.relayhub.surf"
 gate = asyncio.Semaphore(2)
 CONFIG = os.environ.pop("RADAR_FREE_PARTNERS", "[]")
 pending = set()
-WAIT = {"claim": 9, "status": 3}
+WAIT = {"claim": 9, "status": 3, "telegram_search": 12, "telegram_claim": 9}
 
 
 def now():
@@ -283,12 +283,15 @@ async def access(auth, body):
     action = body.get("action")
     country = body.get("country", "")
     if (
-        action not in ("status", "claim")
+        not isinstance(action, str) or action not in WAIT
         or not isinstance(country, str)
         or not re.fullmatch("[A-Z]{2}|", country)
-        or (action == "claim" and body.get("confirm") is not True)
+        or (action in ("claim", "telegram_claim") and body.get("confirm") is not True)
     ):
         raise HTTPException(400)
+    telegram = action in ("telegram_search", "telegram_claim")
+    if telegram and not bot_partner.enabled():
+        return {"phase": "telegram_offline", "servers": []}
     partners = providers() + bot_partner.providers()
     if not partners and not bot_partner.enabled():
         return view(None)
@@ -300,6 +303,8 @@ async def access(auth, body):
     slot = body.get("slot", 1)
     if type(slot) is not int or slot not in (1, 2):
         raise HTTPException(400)
+    if telegram and owner_trial.enrolled(owner):
+        raise HTTPException(403)
     if owner_trial.enrolled(owner):
         name = owner_trial.BOTS[slot - 1]
         # A separate namespace prevents overwriting an existing user lease.
@@ -352,6 +357,43 @@ async def perform(db, key, owner, partners, action, country):
     box = secure.box()
     encoded = await db.get(key)
     row = json.loads(box.decrypt(encoded)) if encoded else {}
+
+    # The browser never receives Telegram IDs or provides a bot/command.
+    # Keep a short-lived candidate bound to the same installation and lock.
+    if action in ("telegram_search", "telegram_claim"):
+        if row and view(row)["phase"] != "expired":
+            return view(row)
+        candidate_key = key + ":telegram-candidate"
+        saved = await db.get(candidate_key)
+        if action == "telegram_search":
+            if saved:
+                return {"phase": "telegram_found", "servers": []}
+            if secure.lock.locked() or secure.cooldown > time.time():
+                return {"phase": "busy", "servers": []}
+            choices = await bot_partner.discover_for_claim(db)
+            for item in choices:
+                if item["kind"] != "telegram" or not bot_partner.separate(item):
+                    continue
+                subject = await subject_for(item, owner)
+                marker = ("radar:v6:claimed:" + str(item["uid"]) if item.get("single")
+                          else PREFIX + "used:" + digest(item["name"] + ":" + subject))
+                if await db.exists(marker):
+                    continue
+                await db.set(candidate_key, box.encrypt(json.dumps(item).encode()), ex=300)
+                return {"phase": "telegram_found", "servers": []}
+            wait = max(0, await db.ttl("radar:personal:tg-search"))
+            return {"phase": "telegram_empty", "retryAfter": wait, "servers": []}
+        if not saved:
+            return {"phase": "telegram_stale", "servers": []}
+        item = json.loads(box.decrypt(saved))
+        if secure.lock.locked() or secure.cooldown > time.time():
+            return {"phase": "busy", "servers": []}
+        await db.delete(candidate_key)
+        if (item.get("kind") != "telegram" or not bot_partner.separate(item)
+                or (item.get("single") != "start" and item not in bot_partner.providers())):
+            return {"phase": "telegram_stale", "servers": []}
+        partners = [item]
+        action = "claim"
 
     async def save():
         await db.set(key, box.encrypt(json.dumps(row).encode()), ex=370 * 86400)
