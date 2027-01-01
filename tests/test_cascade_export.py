@@ -382,3 +382,117 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
         ):
             await cascade.verify(a, b)
         transfer.assert_awaited_once()
+
+
+class StageTests(unittest.IsolatedAsyncioTestCase):
+    """Fixed-stage failures with no public traffic, endpoints or real credentials."""
+
+    def setUp(self):
+        self.now = 1890000000
+        self.feed = [sample("RU", "8.8.8.8", self.now), sample("FI", "1.1.1.1", self.now)]
+        self.service = cascade.Exporter(
+            lambda: self.feed, lambda: self.now, lambda: 360, "https://example.invalid"
+        )
+        self.filters = cascade.selection({})
+        self.direct = ip_address("9.9.9.9"), "US"
+        self.entry = ip_address("8.8.4.4"), "RU"
+        self.exit = ip_address("1.0.0.1"), "FI"
+        self.trace = self.enterContext(patch.object(probe, "trace", new_callable=AsyncMock))
+        self.client = AsyncMock()
+        self.closed = []
+
+        @asynccontextmanager
+        async def via(route):
+            try:
+                yield self.client, 0
+            finally:
+                self.closed.append(len(route))
+
+        self.enterContext(patch.object(probe, "via", via))
+        self.loss = self.enterContext(patch.object(probe, "dns_loss", return_value=0))
+        self.enterContext(patch.object(probe.asyncio, "sleep", new_callable=AsyncMock))
+        self.trace.side_effect = [self.direct, self.entry, self.exit]
+
+    async def test_baseline_error_does_not_reject_either_pair(self):
+        self.feed.append(sample("DE", "4.2.2.2", self.now, 20))
+        self.trace.side_effect = httpx.ReadTimeout("private-marker")
+        with patch.object(app, "exporter", self.service):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app.app),
+                                         base_url="https://example.invalid") as c:
+                reply = await c.post("/v1/cascade", json={"direction": "from_ru"})
+        self.assertEqual(reply.status_code, 503)
+        self.assertEqual(reply.json(), {
+            "status": "verification_failed", "checks": [{"stage": "baseline", "timeout": True}]
+        })
+        self.assertFalse(self.service.rejected)
+        self.assertFalse(self.service.cache)
+        self.assertEqual(self.trace.await_count, 1)
+        self.assertFalse(self.closed)
+        self.assertFalse(self.service.busy)
+
+    async def test_entry_failure_keeps_other_entry_eligible(self):
+        self.feed.append(sample("RU", "4.2.2.2", self.now, 20))
+        self.trace.side_effect = [self.direct, (self.entry[0], "DE"), self.direct,
+                                  self.entry, (self.exit[0], "US")]
+        code, reply = await self.service.issue(self.filters)
+        self.assertEqual(code, 503)
+        self.assertEqual(reply["checks"], [
+            {"stage": "entry_country", "timeout": False},
+            {"stage": "exit_country", "timeout": False}
+        ])
+        self.assertEqual(self.service.countries(), {"RU": 1, "FI": 1})
+        self.assertNotIn("url", reply)
+        self.assertEqual(self.closed, [1, 1, 2])
+
+    async def test_distinguish_same_address_from_exit_timeout(self):
+        self.feed.append(sample("DE", "4.2.2.2", self.now, 20))
+        self.trace.side_effect = [self.direct, self.entry, (self.entry[0], "FI"),
+                                  self.direct, self.entry, httpx.ConnectTimeout("private-marker")]
+        code, reply = await self.service.issue(self.filters)
+        self.assertEqual(code, 503)
+        self.assertEqual(reply["checks"], [
+            {"stage": "exit_ip", "timeout": False},
+            {"stage": "exit_route", "timeout": True},
+        ])
+        self.assertEqual(len(self.service.fresh()), 3)
+        self.assertFalse(self.service.cache)
+
+    async def test_transfer_stages_and_deadline_cleanup(self):
+        dns = httpx.Response(200, json={"Status": 0, "Answer": [{"type": 1}]})
+        yt = httpx.Response(204)
+        speed = httpx.Response(200, content=b"a" * 524288, request=httpx.Request("GET", probe.SPEED))
+        for stage, replies in [
+            ("dns", [httpx.ReadError("private-marker")]),
+            ("youtube", [dns, httpx.Response(403)]),
+            ("download", [dns, yt, yt, yt, httpx.ReadTimeout("private-marker")]),
+            ("udp_dns", [dns, yt, yt, yt, speed]),
+        ]:
+            with self.subTest(stage=stage):
+                self.now += 50
+                self.trace.side_effect = [self.direct, self.entry, self.exit]
+                self.client.get.side_effect = replies
+                self.loss.return_value = 1
+                code, reply = await self.service.issue(self.filters)
+                self.assertEqual(code, 503)
+                self.assertEqual(reply["checks"], [{"stage": stage, "timeout": stage == "download"}])
+                self.assertNotIn("private-marker", json.dumps(reply))
+                self.assertFalse(self.service.busy)
+        self.assertEqual(self.closed, [1, 2] * 4)
+        self.now += 50
+        self.trace.side_effect = [self.direct, self.entry, self.exit]
+        self.client.get.side_effect = [dns, yt, yt, yt, speed]
+        self.loss.side_effect = TimeoutError("private-marker")
+        code, reply = await self.service.issue(self.filters)
+        self.assertEqual(code, 503)
+        self.assertEqual(reply["checks"], [{"stage": "udp_dns", "timeout": True}])
+
+    async def test_deadline_retains_stage_and_releases_proxy(self):
+        async def hold(_):
+            await asyncio.Event().wait()
+        self.client.get.side_effect = hold
+        with patch.object(cascade, "PAIR_TIMEOUT", 0.5):
+            code, reply = await asyncio.wait_for(self.service.issue(self.filters), 2)
+        self.assertEqual(code, 503)
+        self.assertEqual(reply["checks"], [{"stage": "dns", "timeout": True}])
+        self.assertFalse(self.service.busy)
+        self.assertEqual(self.closed, [1, 2])

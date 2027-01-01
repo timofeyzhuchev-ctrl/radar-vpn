@@ -17,15 +17,21 @@ async def trace(c):
     return ipaddress.ip_address(d["ip"]), d["loc"]
 
 
-async def measure(c, direct, observed=None):
+def _ignore_stage(_stage):
+    pass
+
+
+async def measure(c, direct, observed=None, *, mark=_ignore_stage):
     exitip, cc = observed or await trace(c)
     if exitip.version != direct.version or exitip == direct:
         raise ValueError("ip")
+    mark("dns")
     dns = (await c.get(DNS)).json()
     if dns.get("Status") != 0 or not any(
         a.get("type") == 1 for a in dns.get("Answer", [])
     ):
         raise ValueError("dns")
+    mark("youtube")
     times = []
     for _ in range(3):
         t = time.monotonic()
@@ -33,6 +39,7 @@ async def measure(c, direct, observed=None):
             raise ValueError("youtube")
         times.append((time.monotonic() - t) * 1000)
         await asyncio.sleep(0.25)
+    mark("download")
     t = time.monotonic()
     r = await c.get(SPEED)
     r.raise_for_status()
@@ -67,11 +74,14 @@ async def probe(n, direct):
         return dict(result, node=dict(n, host=ip))
 
 
-async def verified_transfer(c, port, direct, observed=None):
-    result = await measure(c, direct, observed)
+async def verified_transfer(c, port, direct, observed=None, *, mark=_ignore_stage):
+    result = await measure(c, direct, observed, mark=mark)
+    mark("udp_dns")
     try:
         loss = await asyncio.wait_for(dns_loss(port), 3)
-    except (TimeoutError, OSError, asyncio.IncompleteReadError):
+    except TimeoutError as exc:
+        raise ValueError("udp_dns") from exc
+    except (OSError, asyncio.IncompleteReadError):
         loss = None
     if loss is None or loss >= 1:
         raise ValueError("udp_dns")

@@ -222,41 +222,74 @@ def test_route(first, last):
     return [b, a]
 
 
-class EntryFailure(ValueError):
+# Public diagnostics are fixed codes only. Never copy an exception, a node
+# identifier or a request URL into a response.
+STAGES = frozenset({
+    "baseline", "configuration", "entry_route", "entry_ip", "entry_country",
+    "exit_route", "exit_ip", "exit_country", "dns", "youtube", "download", "udp_dns",
+})
+PAIR_TIMEOUT = 11
+
+
+class CheckFailure(ValueError):
+    def __init__(self, stage, timed_out=False):
+        self.stage = stage if stage in STAGES else "unknown"
+        self.timed_out = bool(timed_out)
+        super().__init__(self.stage)
+
+
+class EntryFailure(CheckFailure):
     """No verified entry IP. Exclude the leg for a short cooldown."""
+
+    def __init__(self, stage="entry_route", timed_out=False):
+        super().__init__(stage, timed_out)
 
 
 async def verify(first, last):
-    # The existing production Xray core tests the same ordered VLESS endpoints as SFI.
-    async with httpx.AsyncClient(timeout=4, trust_env=False) as client:
-        direct, _ = await probe.trace(client)
-    route = test_route(first, last)
+    # Track the last operation within this request, including a deadline expiring
+    # during transfer. Caller cancellation must still propagate to the Xray cleanup.
+    stage = "baseline"
+
+    def mark(name):
+        nonlocal stage
+        stage = name
+
     try:
-        async with asyncio.timeout(6):
-            async with probe.via([route[1]]) as (client, _):
-                via_ip, country = await probe.trace(client)
-                if (
-                    not direct.is_global
-                    or not via_ip.is_global
-                    or country != first["country"]
-                    or via_ip == direct
-                    or via_ip.version != direct.version
-                ):
-                    raise ValueError("entry")
+        async with asyncio.timeout(PAIR_TIMEOUT):
+            async with httpx.AsyncClient(timeout=4, trust_env=False) as client:
+                direct, _ = await probe.trace(client)
+                if not direct.is_global:
+                    raise ValueError()
+            mark("configuration")
+            route = test_route(first, last)
+            mark("entry_route")
+            async with asyncio.timeout(6):
+                async with probe.via([route[1]]) as (client, _):
+                    via_ip, country = await probe.trace(client)
+                    if not via_ip.is_global or via_ip == direct or via_ip.version != direct.version:
+                        raise EntryFailure("entry_ip")
+                    if country != first["country"]:
+                        raise EntryFailure("entry_country")
+            mark("exit_route")
+            async with probe.via(route) as (client, port):
+                observed = await probe.trace(client)
+                address, country = observed
+                if not address.is_global or address in (via_ip, direct) or address.version != direct.version:
+                    raise CheckFailure("exit_ip")
+                if country != last["country"]:
+                    raise CheckFailure("exit_country")
+                result = await probe.verified_transfer(client, port, direct, observed, mark=mark)
+                if result["mbps"] <= 0:
+                    raise CheckFailure("download")
+                return result
+    except CheckFailure:
+        raise
     except Exception as exc:
-        raise EntryFailure() from exc
-    async with probe.via(route) as (client, port):
-        observed = await probe.trace(client)
-        if (
-            not observed[0].is_global
-            or observed[1] != last["country"]
-            or observed[0] in (via_ip, direct)
-        ):
-            raise ValueError("exit")
-        result = await probe.verified_transfer(client, port, direct, observed)
-        if result["mbps"] <= 0:
-            raise ValueError("download")
-        return result
+        failure = EntryFailure if stage == "entry_route" else CheckFailure
+        timed_out = isinstance(exc, (TimeoutError, httpx.TimeoutException)) or isinstance(
+            exc.__cause__, TimeoutError
+        )
+        raise failure(stage, timed_out) from None
 
 
 @dataclass(frozen=True)
@@ -402,11 +435,20 @@ class Exporter:
         self.busy = True
         self.next_probe = now + 5
         try:
+            checks = []
             pair, stamps = todo.pop(0)
             for attempt in range(MAX_ATTEMPTS):
                 try:
-                    result = await asyncio.wait_for(verify(*pair), timeout=11)
+                    result = await verify(*pair)
                 except Exception as exc:
+                    error = exc if isinstance(exc, CheckFailure) else CheckFailure(
+                        "unknown", isinstance(exc, TimeoutError)
+                    )
+                    checks.append(dict(stage=error.stage, timeout=error.timed_out))
+                    # No node was contacted if the direct reference IP failed.
+                    # Changing the pair cannot repair the verifier's connectivity.
+                    if error.stage == "baseline":
+                        break
                     self.reject(stamps, isinstance(exc, EntryFailure))
                     if not todo or attempt + 1 == MAX_ATTEMPTS:
                         break
@@ -437,6 +479,6 @@ class Exporter:
                 if len(self.cache) > MAX_LINKS:
                     self.cache.popitem(last=False)
                 return 200, self.describe(slug, pair)
-            return 503, dict(status="verification_failed")
+            return 503, dict(status="verification_failed", checks=checks)
         finally:
             self.busy = False

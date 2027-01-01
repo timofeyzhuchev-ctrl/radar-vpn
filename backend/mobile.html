@@ -299,6 +299,17 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
  mode.onchange=()=>{reset();countries()};
  tryAuto.onclick=()=>{if(!request){mode.value='auto';mode.onchange();issue.click()}};
  entry.onchange=exit.onchange=()=>reset();
+ function failureMessage(check){
+  const labels={
+   configuration:'настройки пары',entry_route:'соединение с входом',entry_ip:'IP входа',
+   entry_country:'страна входа',exit_route:'соединение через оба узла',exit_ip:'IP выхода',
+   exit_country:'страна выхода',dns:'DNS через HTTPS',udp_dns:'DNS по UDP',
+   youtube:'доступ к YouTube',download:'загрузка данных'
+  };
+  if(check?.stage==='baseline')return 'Сервис не смог проверить собственный IP. Повтори позже.';
+  if(!Object.hasOwn(labels,check?.stage))return 'Пара не прошла проверку. Попробуй другой маршрут.';
+  return (check.timeout?'Время проверки истекло. ':'')+'Последняя проверка не пройдена ('+labels[check.stage]+'). Попробуй другой маршрут.';
+ }
  issue.onclick=async()=>{
   if(request){reset('Запрос отменён.');return}
   reset();
@@ -314,10 +325,11 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
     credentials:'omit',cache:'no-store',redirect:'error',signal:ctl.signal});
    const data=await r.json();
    if(request!==ctl)return;
-   tryAuto.hidden=body.direction==='auto'||!['no_pair','verification_failed'].includes(data.status);
+   const lastCheck=Array.isArray(data.checks)?data.checks.at(-1):null;
+   tryAuto.hidden=lastCheck?.stage==='baseline'||body.direction==='auto'||!['no_pair','verification_failed'].includes(data.status);
    if(r.ok&&data.status==='ready')show(data,body);
    else message.textContent=({no_pair:'Нет подходящей пары. Выбери другие страны или повтори позже.',
-    changed:'Один из узлов изменился. Повтори проверку.',verification_failed:'Пара не прошла проверку. Попробуй другой маршрут.',
+    changed:'Один из узлов изменился. Повтори проверку.',verification_failed:failureMessage(lastCheck),
     busy:'Проверка занята. Повтори чуть позже.'})[data.status]||'Не удалось получить профиль.';
   }catch{if(request===ctl)reset(ctl.signal.aborted?'Проверка заняла слишком много времени. Повтори позже.':'Сервис недоступен. Проверь интернет.')}
   finally{
