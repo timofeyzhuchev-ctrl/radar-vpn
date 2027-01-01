@@ -1,0 +1,26 @@
+name: Public Multi-Hop diagnostics
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['tools/check_public_chain.py']
+permissions:
+  contents: read
+concurrency:
+  group: public-chain-measurement
+  cancel-in-progress: false
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r backend/requirements.txt && python backend/install.py
+      - run: PYTHONPATH=.:tests python -m unittest discover -s tests/multihop -p test_public_chain.py
+      - name: Check public candidates from both feeds with Xray
+        run: timeout 195 python -u -m tools.check_public_chain
