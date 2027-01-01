@@ -25,7 +25,7 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
   private static volatile Tunnel instance;
   volatile boolean stopped;
   volatile boolean refreshRequested, compareRequested, claimRequested, replacing;
-  final Object wake = new Object();
+  final NetworkEvents<Network> wake = new NetworkEvents<>();
   private ConnectivityManager.NetworkCallback callback;
   JSONObject session;
   long started, disconnectAt;
@@ -49,9 +49,17 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
     return true;
   }
 
-  void pause(long ms) throws InterruptedException {
-    synchronized (wake) {
-      if (!stopped && (!active || (!refreshRequested && !compareRequested))) wake.wait(ms);
+  // Only coarse transport labels for the independent emulator probe.
+  void recordLink(ConnectivityManager cm, Network link, long generation) {
+    if (link == null || stopped) return;
+    try {
+      NetworkCapabilities caps = cm.getNetworkCapabilities(link);
+      if (caps == null || wake.version() != generation || !link.equals(cm.getActiveNetwork())) return;
+      String kind = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ? "wifi"
+          : caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ? "cellular" : "other";
+      android.util.Log.i("RadarTest", "link_checked " + kind);
+    } catch (RuntimeException ignored) {
+      // A diagnostic must never tear down a working tunnel.
     }
   }
 
@@ -59,15 +67,11 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
     callback =
         new ConnectivityManager.NetworkCallback() {
           public void onAvailable(Network n) {
-            synchronized (wake) {
-              wake.notifyAll();
-            }
+            wake.available(n);
           }
 
           public void onLost(Network n) {
-            synchronized (wake) {
-              wake.notifyAll();
-            }
+            wake.lost(n);
           }
         };
     try {
@@ -513,10 +517,17 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
           state = "Переподключение · ожидание сети";
           android.util.Log.i("RadarTest", "waiting_network");
           long deadline = SystemClock.elapsedRealtime() + 120000;
-          while (!stopped
-              && cm.getActiveNetwork() == null
-              && SystemClock.elapsedRealtime() < deadline) pause(650);
+          while (!stopped) {
+            long before = wake.version();
+            long left = NetworkEvents.remaining(SystemClock.elapsedRealtime(), deadline, disconnectAt);
+            if (left == 0 || cm.getActiveNetwork() != null) break;
+            wake.await(before, Math.min(left, 650), () -> stopped);
+          }
           if (stopped) return;
+          if (disconnectAt > 0 && SystemClock.elapsedRealtime() >= disconnectAt) {
+            failure = "Таймер · VPN отключён";
+            return;
+          }
           failed.clear();
           Thread.sleep(300);
           waitUntil = SystemClock.elapsedRealtime() + 100000;
@@ -571,6 +582,8 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
           }
           throw e;
         }
+        long observed = wake.version();
+        Network baseline = cm.getActiveNetwork();
         String direct;
         try {
           direct = Net.ip(Net.read(Net.TRACE, 16384));
@@ -625,6 +638,8 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
             if (spares.isEmpty() || cm.getActiveNetwork() == null) break;
             state = "Проверяем резервные подключения";
             try {
+              observed = wake.version();
+              baseline = cm.getActiveNetwork();
               direct = Net.ip(Net.read(Net.TRACE, 16384));
             } catch (IOException outage) {
               break;
@@ -720,25 +735,31 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
             recovering = true;
             state = "VPN активен";
             android.util.Log.i("RadarTest", "active connect_ms=" + connectedMs);
+            recordLink(cm, baseline, observed);
             if (mode != 7) upload();
             requested = null;
             cycle = 0;
             int errors = 0, beats = 0;
+            boolean recheckLink = false;
             while (!stopped) {
               // Confirm a transient failure promptly, even in battery saver.
               // A healthy link keeps its normal polling schedule.
-              long interval = errors > 0 ? 1500 : mode == 7 ? 45000 : mode == 5 ? 6000 : 15000;
+              long interval = errors > 0 || recheckLink ? 1500 : mode == 7 ? 45000 : mode == 5 ? 6000 : 15000;
               if (disconnectAt > 0)
                 interval =
                     Math.min(interval, Math.max(1, disconnectAt - SystemClock.elapsedRealtime()));
-              pause(interval);
+              long noticed = wake.await(observed, interval,
+                  () -> stopped || refreshRequested || compareRequested);
+              recheckLink |= noticed != observed;
+              observed = noticed;
               if (stopped) return;
               if (disconnectAt > 0 && SystemClock.elapsedRealtime() >= disconnectAt) {
                 failure = "Таймер · VPN отключён";
                 return;
               }
-              if (cm.getActiveNetwork() == null)
-                throw new Net.Failure("Ожидаем восстановления интернета");
+              Network linkNow = cm.getActiveNetwork();
+              if (linkNow == null) throw new Net.Failure("Ожидаем восстановления интернета");
+              recheckLink |= !linkNow.equals(baseline);
               if (compareRequested) {
                 compareRequested = false;
                 directLatency = -1;
@@ -769,6 +790,8 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
                               v -> v.optBoolean("directFeed") && skip.contains(v.optString("id"))))
                     options = Direct.load(this, prefs.getString("country", ""), false, skip);
                   Smart.prepare(this, options, nextMode);
+                  long nextGeneration = wake.version();
+                  Network nextLink = cm.getActiveNetwork();
                   String base = Net.ip(Net.read(Net.TRACE, 16384));
                   List<JSONObject> good = Device.rank(this, options, base, nextMode, skip, 1, true);
                   String chosen = MultiHop.filter(prefs, direction);
@@ -784,6 +807,8 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
                             && !good.get(0).optString("id").equals(spare.optString("id")))
                           list.add(spare);
                     }
+                    observed = nextGeneration;
+                    baseline = nextLink;
                     direct = base;
                     mode = nextMode;
                     waitUntil = SystemClock.elapsedRealtime() + 100000;
@@ -809,7 +834,10 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
                 jitter = (int) Math.round(.7 * jitter + .3 * Math.abs(sampled - latency));
                 latency = sampled;
                 quality = Smart.score(x.put("jitter", jitter).put("latency", latency));
-                if (++beats % (mode == 7 ? 2 : 4) == 0) {
+                if (++beats % (mode == 7 ? 2 : 4) == 0 || recheckLink) {
+                  // A working TCP connection alone does not establish that this
+                  // is still the chosen exit on the new default network.
+                  if (recheckLink) direct = Net.ip(Net.read(Net.TRACE, 16384));
                   String check = test(Net.TRACE, 200, 0);
                   Net.confirmCountry(check, x);
                   if (Net.ip(check).equals(direct))
@@ -817,6 +845,12 @@ public class Tunnel extends VpnService implements CoreCallbackHandler {
                   if (chain) {
                     ((MultiHop) x).checkExit(Net.ip(check), direct);
                     Direct.dns(port, password);
+                  }
+                  if (recheckLink) {
+                    if (wake.version() != observed || !linkNow.equals(cm.getActiveNetwork())) continue;
+                    baseline = linkNow;
+                    recheckLink = false;
+                    recordLink(cm, linkNow, observed);
                   }
                   ip = Net.ip(check);
                   if (x.optBoolean("individual")) {

@@ -70,6 +70,7 @@ jobs:
       - run: bash tests/multihop/release_gate.sh
       - name: Verify VLESS REALITY chains with Xray and sing-box
         run: bash tests/multihop/run.sh
+      - run: python -m unittest discover -s tests/device -p 'test_*.py' -v
       - run: bash tests/device/run.sh build
       - uses: actions/upload-artifact@v4
         with:
@@ -110,6 +111,7 @@ jobs:
           script: |
             bash android/smoke.sh || { adb exec-out screencap -p > build/radar-failure.png; adb logcat -b crash -d -t 30; exit 1; }
             bash tests/device/run.sh && touch build/recovery.ok || echo "::warning::Live external VPN probe inconclusive. See output."
+            if test -f build/recovery.ok; then timeout 175 python -u tests/device/handover.py && touch build/handover.ok || { adb shell svc wifi enable; echo "::warning::Wi-Fi/cellular handover unconfirmed"; }; fi
             python tests/device/direct.py && python tests/device/restart.py && touch build/restart.ok || echo "::warning::Direct provider check inconclusive. See output."
       - name: Require in-place upgrade of the published APK before release
         if: github.event_name == 'workflow_dispatch' && inputs.publish
@@ -118,7 +120,7 @@ jobs:
           bash tools/verify-upgrade.sh build/previous.apk build/RadarVPN.apk build/upgrade.log
       - name: Require actual recovery and direct restart for a release
         if: github.event_name == 'workflow_dispatch' && inputs.publish
-        run: test -f build/recovery.ok && test -f build/restart.ok
+        run: test -f build/recovery.ok && test -f build/handover.ok && test -f build/restart.ok
       - uses: actions/upload-artifact@v4
         if: always()
         with:
