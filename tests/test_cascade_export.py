@@ -422,7 +422,7 @@ class StageTests(unittest.IsolatedAsyncioTestCase):
                 reply = await c.post("/v1/cascade", json={"direction": "from_ru"})
         self.assertEqual(reply.status_code, 503)
         self.assertEqual(reply.json(), {
-            "status": "verification_failed", "checks": [{"stage": "baseline", "timeout": True}]
+            "status": "verification_failed", "checks": [{"stage": "baseline", "timeout": True, "reason": "operation_timeout"}]
         })
         self.assertFalse(self.service.rejected)
         self.assertFalse(self.service.cache)
@@ -451,8 +451,8 @@ class StageTests(unittest.IsolatedAsyncioTestCase):
         code, reply = await self.service.issue(self.filters)
         self.assertEqual(code, 503)
         self.assertEqual(reply["checks"], [
-            {"stage": "exit_ip", "timeout": False},
-            {"stage": "exit_route", "timeout": True},
+            {"stage": "exit_ip", "timeout": False, "reason": "same_as_entry"},
+            {"stage": "exit_route", "timeout": True, "reason": "operation_timeout"},
         ])
         self.assertEqual(len(self.service.fresh()), 3)
         self.assertFalse(self.service.cache)
@@ -474,7 +474,10 @@ class StageTests(unittest.IsolatedAsyncioTestCase):
                 self.loss.return_value = 1
                 code, reply = await self.service.issue(self.filters)
                 self.assertEqual(code, 503)
-                self.assertEqual(reply["checks"], [{"stage": stage, "timeout": stage == "download"}])
+                expected = {"stage": stage, "timeout": stage == "download"}
+                if stage == "download":
+                    expected["reason"] = "operation_timeout"
+                self.assertEqual(reply["checks"], [expected])
                 self.assertNotIn("private-marker", json.dumps(reply))
                 self.assertFalse(self.service.busy)
         self.assertEqual(self.closed, [1, 2] * 4)
@@ -484,7 +487,7 @@ class StageTests(unittest.IsolatedAsyncioTestCase):
         self.loss.side_effect = TimeoutError("private-marker")
         code, reply = await self.service.issue(self.filters)
         self.assertEqual(code, 503)
-        self.assertEqual(reply["checks"], [{"stage": "udp_dns", "timeout": True}])
+        self.assertEqual(reply["checks"], [{"stage": "udp_dns", "timeout": True, "reason": "operation_timeout"}])
 
     async def test_deadline_retains_stage_and_releases_proxy(self):
         async def hold(_):
@@ -493,6 +496,106 @@ class StageTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(cascade, "PAIR_TIMEOUT", 0.5):
             code, reply = await asyncio.wait_for(self.service.issue(self.filters), 2)
         self.assertEqual(code, 503)
-        self.assertEqual(reply["checks"], [{"stage": "dns", "timeout": True}])
+        self.assertEqual(reply["checks"], [{"stage": "dns", "timeout": True, "reason": "pair_deadline"}])
         self.assertFalse(self.service.busy)
         self.assertEqual(self.closed, [1, 2])
+
+    async def test_address_reasons_disclose_no_addresses(self):
+        for addr, reason in [
+            (self.direct[0], "same_as_direct"),
+            (self.entry[0], "same_as_entry"),
+            (ip_address("2001:4860:4860::8888"), "address_family"),
+            (ip_address("192.168.1.2"), "not_public"),
+            (ip_address("224.0.0.1"), "not_public"),
+        ]:
+            self.trace.side_effect = [self.direct, self.entry, (addr, "FI")]
+            with self.assertRaises(cascade.CheckFailure) as error:
+                await cascade.verify(*self.feed)
+            self.assertEqual(error.exception.summary(),
+                             dict(stage="exit_ip", reason=reason, timeout=False))
+            self.assertTrue(all(isinstance(ms, int) and ms >= 0
+                                for ms in error.exception.timings.values()))
+        self.assertEqual(cascade.CheckFailure("private", reason="secret").summary(),
+                         dict(stage="unknown", timeout=False))
+        self.loss.assert_not_awaited()
+
+    async def test_entry_timeout_not_confused_with_pair_deadline(self):
+        async def trace(client):
+            if client is self.client:
+                await asyncio.Event().wait()
+            return self.direct
+
+        self.trace.side_effect = trace
+        with patch.object(cascade, "ENTRY_TIMEOUT", .03):
+            code, result = await asyncio.wait_for(self.service.issue(self.filters), 2)
+        self.assertEqual(code, 503)
+        self.assertEqual(result["checks"], [
+            dict(stage="entry_route", reason="entry_deadline", timeout=True)])
+        self.assertEqual(self.closed, [1])
+
+    async def test_udp_in_parallel_but_required_before_success(self):
+        udp_started, allow_udp = asyncio.Event(), asyncio.Event()
+
+        async def udp(port):
+            udp_started.set()
+            await allow_udp.wait()
+            return .25
+
+        async def measure(client, direct, observed, **kwargs):
+            await udp_started.wait()
+            allow_udp.set()
+            return {"mbps": 4}
+
+        self.loss.side_effect = udp
+        with patch.object(probe, "measure", side_effect=measure):
+            result = await asyncio.wait_for(cascade.verify(*self.feed), 2)
+        self.assertEqual(result["dnsLoss"], .25)
+        self.assertIn("udp_dns", result["timings"])
+        self.assertEqual(self.closed, [1, 2])
+
+    async def test_cancel_stops_udp_before_xray_cleanup(self):
+        started, joined = asyncio.Event(), asyncio.Event()
+
+        async def udp(port):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                self.assertEqual(self.closed, [1])
+                joined.set()
+
+        async def hold(_):
+            await asyncio.Event().wait()
+
+        self.client.get.side_effect = hold
+        self.loss.side_effect = udp
+        task = asyncio.create_task(self.service.issue(self.filters))
+        await asyncio.wait_for(started.wait(), 2)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertTrue(joined.is_set())
+        self.assertFalse(self.service.busy)
+        self.assertFalse(self.service.rejected)
+        self.assertEqual(self.closed, [1, 2])
+
+    async def test_single_hop_no_udp_before_validated_transfer(self):
+        with patch.object(probe, "measure", side_effect=ValueError("ip")):
+            with self.assertRaises(ValueError):
+                await probe.verified_transfer(self.client, 0, self.direct[0])
+        self.loss.assert_not_awaited()
+
+    async def test_total_deadline_does_not_quarantine_entry(self):
+        async def trace(client):
+            if client is self.client:
+                await asyncio.Event().wait()
+            return self.direct
+
+        self.trace.side_effect = trace
+        with patch.object(cascade, "PAIR_TIMEOUT", 0.5):
+            code, result = await asyncio.wait_for(self.service.issue(self.filters), 2)
+        self.assertEqual(code, 503)
+        self.assertEqual(result["checks"], [
+            dict(stage="entry_route", reason="pair_deadline", timeout=True)])
+        self.assertEqual(self.service.countries(), {"RU": 1, "FI": 1})
+        self.assertEqual(self.closed, [1])

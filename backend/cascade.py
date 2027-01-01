@@ -229,67 +229,116 @@ STAGES = frozenset({
     "exit_route", "exit_ip", "exit_country", "dns", "youtube", "download", "udp_dns",
 })
 PAIR_TIMEOUT = 11
+ENTRY_TIMEOUT = 6
+REASONS = frozenset({
+    "not_public", "same_as_direct", "same_as_entry", "address_family",
+    "pair_deadline", "entry_deadline", "operation_timeout",
+})
+
+
+def address_problem(address, direct, entry=None):
+    if not address.is_global or address.is_multicast:
+        return "not_public"
+    if address == direct:
+        return "same_as_direct"
+    if address == entry:
+        return "same_as_entry"
+    if address.version != direct.version:
+        return "address_family"
+    return None
 
 
 class CheckFailure(ValueError):
-    def __init__(self, stage, timed_out=False):
+    def __init__(self, stage, timed_out=False, *, reason=None):
         self.stage = stage if stage in STAGES else "unknown"
         self.timed_out = bool(timed_out)
+        self.reason = reason if reason in REASONS else None
+        self.timings = {}
         super().__init__(self.stage)
+
+    def summary(self):
+        data = dict(stage=self.stage, timeout=self.timed_out)
+        if self.reason:
+            data["reason"] = self.reason
+        return data
 
 
 class EntryFailure(CheckFailure):
     """No verified entry IP. Exclude the leg for a short cooldown."""
 
-    def __init__(self, stage="entry_route", timed_out=False):
-        super().__init__(stage, timed_out)
+    def __init__(self, stage="entry_route", timed_out=False, *, reason=None):
+        super().__init__(stage, timed_out, reason=reason)
 
 
 async def verify(first, last):
     # Track the last operation within this request, including a deadline expiring
     # during transfer. Caller cancellation must still propagate to the Xray cleanup.
-    stage = "baseline"
+    clock = asyncio.get_running_loop().time
+    stage, started = "baseline", clock()
+    timings = {}
+    budget = asyncio.timeout(PAIR_TIMEOUT)
+    entry_budget = None
 
     def mark(name):
-        nonlocal stage
-        stage = name
+        nonlocal stage, started
+        now = clock()
+        timings[stage] = round((now - started) * 1000)
+        stage, started = name, now
 
     try:
-        async with asyncio.timeout(PAIR_TIMEOUT):
+        async with budget:
             async with httpx.AsyncClient(timeout=4, trust_env=False) as client:
                 direct, _ = await probe.trace(client)
-                if not direct.is_global:
+                if not direct.is_global or direct.is_multicast:
                     raise ValueError()
             mark("configuration")
             route = test_route(first, last)
             mark("entry_route")
-            async with asyncio.timeout(6):
+            entry_budget = asyncio.timeout(ENTRY_TIMEOUT)
+            async with entry_budget:
                 async with probe.via([route[1]]) as (client, _):
                     via_ip, country = await probe.trace(client)
-                    if not via_ip.is_global or via_ip == direct or via_ip.version != direct.version:
-                        raise EntryFailure("entry_ip")
+                    problem = address_problem(via_ip, direct)
+                    if problem:
+                        raise EntryFailure("entry_ip", reason=problem)
                     if country != first["country"]:
                         raise EntryFailure("entry_country")
             mark("exit_route")
             async with probe.via(route) as (client, port):
                 observed = await probe.trace(client)
                 address, country = observed
-                if not address.is_global or address in (via_ip, direct) or address.version != direct.version:
-                    raise CheckFailure("exit_ip")
+                problem = address_problem(address, direct, via_ip)
+                if problem:
+                    raise CheckFailure("exit_ip", reason=problem)
                 if country != last["country"]:
                     raise CheckFailure("exit_country")
                 result = await probe.verified_transfer(client, port, direct, observed, mark=mark)
                 if result["mbps"] <= 0:
                     raise CheckFailure("download")
-                return result
-    except CheckFailure:
+                mark("done")
+                return dict(result, timings=timings)
+    except CheckFailure as exc:
+        mark("done")
+        exc.timings = timings
         raise
     except Exception as exc:
-        failure = EntryFailure if stage == "entry_route" else CheckFailure
         timed_out = isinstance(exc, (TimeoutError, httpx.TimeoutException)) or isinstance(
             exc.__cause__, TimeoutError
         )
-        raise failure(stage, timed_out) from None
+        reason = None
+        if budget.expired():
+            reason = "pair_deadline"
+        elif entry_budget is not None and entry_budget.expired():
+            reason = "entry_deadline"
+        elif timed_out:
+            reason = "operation_timeout"
+        # A slow baseline may leave too little time for a healthy entry.
+        # Only its own failure should quarantine it across unrelated pairs.
+        failure = EntryFailure if stage == "entry_route" and not budget.expired() else CheckFailure
+        error = failure(stage, timed_out or reason is not None, reason=reason)
+        mark("done")
+        error.timings = timings
+        raise error from None
 
 
 @dataclass(frozen=True)
@@ -444,7 +493,7 @@ class Exporter:
                     error = exc if isinstance(exc, CheckFailure) else CheckFailure(
                         "unknown", isinstance(exc, TimeoutError)
                     )
-                    checks.append(dict(stage=error.stage, timeout=error.timed_out))
+                    checks.append(error.summary())
                     # No node was contacted if the direct reference IP failed.
                     # Changing the pair cannot repair the verifier's connectivity.
                     if error.stage == "baseline":

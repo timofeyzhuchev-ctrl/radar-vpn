@@ -209,7 +209,10 @@ with tempfile.TemporaryDirectory() as folder:
                 link = "https://radar-vpn-hub.onrender.com" + path + ".json"
                 deep = "sing-box://import-remote-profile?url=" + quote(link, safe="") + "#RADAR"
                 selections = []
-                failures = [{"stage":"baseline"}, {"stage":"udp_dns","timeout":True}, {"stage":"private-marker"}]
+                failures = [{"stage":"baseline"}, {"stage":"udp_dns","timeout":True},
+                            {"stage":"exit_ip","reason":"same_as_entry"},
+                            {"stage":"youtube","timeout":True,"reason":"pair_deadline"},
+                            {"stage":"private-marker","reason":"private-marker"}]
                 def chain_reply(route):
                     if route.request.method == "GET":
                         route.fulfill(json={"countries":{"FR":2,"FI":1}})
@@ -230,13 +233,15 @@ with tempfile.TemporaryDirectory() as folder:
                 page.route("**"+path+".png", lambda route: route.fulfill(content_type="image/png", body=png))
                 page.context.grant_permissions(["clipboard-read", "clipboard-write"])
                 page.reload()
-                for phrase, offer_auto in [("собственный IP", False), ("DNS по UDP", True), ("Пара не прошла", True)]:
+                for phrase, offer_auto in [("собственный IP", False), ("DNS по UDP", True),
+                                           ("одинаковый IP", True), ("всей пары", True),
+                                           ("Пара не прошла", True)]:
                     page.locator("#issue").click()
                     page.locator("#chainState").filter(has_text=phrase).wait_for()
                     assert page.locator("#tryAuto").is_visible() == offer_auto
                     assert not page.locator("#chainResult").is_visible()
                     assert "private-marker" not in page.locator("#chainState").inner_text()
-                assert len(selections)==3 and not failures
+                assert len(selections)==5 and not failures
                 selections.clear()
                 page.locator("#issue").click()
                 page.locator("#chainState").filter(has_text="Нет подходящей пары").wait_for()

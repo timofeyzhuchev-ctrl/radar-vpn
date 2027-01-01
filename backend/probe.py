@@ -33,12 +33,13 @@ async def measure(c, direct, observed=None, *, mark=_ignore_stage):
         raise ValueError("dns")
     mark("youtube")
     times = []
-    for _ in range(3):
+    for sample in range(3):
+        if sample:
+            await asyncio.sleep(0.25)
         t = time.monotonic()
         if (await c.get(YT)).status_code != 204:
             raise ValueError("youtube")
         times.append((time.monotonic() - t) * 1000)
-        await asyncio.sleep(0.25)
     mark("download")
     t = time.monotonic()
     r = await c.get(SPEED)
@@ -74,9 +75,7 @@ async def probe(n, direct):
         return dict(result, node=dict(n, host=ip))
 
 
-async def verified_transfer(c, port, direct, observed=None, *, mark=_ignore_stage):
-    result = await measure(c, direct, observed, mark=mark)
-    mark("udp_dns")
+async def _verified_dns(port):
     try:
         loss = await asyncio.wait_for(dns_loss(port), 3)
     except TimeoutError as exc:
@@ -85,7 +84,29 @@ async def verified_transfer(c, port, direct, observed=None, *, mark=_ignore_stag
         loss = None
     if loss is None or loss >= 1:
         raise ValueError("udp_dns")
-    return dict(result, dnsLoss=loss)
+    return loss
+
+
+async def verified_transfer(c, port, direct, observed=None, *, mark=_ignore_stage):
+    if observed is None:
+        # Single-hop probes still establish their exit before any UDP traffic.
+        result = await measure(c, direct, mark=mark)
+        mark("udp_dns")
+        return dict(result, dnsLoss=await _verified_dns(port))
+
+    # Cascade callers have already verified the exit IP. Run the independent
+    # UDP check on that same proxy while measuring HTTPS, within the same budget.
+    udp = asyncio.create_task(_verified_dns(port))
+    try:
+        result = await measure(c, direct, observed, mark=mark)
+        mark("udp_dns")
+        return dict(result, dnsLoss=await udp)
+    finally:
+        # Join even after cancellation or an earlier HTTPS failure, before the
+        # caller tears down Xray. Never let a second error hide the first one.
+        if not udp.done():
+            udp.cancel()
+        await asyncio.gather(udp, return_exceptions=True)
 
 
 @asynccontextmanager

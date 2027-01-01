@@ -45,7 +45,8 @@ async def check(direction):
         try:
             result = await cascade.verify(*pair)
         except cascade.CheckFailure as exc:
-            print(direction, attempt + 1, exc.stage, "timeout" if exc.timed_out else "failed")
+            print(direction, attempt + 1, exc.stage, exc.reason or "failed",
+                  "elapsed_ms", exc.timings)
             if exc.stage == "baseline" or attempt + 1 == cascade.MAX_ATTEMPTS:
                 return False
             exporter.reject(tuple(map(cascade.stamp, pair)), isinstance(exc, cascade.EntryFailure))
@@ -58,6 +59,7 @@ async def check(direction):
                 return False
             pair = backup[0]
             continue
+        print(direction, attempt + 1, "elapsed_ms", result.get("timings", {}))
         current = {cascade.stamp(r) for r in await snapshot()}
         if not all(cascade.stamp(r) in current for r in pair):
             print(direction, "catalogue_changed")

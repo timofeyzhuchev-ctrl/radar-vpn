@@ -308,7 +308,18 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/iphone/sw.js'
   };
   if(check?.stage==='baseline')return 'Сервис не смог проверить собственный IP. Повтори позже.';
   if(!Object.hasOwn(labels,check?.stage))return 'Пара не прошла проверку. Попробуй другой маршрут.';
-  return (check.timeout?'Время проверки истекло. ':'')+'Последняя проверка не пройдена ('+labels[check.stage]+'). Попробуй другой маршрут.';
+  const explanations={
+   same_as_direct:'Внешний IP совпал с адресом без VPN.',
+   same_as_entry:'Вход и выход показали одинаковый IP.',
+   not_public:'Узел не подтвердил публичный IP.',
+   address_family:'Адреса IPv4 и IPv6 нельзя надёжно сопоставить.',
+   pair_deadline:'Истекло время проверки всей пары.',
+   entry_deadline:'Входной узел не прошёл проверку за отведённое время.',
+   operation_timeout:'Сетевой запрос не успел завершиться.'
+  };
+  const hint=Object.hasOwn(explanations,check.reason)?explanations[check.reason]:
+   (check.timeout?'Время проверки истекло.':'Проверка не пройдена.');
+  return hint+' Этап — '+labels[check.stage]+'. Попробуй другой маршрут.';
  }
  issue.onclick=async()=>{
   if(request){reset('Запрос отменён.');return}
