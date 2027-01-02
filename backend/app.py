@@ -43,6 +43,7 @@ full = collections.deque()
 progress = {"done": 0, "total": 0}
 owners = {}
 cascade_hints = set()
+scan_generation = 0
 checks = collections.deque(maxlen=240)
 gate = asyncio.Semaphore(3)
 autofind = True
@@ -434,10 +435,28 @@ def restore_hints(saved, now):
             last_good[report["id"]] = report["checked"]
 
 
-def cascade_priority(free, verified, now, budget):
-    """Reserve up to two existing slots for separate RU hosts, including a spare."""
-    if budget < 4 or not cascade_hints:
-        return []
+def merge_source(name, records, now, limit=30000):
+    """Merge hints from public duplicates without changing credentials or ownership."""
+    for key, value in records.items():
+        if len(pool) >= limit:
+            break
+        if key not in pool:
+            pool[key], owners[key] = value, name
+    if not isinstance(records, PublicBatch) or not name.startswith("https://"):
+        return
+    # Also consider a duplicate after the pool filled. Never extend either TTL.
+    for key in records.hints:
+        if key not in pool or not owners.get(key, "").startswith("https://"):
+            continue
+        node, expiry = records[key]
+        original, end = pool[key]
+        if (original == node and (not expiry or expiry > now) and (not end or end > now)
+                and node.get("proto") == "vless" and node.get("network") in ("tcp", "raw")
+                and (node.get("flow") or "") in ("", "xtls-rprx-vision")):
+            cascade_hints.add(key)
+
+
+def cascade_hosts(verified, now):
     served = set()
     for row in verified:
         if row.get("country") != "RU":
@@ -448,7 +467,17 @@ def cascade_priority(free, verified, now, budget):
         except (ValueError, TypeError, AttributeError, KeyError):
             continue
         if len(served) >= 2:
-            return []
+            break
+    return served
+
+
+def cascade_priority(free, verified, now, budget):
+    """Reserve up to two existing slots for separate RU hosts, including a spare."""
+    if budget < 4 or not cascade_hints:
+        return []
+    served = cascade_hosts(verified, now)
+    if len(served) >= 2:
+        return []
     # Don't give a host extra priority for publishing many UUIDs or ports.
     # Other records remain available to the ordinary weighted sampler.
     representatives = {}
@@ -465,7 +494,12 @@ def cascade_priority(free, verified, now, budget):
         return []
     slots = min(2 - len(served), budget // 3)
     keys = list(representatives.values())
-    preferred = [k for k in keys if owners.get(k) in discover.RU_FEEDS][:slots]
+    # Give each dedicated feed a chance before taking a second host from one.
+    dedicated = [k for k in keys if owners.get(k) in discover.RU_FEEDS]
+    first = {}
+    for k in dedicated:
+        first.setdefault(owners[k], k)
+    preferred = list(dict.fromkeys([*first.values(), *dedicated]))[:slots]
     if len(preferred) == slots:
         return preferred
     return preferred + discover.weighted_sample(
@@ -515,11 +549,45 @@ def next_batch(now, verified, budget, force=False):
     return due, winners[:1] + priority + winners[1:] + fresh
 
 
+def probe_order(due, fresh, verified, now, budget):
+    """Keep the oldest renewal and a missing cascade leg in the first two lanes."""
+    served = cascade_hosts(verified, now)
+    slots = min(2 - len(served), budget // 3) if budget >= 4 else 0
+    urgent = []
+    for key in fresh:
+        if len(urgent) >= slots:
+            break
+        if key not in cascade_hints or key not in pool:
+            continue
+        host = (pool[key][0].get("host") or key).lower()
+        if host not in served:
+            urgent.append(key)
+            served.add(host)
+    # Prioritise only already scheduled candidates. Never add a retry here.
+    return list(dict.fromkeys(due[:1] + urgent + due[1:] + fresh))
+
+
+async def check_queue(todo, direct, *, bounded, generation=None):
+    """Finish the current pair on cancellation. Each probe has its own timeout."""
+    deadline = time.monotonic() + 45
+    count = 0
+    for i in range(0, len(todo), 2):
+        if generation is not None and generation != scan_generation:
+            break
+        if bounded and time.monotonic() >= deadline:
+            break
+        batch = todo[i:i + 2]
+        await asyncio.gather(*(check(k, direct) for k in batch))
+        count += len(batch)
+    return count
+
+
 async def run():
     global stage, last
     gather = verify = 0
     while True:
         try:
+            generation = scan_generation
             actions = pending.copy()
             pending.clear()
             signals.clear()
@@ -559,19 +627,12 @@ async def run():
                 for name, result in zip(current, sets):
                     if name not in sources:
                         continue
-                    for k, v in result.items():
-                        if len(pool) >= 30000:
-                            break
-                        if k not in pool:
-                            pool[k] = v
-                            owners[k] = name
-                            if isinstance(result, PublicBatch) and k in result.hints:
-                                cascade_hints.add(k)
+                    merge_source(name, result, clock())
                 try:
                     pool.update(wireguard.nodes())
                 except Exception as e:
                     log("wireguard " + reason(e))
-                if "all" in actions:
+                if "all" in actions and generation == scan_generation:
                     full.clear()
                     full.extend(pool)
                     progress.update(done=0, total=len(full))
@@ -597,6 +658,8 @@ async def run():
                         verify=ssl.create_default_context(), timeout=8
                     ) as c:
                         direct, _ = await trace(c)
+                    if generation != scan_generation:
+                        actions.discard("all")
                     verified = live()
                     budget = attempts if len(verified) < 8 else min(6, attempts)
                     due, fresh = next_batch(
@@ -612,25 +675,14 @@ async def run():
                             progress["done"] += 1
                         if not full:
                             progress["done"] = progress["total"]
-                    order = []
-                    deadline = time.monotonic() + 45
-                    # Give dedicated exit checks a turn before a long recheck queue.
-                    urgent = [k for k in fresh if owners.get(k) in discover.RU_FEEDS][:2]
-                    todo = urgent + due + [k for k in fresh if k not in urgent]
-                    for i in range(0, len(todo), 2):
-                        if (
-                            i >= len(urgent) + len(due)
-                            and not scanning
-                            and not actions
-                            and time.monotonic() >= deadline
-                        ):
-                            break
-                        batch = todo[i : i + 2]
-                        await asyncio.gather(*(check(k, direct) for k in batch))
-                        order.extend(batch)
+                    todo = probe_order(due, fresh, verified, clock(), budget)
+                    checked = await check_queue(
+                        todo, direct, generation=generation if scanning else None,
+                        bounded=not scanning and not actions.intersection({"check", "all"}),
+                    )
                     if not live():
                         verify = min(verify, clock() + 15)
-                    log("checks " + str(len(order)) + " failures " + str(dict(counts)))
+                    log("checks " + str(checked) + " failures " + str(dict(counts)))
                 last = clock()
                 if regular:
                     try:
@@ -1407,7 +1459,8 @@ async def gemini_preview(body: dict):
 
 @app.post("/admin/action", dependencies=[Depends(admin)])
 async def action(body: dict):
-    global autofind
+    global autofind, scan_generation
+    generation = scan_generation
     mode = body.get("action")
     s = str(body.get("source", "")).strip()
     if mode in ("pair", "unpair", "enable", "reread"):
@@ -1514,6 +1567,7 @@ async def action(body: dict):
                 DB.execute("delete from cache where id=?", (k,))
         mode = "discover"
     if mode == "cancel":
+        scan_generation += 1
         full.clear()
         pending.discard("all")
         return {"queued": "cancel"}
@@ -1523,6 +1577,8 @@ async def action(body: dict):
         await persist()
     except Exception:
         raise HTTPException(503) from None
+    if mode == "all" and generation != scan_generation:
+        return {"queued": "cancel"}
     pending.add(mode)
     signals.set()
     return {"queued": mode}

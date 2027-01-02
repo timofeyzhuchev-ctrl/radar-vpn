@@ -1,5 +1,6 @@
 """Local fixtures only. No provider or Telegram requests."""
 
+import asyncio
 import json
 import unittest
 import uuid
@@ -190,3 +191,112 @@ class BoundedMirror(unittest.IsolatedAsyncioTestCase):
             await app.feed_text(app.discover.MIRROR + "1.txt", blocks(line.encode())),
             line,
         )
+
+
+class Scheduling(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        for key, value in dict(
+            pool={}, owners={}, cascade_hints=set(), retry_after={}, last_good={},
+            full=app.collections.deque(), pending=set(), scan_generation=0,
+            signals=asyncio.Event(),
+        ).items():
+            self.enterContext(patch.object(app, key, value))
+
+    @staticmethod
+    def batch(text, expiry=0):
+        hints = set()
+        nodes = adapters.records(text, ru_hints=hints)
+        return app.PublicBatch(nodes, expiry, hints)
+
+    def test_duplicate_beyond_capacity_can_only_add_hint(self):
+        url = link("RU")
+        original = self.batch(url.split("#")[0], 410)
+        key, = original
+        app.merge_source("https://example.org/one", original, 400, limit=1)
+        self.assertFalse(app.cascade_hints)
+        second = self.batch(link("RU") + "\n" + url, 800)
+        app.merge_source("https://example.org/two", second, 400, limit=1)
+        self.assertEqual(app.cascade_hints, {key})
+        self.assertEqual(app.pool, original)
+        self.assertEqual(app.owners, {key: "https://example.org/one"})
+        self.assertEqual(app.next_batch(410, [], 6), ([], []))
+
+    def test_reject_nonpublic_expired_or_incompatible_hints(self):
+        public, other = "https://example.org/one", "https://example.org/two"
+        for a, b, end, expiry in (
+            ("channel:test", other, 0, 0), (public, "bot:test", 0, 0),
+            (public, other, 0, 400), (public, other, 400, 0),
+        ):
+            url = link("RU")
+            app.merge_source(a, self.batch(url.split("#")[0], end), 400)
+            app.merge_source(b, self.batch(url, expiry), 400)
+        udp = self.batch(link("RU").replace("#", "&flow=xtls-rprx-vision-udp443#"))
+        self.assertTrue(udp)
+        app.merge_source(public, udp, 400)
+        self.assertFalse(app.cascade_hints)
+
+    def test_same_key_different_credentials_cannot_donate_hint(self):
+        batch = self.batch(link("RU"))
+        key, = batch
+        app.pool[key] = (dict(batch[key][0], auth=str(uuid.uuid4())), 0)
+        app.owners[key] = "https://example.org/original"
+        app.merge_source("https://example.org/duplicate", batch, 400)
+        self.assertFalse(app.cascade_hints)
+        self.assertNotEqual(app.pool[key], batch[key])
+
+    def test_pick_different_feeds_and_hosts_before_second_host_on_same_feed(self):
+        first, second = app.discover.RU_FEEDS[:2]
+        app.owners.update(a=first, b=first, c=second, d=second)
+        for k in app.owners:
+            app.pool[k] = (dict(host=k + ".example.org"), 0)
+        app.cascade_hints.update(app.pool)
+        chosen = app.cascade_priority(set(app.pool), [], 400, 6)
+        self.assertEqual([app.owners[k] for k in chosen], [first, second])
+        self.assertEqual(len(set(chosen)), 2)
+
+    def test_no_duplicate_probes_and_oldest_renewal_keeps_its_slot(self):
+        for k, host in zip("abc", ["11.1.1.1", "11.1.1.1", "11.1.1.2"]):
+            app.pool[k] = (dict(host=host), 0)
+        app.cascade_hints.update(app.pool)
+        def order(verified, budget=6):
+            return app.probe_order(["old", "due"], ["x", "a", "b", "c", "a"],
+                                   verified, 400, budget)
+        self.assertEqual(order([]), ["old", "a", "c", "due", "x", "b"])
+        one = CascadeQueue.report("live", "11.1.1.1")
+        two = CascadeQueue.report("spare", "11.1.1.2")
+        self.assertEqual(order([one]), ["old", "c", "due", "x", "a", "b"])
+        self.assertEqual(order([one, dict(two, expires=400)]), order([one]))
+        self.assertEqual(order([one, two]), ["old", "due", "x", "a", "b", "c"])
+        self.assertEqual(order([], 3), order([one, two]))
+
+    async def test_deadline_also_limits_overdue_renewals(self):
+        with patch.object(app, "time") as timer, patch.object(app, "check") as probe:
+            timer.monotonic.side_effect = [0, 0, 45]
+            checked = await app.check_queue(list(range(100)), None, bounded=True)
+        self.assertEqual(checked, 2)
+        self.assertEqual([args.args[0] for args in probe.await_args_list], [0, 1])
+
+    async def test_cancel_then_restart_cannot_resume_old_chunk(self):
+        async def process(key, direct):
+            if key == 0:
+                await app.action({"action": "cancel"})
+                await app.action({"action": "all"})
+
+        with patch.object(app, "check", side_effect=process), patch.object(app, "persist"):
+            checked = await app.check_queue(list(range(12)), None, bounded=False,
+                                            generation=app.scan_generation)
+            self.assertEqual(checked, 2)
+            self.assertEqual(app.pending, {"all"})
+            self.assertEqual(await app.check_queue([2, 3, 4], None, bounded=False,
+                                                   generation=app.scan_generation), 3)
+            self.assertEqual(await app.check_queue([2, 3, 4], None, bounded=True), 3)
+
+    async def test_cancel_during_persist_cannot_resurrect_scan(self):
+        async def save():
+            await app.action({"action": "cancel"})
+
+        with patch.object(app, "persist", side_effect=save):
+            reply = await app.action({"action": "all"})
+        self.assertEqual(reply, {"queued": "cancel"})
+        self.assertFalse(app.pending)
+        self.assertFalse(app.signals.is_set())
