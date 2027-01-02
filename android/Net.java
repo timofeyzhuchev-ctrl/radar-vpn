@@ -102,7 +102,7 @@ final class Net {
       List<JSONObject> pool =
           p.getBoolean("directFeed", false)
               ? Direct.load(ctx, "", true)
-              : publicList(ctx, "", true);
+              : publicList(ctx, "", true, true);
       String foreign = p.getString("hopCountry", "");
       if (p.getBoolean("consent5", false)
           && pool.stream()
@@ -150,6 +150,11 @@ final class Net {
 
   static List<JSONObject> publicList(Context ctx, String filter, boolean chain)
       throws Exception {
+    return publicList(ctx, filter, chain, false);
+  }
+
+  private static List<JSONObject> publicList(Context ctx, String filter, boolean chain,
+      boolean automaticChain) throws Exception {
     SharedPreferences p = ctx.getSharedPreferences("radar", 0);
     // Decrypt once, and only on the network worker. Never mix private
     // subscriptions with this public fallback.
@@ -171,13 +176,16 @@ final class Net {
     boolean fallback = p.getBoolean("consent5", false);
     long deadline = SystemClock.elapsedRealtime() + (warm ? 1200 : fallback ? 6000 : 16000);
     Failure error = null;
+    Map<Future<List<JSONObject>>, String> pending = new HashMap<>();
+    Set<String> missing = new HashSet<>();
     try {
       for (String api : new String[] {PRIMARY, ALT})
-        jobs.submit(() -> decode(read(api + "/v1/servers", 1000000), api));
+        pending.put(jobs.submit(() -> decode(read(api + "/v1/servers", 1000000), api)), api);
       for (int i = 0; i < 2; i++) {
         Future<List<JSONObject>> job =
             jobs.poll(Math.max(0, deadline - SystemClock.elapsedRealtime()), TimeUnit.MILLISECONDS);
         if (job == null) break;
+        String source = pending.remove(job);
         try {
           for (JSONObject row : job.get()) {
             String id = row.getString("id");
@@ -187,7 +195,11 @@ final class Net {
               deadline = Math.min(deadline, SystemClock.elapsedRealtime() + 350);
           }
         } catch (ExecutionException e) {
-          if (e.getCause() instanceof Failure) error = (Failure) e.getCause();
+          Throwable cause = e.getCause();
+          if (cause instanceof Failure) error = (Failure) cause;
+          if (cause instanceof SocketTimeoutException || cause instanceof UnknownHostException
+              || cause instanceof ConnectException || cause instanceof NoRouteToHostException)
+            missing.add(source);
         }
       }
     } finally {
@@ -195,7 +207,13 @@ final class Net {
     }
     Device.checkCancelled();
     cached.removeIf(row -> !valid(row));
-    if (nodes.isEmpty() && !cached.isEmpty()
+    if (automaticChain) {
+      missing.addAll(pending.values());
+      boolean offline = nodes.isEmpty();
+      MultiHop.restoreMissing(nodes, cached, missing);
+      if (offline && !nodes.isEmpty()) return new ArrayList<>(nodes.values());
+    }
+    if (!automaticChain && nodes.isEmpty() && !cached.isEmpty()
         && (filter.isEmpty() || cached.stream().anyMatch(row -> filter.equals(row.optString("country")))))
       return cached;
     if (!chain && !nodes.isEmpty() && !filter.isEmpty()

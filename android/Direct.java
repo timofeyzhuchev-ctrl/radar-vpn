@@ -6,6 +6,7 @@ import java.io.*;
 import java.net.*;
 import java.security.MessageDigest;
 import java.util.*;
+import java.util.concurrent.*;
 import javax.net.ssl.HttpsURLConnection;
 import org.json.*;
 
@@ -153,12 +154,21 @@ final class Direct {
     }
   }
 
+  // Same fixed public sources as backend.discovery.RU_FEEDS. A filename is not
+  // evidence of country. Every candidate must pass Device.measure with wanted=RU.
+  private static final String[] RU_FEEDS = {
+    "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/Countries/Russia.txt",
+    "https://raw.githubusercontent.com/megaworld12345/cxua-proxy/main/Russia.txt"
+  };
+
   static List<JSONObject> read(int index) throws Exception {
-    return read(index, false);
+    return read(ROOT + index + ".txt", false, false);
   }
 
-  private static List<JSONObject> read(int index, boolean russian) throws Exception {
-    HttpsURLConnection conn = (HttpsURLConnection) new URL(ROOT + index + ".txt").openConnection();
+  private static List<JSONObject> read(String url, boolean russian, boolean dedicated)
+      throws Exception {
+    Device.checkCancelled();
+    HttpsURLConnection conn = (HttpsURLConnection) new URL(url).openConnection();
     conn.setInstanceFollowRedirects(false);
     conn.setUseCaches(false);
     conn.setConnectTimeout(5000);
@@ -167,9 +177,13 @@ final class Direct {
     long until = android.os.SystemClock.elapsedRealtime() + 12000;
     try {
       if (conn.getResponseCode() != 200) throw new IOException();
+      // Static lists only. Do not ingest metered or expiring offers in this path.
+      if (dedicated && conn.getHeaderField("Subscription-Userinfo") != null)
+        throw new IOException();
+      int byteLimit = dedicated ? 131072 : 2800000;
       try (BufferedInputStream in = new BufferedInputStream(conn.getInputStream())) {
         ByteArrayOutputStream line = new ByteArrayOutputStream();
-        for (int i = 0; i < 2800000 && pool.size() < (russian ? 24 : 320); i++) {
+        for (int i = 0; i < byteLimit && pool.size() < (russian ? 24 : 320); i++) {
           if ((i & 8191) == 0) {
             Device.checkCancelled();
             if (android.os.SystemClock.elapsedRealtime() > until) break;
@@ -179,9 +193,9 @@ final class Direct {
             if (line.size() <= 4096)
               try {
                 String row = line.toString("UTF-8").trim();
-                if (!russian || ruHint(row)) {
+                if (!russian || dedicated || ruHint(row)) {
                   JSONObject n = parse(row);
-                  if (!russian || n.getJSONObject("node").getString("network").matches("tcp|raw"))
+                  if (!russian || cascadeTransport(n))
                     pool.putIfAbsent(russian ? n.getJSONObject("node").getString("host")
                         : n.getString("id"), n);
                 }
@@ -203,6 +217,69 @@ final class Direct {
                 !x.optJSONObject("node").optString("security").equals("reality"),
                 !y.optJSONObject("node").optString("security").equals("reality")));
     return list;
+  }
+
+  private static boolean cascadeTransport(JSONObject row) {
+    JSONObject node = row.optJSONObject("node");
+    return node != null && node.optString("network").matches("tcp|raw")
+        && node.optString("flow").matches("(|xtls-rprx-vision)");
+  }
+
+  // Keep the existing 24-host probe budget. Alternate sources before reusing one.
+  static List<JSONObject> interleave(List<List<JSONObject>> sources) throws JSONException {
+    Map<String, JSONObject> chosen = new LinkedHashMap<>();
+    for (int i = 0; i < 24; i++) {
+      for (List<JSONObject> source : sources) {
+        if (i >= source.size()) continue;
+        JSONObject row = source.get(i);
+        if (!row.optBoolean("localPending") || !cascadeTransport(row)) continue;
+        String host = row.getJSONObject("node").getString("host");
+        chosen.putIfAbsent(host, row.put("wanted", "RU"));
+        if (chosen.size() == 24) return new ArrayList<>(chosen.values());
+      }
+    }
+    return new ArrayList<>(chosen.values());
+  }
+
+  private static List<JSONObject> russianCandidates() throws Exception {
+    long until = android.os.SystemClock.elapsedRealtime() + 12000;
+    ExecutorService workers = Executors.newFixedThreadPool(3);
+    CompletionService<List<JSONObject>> jobs = new ExecutorCompletionService<>(workers);
+    List<List<JSONObject>> sources = new ArrayList<>();
+    try {
+      for (String url : RU_FEEDS) jobs.submit(() -> read(url, true, true));
+      jobs.submit(() -> {
+        for (int i = 1; i <= 2; i++) {
+          Device.checkCancelled();
+          try {
+            List<JSONObject> rows = read(ROOT + i + ".txt", true, false);
+            if (!rows.isEmpty()) return rows;
+          } catch (IOException unavailable) {
+            // Try the other mirror within the same time budget.
+          }
+        }
+        return Collections.emptyList();
+      });
+      for (int i = 0; i <= RU_FEEDS.length; i++) {
+        Device.checkCancelled();
+        long left = until - android.os.SystemClock.elapsedRealtime();
+        Future<List<JSONObject>> job = jobs.poll(Math.max(0, left), TimeUnit.MILLISECONDS);
+        if (job == null) break;
+        try {
+          List<JSONObject> rows = job.get();
+          if (!rows.isEmpty()) {
+            sources.add(rows);
+            until = Math.min(until, android.os.SystemClock.elapsedRealtime() + 1800);
+          }
+        } catch (ExecutionException unavailable) {
+          // Independent sources, no credentials or URLs in diagnostics.
+        }
+      }
+    } finally {
+      workers.shutdownNow();
+    }
+    Device.checkCancelled();
+    return interleave(sources);
   }
 
   private static final String RU_CACHE = "cascade.ru";
@@ -229,19 +306,11 @@ final class Direct {
     if (!allowProbe || pool.size() != before || !(ctx instanceof Tunnel)) return;
     Tunnel service = (Tunnel) ctx;
     if (!service.beginSupplement()) return;
-    List<JSONObject> pending = new ArrayList<>();
     if (!Tunnel.active) Tunnel.state = "Поиск российских узлов";
-    for (int i = 1; i <= 2 && pending.isEmpty(); i++) {
-      Device.checkCancelled();
-      try {
-        pending = read(i, true);
-      } catch (IOException unavailable) {
-      }
-    }
+    List<JSONObject> pending = russianCandidates();
     android.util.Log.i("RadarTest", "cascade_candidates=" + pending.size());
     if (pending.isEmpty()) return;
     Device.checkCancelled();
-    for (JSONObject row : pending) row.put("wanted", "RU");
     if (!Tunnel.active) Tunnel.state = "Проверка российского узла";
     List<JSONObject> verified;
     try {

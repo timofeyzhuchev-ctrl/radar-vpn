@@ -132,6 +132,36 @@ final class MultiHop extends JSONObject {
     return false;
   }
 
+  // Keep the best credential per address ahead of aliases. Do not remove alternative
+  // credentials: two keys for the same host can have different availability.
+  private static void distinctHostsFirst(List<JSONObject> ranked) {
+    Set<String> seen = new HashSet<>();
+    List<JSONObject> aliases = new ArrayList<>();
+    int distinct = 0;
+    for (JSONObject row : ranked) {
+      if (seen.add(host(row))) ranked.set(distinct++, row);
+      else aliases.add(row);
+    }
+    for (JSONObject alias : aliases) ranked.set(distinct++, alias);
+  }
+
+  // A missing API may supply the only RU leg. Preserve the original check time,
+  // never supersede live rows, and never revive a row an answering source dropped.
+  static void restoreMissing(Map<String, JSONObject> live, List<JSONObject> cached,
+      Set<String> missing) {
+    // Keep the normal validity window during a total outage. Partial catalogues
+    // only borrow recently checked rows, never a replacement for a live ID.
+    long maxAge = live.isEmpty() ? 360 : 120;
+    for (JSONObject row : cached) {
+      String origin = row.optString("origin");
+      long age = Net.now() - row.optLong("checked");
+      if ((Net.PRIMARY.equals(origin) || Net.ALT.equals(origin))
+          && missing.contains(origin) && age >= 0 && age < maxAge
+          && !row.has("manualInput") && !row.has("directFeed") && eligible(row))
+        live.putIfAbsent(row.optString("id"), row);
+    }
+  }
+
   static List<JSONObject> select(
       List<JSONObject> source, int direction, String foreign, int mode, boolean countries)
       throws Exception {
@@ -151,6 +181,10 @@ final class MultiHop extends JSONObject {
     Comparator<JSONObject> best = (a, b) -> Double.compare(Net.score(b, mode), Net.score(a, mode));
     ru.sort(best);
     other.sort(best);
+    if (!countries) {
+      distinctHostsFirst(ru);
+      distinctHostsFirst(other);
+    }
     // Visit both axes before reusing a slow first hop. Bound memory even for huge inventories.
     for (int k = 0; k < Math.min(ru.size() + other.size() - 1, 2 * LIMIT); k++) {
       for (int i = 0; i <= k; i++) {

@@ -140,9 +140,98 @@ public final class MultiHopTest {
     refuse(Arrays.asList(de, fr), MultiHop.FROM_RU, "");
   }
 
+  static void missingApi() throws Exception {
+    for (String unavailable : new String[] {Net.PRIMARY, Net.ALT}) {
+      String other = unavailable.equals(Net.PRIMARY) ? Net.ALT : Net.PRIMARY;
+      JSONObject ru = server("RU", 1).put("origin", unavailable);
+      JSONObject de = server("DE", 2).put("origin", other);
+      long original = ru.getLong("checked");
+      Set<String> missing = Collections.singleton(unavailable);
+      Map<String, JSONObject> live = new LinkedHashMap<>();
+      live.put("s2", de);
+      List<JSONObject> cached = new ArrayList<>(Arrays.asList(
+          ru, server("RU", 3).put("origin", other),
+          server("RU", 4).put("origin", unavailable).put("checked", Net.now() - 125),
+          server("RU", 5).put("origin", unavailable).put("expires", Net.now()),
+          server("RU", 6).put("origin", unavailable).put("remaining", 0),
+          server("RU", 7).put("origin", unavailable).put("id", "s2")));
+      for (String marker : Arrays.asList("lease", "private", "individual", "trial",
+                                        "manualInput", "directFeed", "localPending"))
+        cached.add(server("RU", 8).put("origin", unavailable).put(marker, true));
+      MultiHop.restoreMissing(live, cached, Collections.emptySet());
+      check(live.size() == 1);
+      MultiHop.restoreMissing(live, cached, missing);
+      check(live.size() == 2 && live.get("s2") == de && live.get("s1") == ru);
+      check(ru.getLong("checked") == original);
+      for (int direction : new int[] {1, 2}) {
+        List<JSONObject> pair = MultiHop.select(new ArrayList<>(live.values()), direction, "DE", 0, false);
+        check(pair.size() == 1 && !pair.get(0).has("tested"));
+        check(MultiHop.matches(pair.get(0), direction, "DE"));
+      }
+      live.clear();
+      MultiHop.restoreMissing(live, cached, new HashSet<>(Arrays.asList(Net.PRIMARY, Net.ALT)));
+      check(live.containsKey("s4") && !live.containsKey("s5"));
+    }
+  }
+
+  static void alternateHosts() throws Exception {
+    List<JSONObject> rows = new ArrayList<>();
+    for (int i = 1; i <= 24; i++) {
+      JSONObject row = server(i % 2 == 0 ? "DE" : "RU", i);
+      row.getJSONObject("node").put("host", "11.2.3." + (1 + i % 2));
+      rows.add(row);
+    }
+    rows.add(server("DE", 45).put("mbps", 2));
+    rows.add(server("RU", 46).put("mbps", 2));
+    for (int direction : new int[] {1, 2}) {
+      List<JSONObject> pairs = MultiHop.select(rows, direction, "DE", 0, false);
+      check(pairs.size() == MultiHop.LIMIT);
+      MultiHop.diversify(pairs);
+      MultiHop first = (MultiHop) pairs.get(0);
+      check(first.optDouble("mbps") == 56);
+      List<JSONObject> spare = MultiHop.replacements(first, pairs, direction, "DE",
+                                                     Collections.emptySet());
+      check(!spare.isEmpty());
+      MultiHop backup = (MultiHop) spare.get(0);
+      check(!Cascade.address(first).equals(Cascade.address(backup)));
+      check(!Cascade.address(first.entry).equals(Cascade.address(backup.entry)));
+      check(MultiHop.matches(backup, direction, "DE"));
+      check(MultiHop.select(rows, direction, "", 0, true).size() == 13);
+    }
+    for (int i = 0; i < 24; i++) rows.get(i).getJSONObject("node").put("host", "11.2.3.1");
+    check(!MultiHop.select(rows, 1, "DE", 0, false).isEmpty());
+  }
+
+  static JSONObject candidate(int n) throws Exception {
+    return new JSONObject().put("node", server("RU", n).getJSONObject("node"))
+        .put("localPending", true);
+  }
+
+  static void publicQueue() throws Exception {
+    List<JSONObject> a = new ArrayList<>(), b = new ArrayList<>();
+    for (int i = 1; i <= 24; i++) {
+      a.add(candidate(i));
+      b.add(candidate(i + 24));
+    }
+    List<JSONObject> mixed = Direct.interleave(Arrays.asList(a, b));
+    check(mixed.size() == 24 && mixed.get(0) == a.get(0) && mixed.get(1) == b.get(0));
+    check(mixed.stream().allMatch(x -> "RU".equals(x.optString("wanted"))
+        && !x.has("country") && !MultiHop.eligible(x)));
+    JSONObject ws = candidate(6), udp = candidate(7);
+    ws.getJSONObject("node").put("network", "ws");
+    udp.getJSONObject("node").put("flow", "xtls-rprx-vision-udp443");
+    List<JSONObject> sparse = Direct.interleave(Arrays.asList(
+        Collections.emptyList(), Arrays.asList(candidate(5), ws, udp, server("RU", 8)),
+        Arrays.asList(candidate(5), candidate(9))));
+    check(sparse.size() == 2 && Cascade.address(sparse.get(1)).equals("11.2.3.9"));
+  }
+
   static void run() throws Exception {
     manual();
     recovery();
+    missingApi();
+    alternateHosts();
+    publicQueue();
     JSONObject pub = server("DE", 2), own = server("RU", 1).put("manualInput", true);
     check(ServerSource.label(pub).contains("Публичный"));
     check(ServerSource.label(pub).contains(ServerSource.WARNING));
