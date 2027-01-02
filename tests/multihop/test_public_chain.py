@@ -57,3 +57,10 @@ class PublicCheck(unittest.IsolatedAsyncioTestCase):
         self.verify.side_effect = cascade.CheckFailure("baseline")
         self.assertFalse(await runner.check("from_ru"))
         self.verify.assert_awaited_once()
+
+    async def test_only_pair_never_counts_as_its_own_backup(self):
+        self.rows.remove(self.c)
+        self.verify.side_effect = cascade.CheckFailure("exit_route")
+        self.assertFalse(await runner.check("to_ru"))
+        self.verify.assert_awaited_once_with(self.b, self.a)
+        self.assertIn("no_backup", self.output.getvalue())

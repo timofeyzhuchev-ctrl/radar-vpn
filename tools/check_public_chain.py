@@ -49,11 +49,10 @@ async def check(direction):
                   "elapsed_ms", exc.timings)
             if exc.stage == "baseline" or attempt + 1 == cascade.MAX_ATTEMPTS:
                 return False
-            exporter.reject(tuple(map(cascade.stamp, pair)), isinstance(exc, cascade.EntryFailure))
+            entry_failed = isinstance(exc, cascade.EntryFailure)
+            exporter.reject(tuple(map(cascade.stamp, pair)), entry_failed)
             inventory = await snapshot()
-            candidates = cascade.pairs(exporter.fresh(), filters)
-            todo = [(p, tuple(map(cascade.stamp, p))) for p in candidates]
-            backup = exporter.standby(todo, pair)
+            backup = exporter.standby(filters, pair, entry_failed=entry_failed)
             if not backup:
                 print(direction, "no_backup")
                 return False

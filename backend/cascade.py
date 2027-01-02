@@ -113,8 +113,23 @@ def pairs(rows, filters):
     a, b, foreign = filters
     key = lambda x: (-x["mbps"], -x["stability"], x["latency"], x["id"])
 
+    def shortlist(ranked):
+        # Keep the fastest credential per address ahead of aliases. Retain
+        # aliases when there is room, since their access can differ.
+        seen, distinct, extra = set(), [], []
+        for row in ranked:
+            host = row["node"]["host"]
+            if host in seen:
+                extra.append(row)
+            else:
+                seen.add(host)
+                distinct.append(row)
+            if len(distinct) == 48:
+                break
+        return (distinct + extra)[:48]
+
     def legs(country):
-        return sorted(
+        return shortlist(sorted(
             (
                 x
                 for x in rows
@@ -125,7 +140,7 @@ def pairs(rows, filters):
                 )
             ),
             key=key,
-        )[:48]
+        ))
 
     automatic = not a and not b
     if automatic:
@@ -135,7 +150,9 @@ def pairs(rows, filters):
         for row in ranked:
             best.setdefault(row["country"], row)
         entries = exits = (
-            list(best.values()) + [x for x in ranked if best[x["country"]] is not x]
+            list(best.values()) + shortlist(
+                x for x in ranked if best[x["country"]] is not x
+            )
         )[:48]
     else:
         entries, exits = legs(a), legs(b)
@@ -441,21 +458,28 @@ class Exporter:
             if proof.stamps == key or (entry_failed and stamps[0] in proof.stamps):
                 del self.cache[slug]
 
-    def standby(self, todo, previous):
-        # Refresh before dialing. The first probe may have outlived a catalogue update.
-        versions = {x["id"]: stamp(x) for x in self.fresh()}
+    def standby(self, filters, previous, *, entry_failed):
+        """Use the current catalogue, including replacements that just passed a probe."""
+        fresh = self.fresh()
+        versions = {row["id"]: stamp(row) for row in fresh}
         failed = {x["node"]["host"] for x in previous}
-        options = (
-            (pair, versions_pair)
-            for pair, versions_pair in todo
-            if all(versions.get(x["id"]) == v for x, v in zip(pair, versions_pair))
-        )
-        # Prefer independent addresses to simply reversing the failed pair.
-        return min(
-            options,
-            key=lambda item: sum(x["node"]["host"] in failed for x in item[0]),
-            default=None,
-        )
+        prior_ids = tuple(x["id"] for x in previous)
+        now = self.clock()
+        best, shared = None, 3
+        for pair in pairs(fresh, filters):
+            ids = tuple(x["id"] for x in pair)
+            # A renewed check timestamp does not turn the same route into a spare.
+            if ids == prior_ids or (entry_failed and ids[0] == prior_ids[0]):
+                continue
+            stamps = tuple(versions[k] for k in ids)
+            if self.rejected.get(stamps, 0) > now:
+                continue
+            overlap = sum(x["node"]["host"] in failed for x in pair)
+            if overlap < shared:
+                best, shared = (pair, stamps), overlap
+                if not shared:
+                    break
+        return best
 
     async def issue(self, filters):
         now = self.clock()
@@ -498,15 +522,15 @@ class Exporter:
                     # Changing the pair cannot repair the verifier's connectivity.
                     if error.stage == "baseline":
                         break
-                    self.reject(stamps, isinstance(exc, EntryFailure))
-                    if not todo or attempt + 1 == MAX_ATTEMPTS:
+                    entry_failed = isinstance(exc, EntryFailure)
+                    self.reject(stamps, entry_failed)
+                    if attempt + 1 == MAX_ATTEMPTS:
                         break
-                    backup = self.standby(todo, pair)
+                    backup = self.standby(filters, pair, entry_failed=entry_failed)
                     if not backup:
-                        if isinstance(exc, EntryFailure):
+                        if entry_failed or not todo:
                             break
                         return 409, dict(status="changed")
-                    todo.remove(backup)
                     pair, stamps = backup
                     continue
                 now = self.clock()

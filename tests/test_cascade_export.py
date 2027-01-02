@@ -242,6 +242,67 @@ class ExportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 200)
         self.assertEqual({ready["entry"], ready["exit"]}, {"DE", "FI"})
 
+    async def test_spare_arriving_during_probe_keeps_selected_direction(self):
+        self.feed = [self.fi, self.ru]
+        spare = sample("RU", "4.2.2.2", self.now, 12)
+
+        def rotate(first, last):
+            if last is self.ru:
+                self.feed.extend([spare, sample("DE", "9.9.9.9", self.now, 50)])
+                raise cascade.CheckFailure("exit_route")
+            return self.measured
+
+        self.verify.side_effect = rotate
+        code, doc = await self.service.issue(
+            cascade.selection({"direction": "to_ru", "entry": "FI"})
+        )
+        self.assertEqual((code, doc["entry"], doc["exit"]), (200, "FI", "RU"))
+        self.assertEqual(self.verify.await_count, 2)
+        self.verify.assert_awaited_with(self.fi, spare)
+
+    async def test_standby_does_not_retry_same_route_after_timestamp_change(self):
+        self.feed = [self.ru, self.fi]
+
+        def renewed(*args):
+            self.now += 1
+            self.feed = [dict(row, checked=self.now) for row in self.feed]
+            raise cascade.CheckFailure("dns")
+
+        self.verify.side_effect = renewed
+        code, doc = await self.service.issue(self.auto)
+        self.assertEqual((code, doc["status"]), (503, "verification_failed"))
+        self.verify.assert_awaited_once()
+        self.assertFalse(self.service.cache)
+
+    async def test_aliases_cannot_exclude_independent_standby(self):
+        self.feed = [
+            sample(country, address, self.now, 50)
+            for country, address in [("RU", "8.8.8.8"), ("FI", "1.1.1.1")]
+            for _ in range(50)
+        ]
+        spare = sample("RU", "8.8.4.4", self.now, 9)
+        self.feed.extend([spare, self.de])
+        self.verify.side_effect = [cascade.CheckFailure("dns"), self.measured]
+        code, _ = await self.service.issue(self.auto)
+        self.assertEqual(code, 200)
+        self.verify.assert_awaited_with(spare, self.de)
+
+    async def test_renewed_broken_entry_does_not_gain_a_second_attempt(self):
+        def failed(*args):
+            self.now += 1
+            self.feed = [dict(row, checked=self.now) for row in self.feed]
+            raise cascade.EntryFailure()
+
+        self.verify.side_effect = failed
+        self.assertEqual((await self.service.issue(self.auto))[0], 503)
+        self.verify.assert_awaited_once()
+
+    async def test_standby_skips_previously_rejected_pair(self):
+        self.service.reject(tuple(map(cascade.stamp, (self.ru, self.de))), False)
+        self.verify.side_effect = cascade.CheckFailure("download")
+        self.assertEqual((await self.service.issue(self.auto))[0], 503)
+        self.verify.assert_awaited_once_with(self.ru, self.fi)
+
     async def test_failed_recheck_revokes_old_link_before_ttl(self):
         slug, ready = await self.issue()
         self.now += ready["ttl"] - 12
