@@ -86,6 +86,31 @@ public final class Lab extends Tunnel {
     return x;
   }
 
+  // Only the working API has a live result. Recover both RU legs from encrypted
+  // storage and make the actual TUN test depend on those restored credentials.
+  List<JSONObject> partialCatalog(List<JSONObject> rows, int direction) throws Exception {
+    String missing = direction == MultiHop.FROM_RU ? Net.ALT : Net.PRIMARY;
+    String working = missing.equals(Net.ALT) ? Net.PRIMARY : Net.ALT;
+    Map<String, JSONObject> live = new LinkedHashMap<>();
+    JSONArray saved = new JSONArray();
+    for (JSONObject row : rows) {
+      if ("RU".equals(row.getString("country"))) saved.put(row.put("origin", missing));
+      else live.put(row.getString("id"), row.put("origin", working));
+    }
+    saved.put(MultiHopTest.server("RU", 5).put("origin", working));
+    String encoded = new JSONObject().put("servers", saved).toString();
+    if (!prefs.edit().putString("enc.cache", Vault.seal("cache", encoded)).commit())
+      throw new IOException();
+    try {
+      List<JSONObject> cached = Net.decode(Vault.open(prefs, "cache"), "merged");
+      MultiHop.restoreMissing(live, cached, Collections.singleton(missing));
+      if (live.size() != rows.size() || live.containsKey("s5")) throw new IOException();
+      return new ArrayList<>(live.values());
+    } finally {
+      prefs.edit().remove("enc.cache").apply();
+    }
+  }
+
   MultiHop manualPair(JSONArray nodes) throws Exception {
     JSONArray entered = new JSONArray();
     for (int i = 0; i < 2; i++) {
@@ -232,7 +257,8 @@ public final class Lab extends Tunnel {
               current = manualPair(nodes);
               routes = Collections.singletonList(current);
             } else {
-              routes = MultiHop.select(fixtures, direction, "DE", 0, false);
+              stage = "partial_catalog";
+              routes = MultiHop.select(partialCatalog(fixtures, direction), direction, "DE", 0, false);
               current = (MultiHop) routes.get(0);
             }
             failed.clear();

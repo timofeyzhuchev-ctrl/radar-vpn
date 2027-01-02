@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Read-only test artifact from Radar Android 53077756191, commit d3074a0, rc.31.
+# Read-only test artifact from Radar Android 53274933255, commit 2dc9cfa, rc.32.
 # The digest is for the immutable GitHub ZIP, covering both APKs together.
 set -euo pipefail
 test "${GITHUB_REPOSITORY:-}" = "timofeyzhuchev-ctrl/radar-vpn"
 archive=$(mktemp)
 trap 'rm -f "$archive"' EXIT
-timeout 100 gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18376384210/zip" > "$archive"
-echo "f778536696965d1a9095db38557ede82e33334e75b7a842cb2389e32f544ffb5  $archive" | sha256sum -c -
+timeout 100 gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18456083156/zip" > "$archive"
+echo "d893d3870981e01869e81d7fd9070cd83301ba02af7e354444d4eda5b9f0d4d3  $archive" | sha256sum -c -
 mkdir -p build
 unzip -oq "$archive" RadarVPN.apk RadarCheck.apk -d build
 sha256sum build/RadarVPN.apk build/RadarCheck.apk
